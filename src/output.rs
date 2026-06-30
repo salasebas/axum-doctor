@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use serde_json::json;
 
 use crate::model::{DoctorReport, OutputFormat, Severity};
+use crate::report_schema::JsonReport;
 use crate::rule::RuleMetadata;
 use crate::rules::built_in_rules;
 use crate::{DoctorError, DoctorResult};
@@ -12,9 +13,11 @@ pub fn render_report(report: &DoctorReport, format: OutputFormat) -> DoctorResul
     match format {
         OutputFormat::Human => Ok(render_human(report)),
         OutputFormat::Json => {
-            serde_json::to_string_pretty(report).map_err(|source| DoctorError::Internal {
-                message: "failed to serialize JSON output".to_string(),
-                source: Some(source.to_string()),
+            serde_json::to_string_pretty(&JsonReport::from(report)).map_err(|source| {
+                DoctorError::Internal {
+                    message: "failed to serialize JSON output".to_string(),
+                    source: Some(source.to_string()),
+                }
             })
         }
         OutputFormat::Sarif => render_sarif(report),

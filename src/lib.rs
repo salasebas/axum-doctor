@@ -7,6 +7,7 @@ pub mod config;
 mod diagnostic_pipeline;
 pub mod model;
 pub mod output;
+pub mod report_schema;
 pub mod route_index;
 pub mod rule;
 pub mod rules;
@@ -24,6 +25,7 @@ pub use model::{
     ProjectSnapshot, RouteIndex, RouteInfo, Severity, SourceFile, SourceIndex, SourceSpan, Summary,
     Suppression, WorkspaceInfo,
 };
+pub use report_schema::{JsonDiagnostic, JsonReport, JsonScanMode, JsonSummary, JsonTool};
 pub use runner::{build_project_snapshot, run, CheckOptions};
 
 /// The current `axum-doctor` package version.

@@ -104,5 +104,5 @@ AXD11002 = "off"
 See [design](docs/design.md), [configuration](docs/configuration.md),
 [rules](docs/rules.md), [writing rules](docs/writing-rules.md),
 [suppressions](docs/suppressions.md), [baseline](docs/baseline.md),
-[extensions](docs/extensions.md), [roadmap](docs/roadmap.md), and
+[output](docs/output.md), [extensions](docs/extensions.md), [roadmap](docs/roadmap.md), and
 [CI](docs/ci.md).
