@@ -1,0 +1,10 @@
+[package]
+name = "pool-inside-handler"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = "0.8"
+sqlx = "0.8"
+
+[workspace]

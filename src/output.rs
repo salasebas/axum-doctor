@@ -1,0 +1,150 @@
+use serde_json::json;
+
+use crate::model::{DoctorReport, OutputFormat, Severity};
+use crate::{DoctorError, DoctorResult};
+
+/// Render a report in the requested format.
+pub fn render_report(report: &DoctorReport, format: OutputFormat) -> DoctorResult<String> {
+    match format {
+        OutputFormat::Human => Ok(render_human(report)),
+        OutputFormat::Json => {
+            serde_json::to_string_pretty(report).map_err(|source| DoctorError::Internal {
+                message: "failed to serialize JSON output".to_string(),
+                source: Some(source.to_string()),
+            })
+        }
+        OutputFormat::Sarif => render_sarif(report),
+    }
+}
+
+fn render_human(report: &DoctorReport) -> String {
+    let mut output = String::new();
+    output.push_str(&format!("axum-doctor {}\n", report.tool.version));
+    output.push_str(&format!("workspace: {}\n", report.workspace_root));
+    output.push_str(&format!("profile: {}\n\n", report.profile.as_str()));
+
+    if report.diagnostics.is_empty() {
+        output.push_str("summary: no findings\n");
+        if report.summary.suppressed > 0 || report.summary.baseline_ignored > 0 {
+            output.push_str(&format!(
+                "filtered: {} suppressed, {} baseline ignored\n",
+                report.summary.suppressed, report.summary.baseline_ignored
+            ));
+        }
+        return output;
+    }
+
+    for diagnostic in &report.diagnostics {
+        output.push_str(&format!(
+            "{}[{}] {}\n",
+            diagnostic.severity.as_str(),
+            diagnostic.id,
+            diagnostic.title
+        ));
+        if let Some(span) = &diagnostic.span {
+            output.push_str(&format!(
+                "  --> {}:{}:{}\n",
+                span.file, span.line, span.column
+            ));
+        }
+        output.push_str(&format!("   = {}\n", diagnostic.message));
+        output.push_str(&format!("   = confidence: {:?}\n", diagnostic.confidence));
+        for evidence in &diagnostic.evidence {
+            output.push_str(&format!(
+                "   = evidence({}): {}\n",
+                evidence.kind, evidence.value
+            ));
+        }
+        for help in &diagnostic.help {
+            output.push_str(&format!("   = help: {help}\n"));
+        }
+        if let Some(fix) = &diagnostic.suggested_fix {
+            output.push_str(&format!("   = suggested fix: {fix}\n"));
+        }
+        output.push('\n');
+    }
+
+    output.push_str(&format!(
+        "summary: {} critical, {} error, {} warning, {} info",
+        report.summary.critical, report.summary.error, report.summary.warn, report.summary.info
+    ));
+    if report.summary.suppressed > 0 || report.summary.baseline_ignored > 0 {
+        output.push_str(&format!(
+            " ({} suppressed, {} baseline ignored)",
+            report.summary.suppressed, report.summary.baseline_ignored
+        ));
+    }
+    output.push('\n');
+    output
+}
+
+fn render_sarif(report: &DoctorReport) -> DoctorResult<String> {
+    let rules = report
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            json!({
+                "id": diagnostic.id,
+                "name": diagnostic.title,
+                "shortDescription": { "text": diagnostic.title },
+                "help": { "text": diagnostic.help.join("\n") }
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let results = report
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let location = diagnostic.span.as_ref().map(|span| {
+                json!({
+                    "physicalLocation": {
+                        "artifactLocation": { "uri": span.file.to_string() },
+                        "region": {
+                            "startLine": span.line,
+                            "startColumn": span.column
+                        }
+                    }
+                })
+            });
+            json!({
+                "ruleId": diagnostic.id,
+                "level": sarif_level(diagnostic.severity),
+                "message": { "text": diagnostic.message },
+                "locations": location.into_iter().collect::<Vec<_>>(),
+                "partialFingerprints": {
+                    "axumDoctorFingerprint": diagnostic.fingerprint
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let sarif = json!({
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": report.tool.name,
+                    "version": report.tool.version,
+                    "informationUri": "https://github.com/salasebas/axum-doctor",
+                    "rules": rules
+                }
+            },
+            "results": results
+        }]
+    });
+
+    serde_json::to_string_pretty(&sarif).map_err(|source| DoctorError::Internal {
+        message: "failed to serialize SARIF output".to_string(),
+        source: Some(source.to_string()),
+    })
+}
+
+fn sarif_level(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Info => "note",
+        Severity::Warn => "warning",
+        Severity::Error | Severity::Critical => "error",
+    }
+}

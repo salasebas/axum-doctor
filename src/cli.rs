@@ -1,0 +1,485 @@
+use std::fs;
+use std::process::ExitCode;
+
+use camino::Utf8PathBuf;
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+use crate::baseline::write_baseline;
+use crate::config::{default_config_toml, DoctorConfig};
+use crate::model::{OutputFormat, Profile};
+use crate::output::render_report;
+use crate::rules::{built_in_rules, rule_details};
+use crate::workspace::{discover_workspace, DiscoverOptions};
+use crate::{build_project_snapshot, run, CheckOptions, DoctorError, DoctorResult};
+
+/// Axum production-readiness checker.
+#[derive(Debug, Parser)]
+#[command(name = "cargo-axum-doctor")]
+#[command(bin_name = "cargo axum-doctor")]
+#[command(version)]
+pub struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
+    #[command(flatten)]
+    default_check: CheckArgs,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Run production-readiness checks.
+    Check(CheckArgs),
+    /// Create a minimal axum-doctor.toml.
+    Init(InitArgs),
+    /// Explain a rule offline.
+    Explain(ExplainArgs),
+    /// List built-in rules.
+    Rules(RulesArgs),
+    /// Manage a baseline file.
+    Baseline(BaselineArgs),
+    /// Inspect what axum-doctor inferred.
+    Inspect(InspectArgs),
+    /// Run CI defaults.
+    Ci(CheckArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct CheckArgs {
+    /// Path to Cargo.toml.
+    #[arg(long)]
+    manifest_path: Option<Utf8PathBuf>,
+    /// Package to analyze.
+    #[arg(short, long)]
+    package: Option<String>,
+    /// Analyze all workspace packages.
+    #[arg(long)]
+    workspace: bool,
+    /// Analyze all packages, including packages without direct axum dependencies.
+    #[arg(long)]
+    all: bool,
+    /// Exclude a workspace package.
+    #[arg(long)]
+    exclude: Vec<String>,
+    /// Path to axum-doctor.toml.
+    #[arg(long)]
+    config: Option<Utf8PathBuf>,
+    /// Rule profile.
+    #[arg(long, value_enum)]
+    profile: Option<ProfileArg>,
+    /// Output format.
+    #[arg(long, value_enum)]
+    format: Option<FormatArg>,
+    /// Baseline JSON file.
+    #[arg(long)]
+    baseline: Option<Utf8PathBuf>,
+    /// Write rendered output to a file.
+    #[arg(long)]
+    output: Option<Utf8PathBuf>,
+    /// Reserved for future cargo check/clippy integration. Static-only today.
+    #[arg(long)]
+    deep: bool,
+}
+
+#[derive(Debug, Args)]
+struct InitArgs {
+    /// Profile to write into the generated config.
+    #[arg(long, value_enum, default_value_t = ProfileArg::Prod)]
+    profile: ProfileArg,
+    /// Overwrite an existing config file.
+    #[arg(long)]
+    yes: bool,
+    /// Path to write. Defaults to axum-doctor.toml.
+    #[arg(long)]
+    config: Option<Utf8PathBuf>,
+    /// Also write a GitHub Actions workflow.
+    #[arg(long)]
+    github_action: bool,
+}
+
+#[derive(Debug, Args)]
+struct ExplainArgs {
+    /// Rule id, for example AXD3005.
+    rule_id: String,
+}
+
+#[derive(Debug, Args)]
+struct RulesArgs {
+    /// Output format.
+    #[arg(long, value_enum, default_value_t = FormatArg::Human)]
+    format: FormatArg,
+    /// Filter by category name.
+    #[arg(long)]
+    category: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct BaselineArgs {
+    /// Write a baseline from the current findings.
+    #[arg(long)]
+    write: bool,
+    /// Path to baseline JSON.
+    #[arg(long, default_value = "axum-doctor-baseline.json")]
+    output: Utf8PathBuf,
+    #[command(flatten)]
+    check: CheckArgs,
+}
+
+#[derive(Debug, Args)]
+struct InspectArgs {
+    #[command(subcommand)]
+    command: InspectCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum InspectCommand {
+    /// Show inferred Axum routes.
+    Routes(CheckArgs),
+    /// Show relevant dependency versions.
+    Deps(CheckArgs),
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum FormatArg {
+    Human,
+    Json,
+    Sarif,
+}
+
+impl From<FormatArg> for OutputFormat {
+    fn from(value: FormatArg) -> Self {
+        match value {
+            FormatArg::Human => Self::Human,
+            FormatArg::Json => Self::Json,
+            FormatArg::Sarif => Self::Sarif,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ProfileArg {
+    Dev,
+    Ci,
+    Prod,
+    PublicApi,
+    InternalApi,
+    Saas,
+}
+
+impl From<ProfileArg> for Profile {
+    fn from(value: ProfileArg) -> Self {
+        match value {
+            ProfileArg::Dev => Self::Dev,
+            ProfileArg::Ci => Self::Ci,
+            ProfileArg::Prod => Self::Prod,
+            ProfileArg::PublicApi => Self::PublicApi,
+            ProfileArg::InternalApi => Self::InternalApi,
+            ProfileArg::Saas => Self::Saas,
+        }
+    }
+}
+
+/// Run the CLI and return a process exit code.
+pub fn run_cli() -> ExitCode {
+    let args = normalized_args();
+    let cli = Cli::parse_from(args);
+    match run_command(cli) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(error.exit_code())
+        }
+    }
+}
+
+fn normalized_args() -> Vec<String> {
+    let mut args = std::env::args().collect::<Vec<_>>();
+    if args.get(1).map(|arg| arg == "axum-doctor").unwrap_or(false) {
+        args.remove(1);
+    }
+    args
+}
+
+fn run_command(cli: Cli) -> DoctorResult<ExitCode> {
+    match cli.command {
+        Some(Command::Check(args)) => run_check(args),
+        Some(Command::Init(args)) => run_init(args),
+        Some(Command::Explain(args)) => run_explain(args),
+        Some(Command::Rules(args)) => run_rules(args),
+        Some(Command::Baseline(args)) => run_baseline(args),
+        Some(Command::Inspect(args)) => run_inspect(args),
+        Some(Command::Ci(mut args)) => {
+            args.profile = Some(ProfileArg::Ci);
+            run_check(args)
+        }
+        None => run_check(cli.default_check),
+    }
+}
+
+fn run_check(args: CheckArgs) -> DoctorResult<ExitCode> {
+    let format = args.format.map(OutputFormat::from);
+    let options = CheckOptions {
+        manifest_path: args.manifest_path,
+        package: args.package,
+        workspace: args.workspace,
+        all: args.all,
+        exclude: args.exclude,
+        config_path: args.config,
+        profile: args.profile.map(Profile::from),
+        format,
+        baseline: args.baseline,
+    };
+    let report = run(&options)?;
+    let rendered = render_report(&report, format.unwrap_or(OutputFormat::Human))?;
+    if let Some(output) = args.output {
+        fs::write(&output, format!("{rendered}\n")).map_err(|source| DoctorError::Io {
+            message: format!("failed to write output `{output}`"),
+            source: source.to_string(),
+        })?;
+    } else {
+        println!("{rendered}");
+    }
+
+    if report.has_failures(report.fail_on) {
+        Ok(ExitCode::from(1))
+    } else {
+        Ok(ExitCode::SUCCESS)
+    }
+}
+
+fn run_init(args: InitArgs) -> DoctorResult<ExitCode> {
+    let discover_options = DiscoverOptions::default();
+    let (workspace, _) = discover_workspace(&discover_options)?;
+    let path = args
+        .config
+        .unwrap_or_else(|| workspace.root.join("axum-doctor.toml"));
+    if path.exists() && !args.yes {
+        return Err(DoctorError::Cli {
+            message: format!("config `{path}` already exists; pass --yes to overwrite"),
+        });
+    }
+    fs::write(&path, default_config_toml(Profile::from(args.profile))).map_err(|source| {
+        DoctorError::Io {
+            message: format!("failed to write config `{path}`"),
+            source: source.to_string(),
+        }
+    })?;
+    println!("wrote {path}");
+    if args.github_action {
+        let workflow = workspace.root.join(".github/workflows/axum-doctor.yml");
+        if workflow.exists() && !args.yes {
+            return Err(DoctorError::Cli {
+                message: format!("workflow `{workflow}` already exists; pass --yes to overwrite"),
+            });
+        }
+        if let Some(parent) = workflow.parent() {
+            fs::create_dir_all(parent).map_err(|source| DoctorError::Io {
+                message: format!("failed to create workflow directory `{parent}`"),
+                source: source.to_string(),
+            })?;
+        }
+        fs::write(&workflow, github_action_template()).map_err(|source| DoctorError::Io {
+            message: format!("failed to write workflow `{workflow}`"),
+            source: source.to_string(),
+        })?;
+        println!("wrote {workflow}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_explain(args: ExplainArgs) -> DoctorResult<ExitCode> {
+    let registry = built_in_rules();
+    let Some(rule) = registry.find(&args.rule_id) else {
+        return Err(DoctorError::Cli {
+            message: format!("unknown rule `{}`", args.rule_id),
+        });
+    };
+    let metadata = &rule.metadata;
+    println!("Rule: {}", metadata.id);
+    println!("Title: {}", metadata.title);
+    println!("Category: {}", metadata.category.as_str());
+    println!("Default severity: {}", metadata.default_severity.as_str());
+    println!("Default confidence: {:?}", metadata.default_confidence);
+    println!("Tags: {}", metadata.tags.join(", "));
+    println!();
+    println!(
+        "{}",
+        rule_details(metadata.id).unwrap_or("This rule reports concrete source or project evidence and includes remediation guidance in check output.")
+    );
+    println!();
+    println!("Docs: {}/{}.md", crate::rules::DOCS_BASE, metadata.id);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_rules(args: RulesArgs) -> DoctorResult<ExitCode> {
+    let registry = built_in_rules();
+    let rules = registry
+        .rules()
+        .iter()
+        .filter(|rule| match args.category.as_ref() {
+            Some(category) => rule
+                .metadata
+                .category
+                .as_str()
+                .eq_ignore_ascii_case(category),
+            None => true,
+        })
+        .collect::<Vec<_>>();
+
+    match OutputFormat::from(args.format) {
+        OutputFormat::Human => {
+            for rule in rules {
+                println!(
+                    "{}\t{}\t{}\t{}",
+                    rule.metadata.id,
+                    rule.metadata.category.as_str(),
+                    rule.metadata.default_severity.as_str(),
+                    rule.metadata.title
+                );
+            }
+        }
+        OutputFormat::Json | OutputFormat::Sarif => {
+            let value = rules
+                .iter()
+                .map(|rule| {
+                    serde_json::json!({
+                        "id": rule.metadata.id,
+                        "title": rule.metadata.title,
+                        "category": rule.metadata.category.as_str(),
+                        "default_severity": rule.metadata.default_severity.as_str(),
+                        "default_confidence": format!("{:?}", rule.metadata.default_confidence).to_ascii_lowercase(),
+                        "tags": rule.metadata.tags,
+                    })
+                })
+                .collect::<Vec<_>>();
+            let text =
+                serde_json::to_string_pretty(&value).map_err(|source| DoctorError::Internal {
+                    message: "failed to serialize rules".to_string(),
+                    source: Some(source.to_string()),
+                })?;
+            println!("{text}");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_baseline(args: BaselineArgs) -> DoctorResult<ExitCode> {
+    if !args.write {
+        return Err(DoctorError::Cli {
+            message: "baseline currently requires --write".to_string(),
+        });
+    }
+    let check_options = CheckOptions {
+        manifest_path: args.check.manifest_path,
+        package: args.check.package,
+        workspace: args.check.workspace,
+        all: args.check.all,
+        exclude: args.check.exclude,
+        config_path: args.check.config,
+        profile: args.check.profile.map(Profile::from),
+        format: args.check.format.map(OutputFormat::from),
+        baseline: None,
+    };
+    let report = run(&check_options)?;
+    write_baseline(&args.output, &report.diagnostics)?;
+    println!(
+        "wrote {} with {} findings",
+        args.output,
+        report.diagnostics.len()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_inspect(args: InspectArgs) -> DoctorResult<ExitCode> {
+    match args.command {
+        InspectCommand::Routes(check) => inspect_routes(check),
+        InspectCommand::Deps(check) => inspect_deps(check),
+    }
+}
+
+fn inspect_routes(args: CheckArgs) -> DoctorResult<ExitCode> {
+    let options = check_options_from_args(args);
+    let (snapshot, _) = build_project_snapshot(&options)?;
+    for route in snapshot.route_index.routes {
+        println!(
+            "{:<7} {:<32} {:<24} confidence={:?} source={}:{}",
+            route.method.as_str(),
+            route.path,
+            route.handler_name.as_deref().unwrap_or("-"),
+            route.confidence,
+            route.span.file,
+            route.span.line
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn inspect_deps(args: CheckArgs) -> DoctorResult<ExitCode> {
+    let options = check_options_from_args(args);
+    let (snapshot, _) = build_project_snapshot(&options)?;
+    for crate_name in [
+        "axum",
+        "tower",
+        "tower-http",
+        "tokio",
+        "hyper",
+        "http",
+        "http-body",
+        "sqlx",
+        "reqwest",
+        "tracing",
+        "tracing-subscriber",
+    ] {
+        if let Some(versions) = snapshot.dependencies.versions_for(crate_name) {
+            println!(
+                "{:<20} {}",
+                crate_name,
+                versions.iter().cloned().collect::<Vec<_>>().join(", ")
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn check_options_from_args(args: CheckArgs) -> CheckOptions {
+    CheckOptions {
+        manifest_path: args.manifest_path,
+        package: args.package,
+        workspace: args.workspace,
+        all: args.all,
+        exclude: args.exclude,
+        config_path: args.config,
+        profile: args.profile.map(Profile::from),
+        format: args.format.map(OutputFormat::from),
+        baseline: args.baseline,
+    }
+}
+
+/// Load config for tests and future subcommands.
+pub fn load_config_for_workspace(root: &camino::Utf8Path) -> DoctorResult<DoctorConfig> {
+    DoctorConfig::load(root, None, None, None)
+}
+
+fn github_action_template() -> &'static str {
+    r#"name: axum-doctor
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  doctor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install axum-doctor
+        run: cargo install axum-doctor --locked
+      - name: Run axum-doctor
+        run: cargo axum-doctor check --profile ci --format sarif --output axum-doctor.sarif
+      - name: Upload SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: axum-doctor.sarif
+"#
+}

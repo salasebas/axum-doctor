@@ -1,0 +1,482 @@
+use std::collections::BTreeMap;
+use std::fs;
+
+use camino::{Utf8Path, Utf8PathBuf};
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::model::{Confidence, FailOn, OutputFormat, Profile, Severity};
+use crate::{DoctorError, DoctorResult};
+
+/// User configuration for a doctor run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DoctorConfig {
+    pub version: u8,
+    pub profile: Profile,
+    pub fail_on: FailOn,
+    pub respect_gitignore: bool,
+    pub include_low_confidence: bool,
+    pub max_warnings: Option<usize>,
+    pub project: ProjectConfig,
+    pub paths: PathsConfig,
+    pub detect: DetectConfig,
+    pub output: OutputConfig,
+    pub baseline: BaselineConfig,
+    pub suppression: SuppressionConfig,
+    pub rules: BTreeMap<String, RuleConfig>,
+}
+
+impl Default for DoctorConfig {
+    fn default() -> Self {
+        let profile = Profile::Prod;
+        Self {
+            version: 1,
+            profile,
+            fail_on: FailOn::for_profile(profile),
+            respect_gitignore: true,
+            include_low_confidence: false,
+            max_warnings: None,
+            project: ProjectConfig::default(),
+            paths: PathsConfig::default(),
+            detect: DetectConfig::default(),
+            output: OutputConfig::default(),
+            baseline: BaselineConfig::default(),
+            suppression: SuppressionConfig::default(),
+            rules: BTreeMap::new(),
+        }
+    }
+}
+
+impl DoctorConfig {
+    /// Loads config from defaults plus the first matching config file.
+    pub fn load(
+        workspace_root: &Utf8Path,
+        explicit_config: Option<&Utf8Path>,
+        profile: Option<Profile>,
+        format: Option<OutputFormat>,
+    ) -> DoctorResult<Self> {
+        let mut config = Self::default();
+        if let Some(path) = find_config_path(workspace_root, explicit_config) {
+            let file_config = read_config_file(&path)?;
+            config.merge(file_config);
+        }
+        config.apply_env_overrides();
+        if let Some(profile) = profile {
+            config.profile = profile;
+            config.fail_on = FailOn::for_profile(profile);
+        }
+        if let Some(format) = format {
+            config.output.format = format;
+        }
+        config.apply_profile_defaults();
+        Ok(config)
+    }
+
+    fn apply_env_overrides(&mut self) {
+        if let Some(profile) = std::env::var("AXUM_DOCTOR_PROFILE")
+            .ok()
+            .and_then(|value| parse_profile(&value))
+        {
+            self.profile = profile;
+            self.fail_on = FailOn::for_profile(profile);
+        }
+        if let Some(fail_on) = std::env::var("AXUM_DOCTOR_FAIL_ON")
+            .ok()
+            .and_then(|value| parse_fail_on(&value))
+        {
+            self.fail_on = fail_on;
+        }
+        if let Some(format) = std::env::var("AXUM_DOCTOR_FORMAT")
+            .ok()
+            .and_then(|value| parse_format(&value))
+        {
+            self.output.format = format;
+        }
+        if let Ok(value) = std::env::var("AXUM_DOCTOR_INCLUDE_LOW_CONFIDENCE") {
+            self.include_low_confidence = matches!(value.as_str(), "1" | "true" | "yes" | "on");
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.version = other.version;
+        self.profile = other.profile;
+        self.fail_on = other.fail_on;
+        self.respect_gitignore = other.respect_gitignore;
+        self.include_low_confidence = other.include_low_confidence;
+        self.max_warnings = other.max_warnings.or(self.max_warnings);
+        self.project = other.project;
+        self.paths = other.paths;
+        self.detect = other.detect;
+        self.output = other.output;
+        self.baseline = other.baseline;
+        self.suppression = other.suppression;
+        self.rules.extend(other.rules);
+    }
+
+    fn apply_profile_defaults(&mut self) {
+        if self.profile == Profile::Ci && self.fail_on == FailOn::Error {
+            self.fail_on = FailOn::Warn;
+        }
+        if self.profile == Profile::Dev {
+            self.fail_on = FailOn::Error;
+        }
+    }
+
+    #[must_use]
+    pub fn rule_enabled(&self, rule_id: &str) -> bool {
+        match self.rules.get(rule_id) {
+            Some(rule) => rule.enabled.unwrap_or(true) && rule.severity != Some(RuleSeverity::Off),
+            None => true,
+        }
+    }
+
+    #[must_use]
+    pub fn severity_for(&self, rule_id: &str, default: Severity) -> Severity {
+        self.rules
+            .get(rule_id)
+            .and_then(|rule| rule.severity)
+            .and_then(RuleSeverity::severity)
+            .unwrap_or(default)
+    }
+
+    #[must_use]
+    pub fn confidence_for(&self, rule_id: &str, default: Confidence) -> Confidence {
+        self.rules
+            .get(rule_id)
+            .and_then(|rule| rule.confidence)
+            .unwrap_or(default)
+    }
+}
+
+/// Project-level assumptions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectConfig {
+    pub app_type: AppType,
+    pub runtime: RuntimeKind,
+    pub behind_proxy: bool,
+    pub uses_browser_clients: bool,
+}
+
+impl Default for ProjectConfig {
+    fn default() -> Self {
+        Self {
+            app_type: AppType::PublicApi,
+            runtime: RuntimeKind::Container,
+            behind_proxy: false,
+            uses_browser_clients: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AppType {
+    #[default]
+    PublicApi,
+    InternalApi,
+    Saas,
+    WorkerApi,
+    Library,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeKind {
+    Container,
+    BareMetal,
+    Serverless,
+    #[default]
+    Unknown,
+}
+
+/// Include/exclude paths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PathsConfig {
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+}
+
+impl Default for PathsConfig {
+    fn default() -> Self {
+        Self {
+            include: vec![
+                "src/**/*.rs".to_string(),
+                "crates/**/src/**/*.rs".to_string(),
+            ],
+            exclude: vec![
+                "target/**".to_string(),
+                ".git/**".to_string(),
+                "node_modules/**".to_string(),
+                "generated/**".to_string(),
+                ".migrated/**".to_string(),
+            ],
+        }
+    }
+}
+
+/// Detection configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DetectConfig {
+    pub axum_app_roots: Vec<String>,
+    pub state_types: Vec<String>,
+    pub auth_extractors: Vec<String>,
+    pub auth_middleware: Vec<String>,
+    pub public_paths: Vec<String>,
+    pub health_paths: Vec<String>,
+    pub readiness_paths: Vec<String>,
+    pub metrics_paths: Vec<String>,
+}
+
+impl Default for DetectConfig {
+    fn default() -> Self {
+        Self {
+            axum_app_roots: vec![
+                "src/main.rs".to_string(),
+                "src/app.rs".to_string(),
+                "src/http.rs".to_string(),
+            ],
+            state_types: vec![
+                "AppState".to_string(),
+                "ServerState".to_string(),
+                "ApiState".to_string(),
+            ],
+            auth_extractors: vec![
+                "Auth".to_string(),
+                "CurrentUser".to_string(),
+                "SessionUser".to_string(),
+                "RequireAuth".to_string(),
+                "AdminUser".to_string(),
+            ],
+            auth_middleware: vec![
+                "auth_layer".to_string(),
+                "RequireAuthorizationLayer".to_string(),
+                "ValidateRequestHeaderLayer".to_string(),
+            ],
+            public_paths: vec![
+                "/health".to_string(),
+                "/healthz".to_string(),
+                "/ready".to_string(),
+                "/readyz".to_string(),
+                "/metrics".to_string(),
+                "/docs".to_string(),
+                "/openapi.json".to_string(),
+                "/login".to_string(),
+                "/signup".to_string(),
+            ],
+            health_paths: vec!["/health".to_string(), "/healthz".to_string()],
+            readiness_paths: vec!["/ready".to_string(), "/readyz".to_string()],
+            metrics_paths: vec!["/metrics".to_string()],
+        }
+    }
+}
+
+/// Output configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutputConfig {
+    pub format: OutputFormat,
+    pub color: ColorChoice,
+    pub show_confidence: bool,
+    pub show_rule_docs: bool,
+}
+
+impl Default for OutputConfig {
+    fn default() -> Self {
+        Self {
+            format: OutputFormat::Human,
+            color: ColorChoice::Auto,
+            show_confidence: true,
+            show_rule_docs: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorChoice {
+    Always,
+    #[default]
+    Auto,
+    Never,
+}
+
+/// Baseline configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BaselineConfig {
+    pub file: Utf8PathBuf,
+    pub enabled: bool,
+}
+
+impl Default for BaselineConfig {
+    fn default() -> Self {
+        Self {
+            file: Utf8PathBuf::from("axum-doctor-baseline.json"),
+            enabled: false,
+        }
+    }
+}
+
+/// Suppression configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SuppressionConfig {
+    pub require_reason: bool,
+    pub show_suppressions: bool,
+}
+
+impl Default for SuppressionConfig {
+    fn default() -> Self {
+        Self {
+            require_reason: true,
+            show_suppressions: false,
+        }
+    }
+}
+
+/// Per-rule configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
+#[serde(default)]
+pub struct RuleConfig {
+    pub enabled: Option<bool>,
+    pub severity: Option<RuleSeverity>,
+    pub confidence: Option<Confidence>,
+}
+
+impl<'de> Deserialize<'de> for RuleConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Input {
+            Short(RuleSeverity),
+            Detailed {
+                enabled: Option<bool>,
+                severity: Option<RuleSeverity>,
+                confidence: Option<Confidence>,
+            },
+        }
+
+        match Input::deserialize(deserializer)? {
+            Input::Short(severity) => Ok(Self {
+                enabled: Some(severity != RuleSeverity::Off),
+                severity: Some(severity),
+                confidence: None,
+            }),
+            Input::Detailed {
+                enabled,
+                severity,
+                confidence,
+            } => Ok(Self {
+                enabled,
+                severity,
+                confidence,
+            }),
+        }
+    }
+}
+
+/// Rule severity override, including `off`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuleSeverity {
+    Off,
+    Info,
+    Warn,
+    Error,
+    Critical,
+}
+
+impl RuleSeverity {
+    #[must_use]
+    pub const fn severity(self) -> Option<Severity> {
+        match self {
+            Self::Off => None,
+            Self::Info => Some(Severity::Info),
+            Self::Warn => Some(Severity::Warn),
+            Self::Error => Some(Severity::Error),
+            Self::Critical => Some(Severity::Critical),
+        }
+    }
+}
+
+fn find_config_path(
+    workspace_root: &Utf8Path,
+    explicit_config: Option<&Utf8Path>,
+) -> Option<Utf8PathBuf> {
+    if let Some(path) = explicit_config {
+        return Some(path.to_path_buf());
+    }
+
+    ["axum-doctor.toml", ".axum-doctor.toml"]
+        .iter()
+        .map(|candidate| workspace_root.join(candidate))
+        .find(|path| path.exists())
+}
+
+fn read_config_file(path: &Utf8Path) -> DoctorResult<DoctorConfig> {
+    let text = fs::read_to_string(path).map_err(|source| DoctorError::Config {
+        message: format!("failed to read config `{path}`"),
+        source: Some(source.to_string()),
+    })?;
+    toml::from_str(&text).map_err(|source| DoctorError::Config {
+        message: format!("failed to parse config `{path}`"),
+        source: Some(source.to_string()),
+    })
+}
+
+fn parse_profile(value: &str) -> Option<Profile> {
+    match value {
+        "dev" => Some(Profile::Dev),
+        "ci" => Some(Profile::Ci),
+        "prod" => Some(Profile::Prod),
+        "public-api" => Some(Profile::PublicApi),
+        "internal-api" => Some(Profile::InternalApi),
+        "saas" => Some(Profile::Saas),
+        _ => None,
+    }
+}
+
+fn parse_fail_on(value: &str) -> Option<FailOn> {
+    match value {
+        "off" => Some(FailOn::Off),
+        "info" => Some(FailOn::Info),
+        "warn" => Some(FailOn::Warn),
+        "error" => Some(FailOn::Error),
+        "critical" => Some(FailOn::Critical),
+        _ => None,
+    }
+}
+
+fn parse_format(value: &str) -> Option<OutputFormat> {
+    match value {
+        "human" => Some(OutputFormat::Human),
+        "json" => Some(OutputFormat::Json),
+        "sarif" => Some(OutputFormat::Sarif),
+        _ => None,
+    }
+}
+
+/// Returns the minimal default config written by `init`.
+#[must_use]
+pub fn default_config_toml(profile: Profile) -> String {
+    format!(
+        r#"version = 1
+profile = "{}"
+fail_on = "error"
+respect_gitignore = true
+
+[project]
+app_type = "public_api"
+runtime = "container"
+behind_proxy = true
+uses_browser_clients = false
+"#,
+        profile.as_str()
+    )
+}
