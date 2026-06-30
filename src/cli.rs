@@ -7,7 +7,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use crate::baseline::write_baseline;
 use crate::config::{default_config_toml, DoctorConfig};
 use crate::model::{OutputFormat, Profile};
-use crate::output::render_report;
+use crate::output::{render_report, render_rule_catalog_sarif};
 use crate::rules::built_in_rules;
 use crate::workspace::{discover_workspace, DiscoverOptions};
 use crate::{build_project_snapshot, run, CheckOptions, DoctorError, DoctorResult};
@@ -45,6 +45,21 @@ enum Command {
 
 #[derive(Debug, Clone, Args)]
 pub struct CheckArgs {
+    #[command(flatten)]
+    scan: ScanArgs,
+    /// Output format.
+    #[arg(long, value_enum)]
+    format: Option<FormatArg>,
+    /// Baseline JSON file.
+    #[arg(long)]
+    baseline: Option<Utf8PathBuf>,
+    /// Write rendered output to a file.
+    #[arg(long)]
+    output: Option<Utf8PathBuf>,
+}
+
+#[derive(Debug, Clone, Args)]
+struct ScanArgs {
     /// Path to Cargo.toml.
     #[arg(long)]
     manifest_path: Option<Utf8PathBuf>,
@@ -66,18 +81,6 @@ pub struct CheckArgs {
     /// Rule profile.
     #[arg(long, value_enum)]
     profile: Option<ProfileArg>,
-    /// Output format.
-    #[arg(long, value_enum)]
-    format: Option<FormatArg>,
-    /// Baseline JSON file.
-    #[arg(long)]
-    baseline: Option<Utf8PathBuf>,
-    /// Write rendered output to a file.
-    #[arg(long)]
-    output: Option<Utf8PathBuf>,
-    /// Reserved for future cargo check/clippy integration. Static-only today.
-    #[arg(long)]
-    deep: bool,
 }
 
 #[derive(Debug, Args)]
@@ -121,7 +124,7 @@ struct BaselineArgs {
     #[arg(long, default_value = "axum-doctor-baseline.json")]
     output: Utf8PathBuf,
     #[command(flatten)]
-    check: CheckArgs,
+    check: ScanArgs,
 }
 
 #[derive(Debug, Args)]
@@ -133,9 +136,9 @@ struct InspectArgs {
 #[derive(Debug, Subcommand)]
 enum InspectCommand {
     /// Show inferred Axum routes.
-    Routes(CheckArgs),
+    Routes(ScanArgs),
     /// Show relevant dependency versions.
-    Deps(CheckArgs),
+    Deps(ScanArgs),
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -208,7 +211,7 @@ fn run_command(cli: Cli) -> DoctorResult<ExitCode> {
         Some(Command::Baseline(args)) => run_baseline(args),
         Some(Command::Inspect(args)) => run_inspect(args),
         Some(Command::Ci(mut args)) => {
-            args.profile = Some(ProfileArg::Ci);
+            args.scan.profile = Some(ProfileArg::Ci);
             run_check(args)
         }
         None => run_check(cli.default_check),
@@ -217,17 +220,7 @@ fn run_command(cli: Cli) -> DoctorResult<ExitCode> {
 
 fn run_check(args: CheckArgs) -> DoctorResult<ExitCode> {
     let format = args.format.map(OutputFormat::from);
-    let options = CheckOptions {
-        manifest_path: args.manifest_path,
-        package: args.package,
-        workspace: args.workspace,
-        all: args.all,
-        exclude: args.exclude,
-        config_path: args.config,
-        profile: args.profile.map(Profile::from),
-        format,
-        baseline: args.baseline,
-    };
+    let options = check_options_from_scan_args(args.scan, format, args.baseline);
     let report = run(&options)?;
     let rendered = render_report(&report, format.unwrap_or(OutputFormat::Human))?;
     if let Some(output) = args.output {
@@ -340,7 +333,7 @@ fn run_rules(args: RulesArgs) -> DoctorResult<ExitCode> {
                 );
             }
         }
-        OutputFormat::Json | OutputFormat::Sarif => {
+        OutputFormat::Json => {
             let value = rules
                 .iter()
                 .map(|rule| {
@@ -370,6 +363,10 @@ fn run_rules(args: RulesArgs) -> DoctorResult<ExitCode> {
                 })?;
             println!("{text}");
         }
+        OutputFormat::Sarif => {
+            let text = render_rule_catalog_sarif(rules.iter().map(|rule| &rule.metadata))?;
+            println!("{text}");
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -380,17 +377,7 @@ fn run_baseline(args: BaselineArgs) -> DoctorResult<ExitCode> {
             message: "baseline currently requires --write".to_string(),
         });
     }
-    let check_options = CheckOptions {
-        manifest_path: args.check.manifest_path,
-        package: args.check.package,
-        workspace: args.check.workspace,
-        all: args.check.all,
-        exclude: args.check.exclude,
-        config_path: args.check.config,
-        profile: args.check.profile.map(Profile::from),
-        format: args.check.format.map(OutputFormat::from),
-        baseline: None,
-    };
+    let check_options = check_options_from_scan_args(args.check, None, None);
     let report = run(&check_options)?;
     let output = if args.output.is_absolute() {
         args.output
@@ -413,8 +400,8 @@ fn run_inspect(args: InspectArgs) -> DoctorResult<ExitCode> {
     }
 }
 
-fn inspect_routes(args: CheckArgs) -> DoctorResult<ExitCode> {
-    let options = check_options_from_args(args);
+fn inspect_routes(args: ScanArgs) -> DoctorResult<ExitCode> {
+    let options = check_options_from_scan_args(args, None, None);
     let (snapshot, _) = build_project_snapshot(&options)?;
     for route in &snapshot.route_index.routes {
         println!(
@@ -475,8 +462,8 @@ fn format_list(values: &[String]) -> String {
     }
 }
 
-fn inspect_deps(args: CheckArgs) -> DoctorResult<ExitCode> {
-    let options = check_options_from_args(args);
+fn inspect_deps(args: ScanArgs) -> DoctorResult<ExitCode> {
+    let options = check_options_from_scan_args(args, None, None);
     let (snapshot, _) = build_project_snapshot(&options)?;
     for crate_name in [
         "axum",
@@ -502,7 +489,11 @@ fn inspect_deps(args: CheckArgs) -> DoctorResult<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn check_options_from_args(args: CheckArgs) -> CheckOptions {
+fn check_options_from_scan_args(
+    args: ScanArgs,
+    format: Option<OutputFormat>,
+    baseline: Option<Utf8PathBuf>,
+) -> CheckOptions {
     CheckOptions {
         manifest_path: args.manifest_path,
         package: args.package,
@@ -511,8 +502,8 @@ fn check_options_from_args(args: CheckArgs) -> CheckOptions {
         exclude: args.exclude,
         config_path: args.config,
         profile: args.profile.map(Profile::from),
-        format: args.format.map(OutputFormat::from),
-        baseline: args.baseline,
+        format,
+        baseline,
     }
 }
 
@@ -532,16 +523,39 @@ on:
 jobs:
   doctor:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Install axum-doctor
         run: cargo install axum-doctor --locked
       - name: Run axum-doctor
+        id: axum-doctor
+        continue-on-error: true
         run: cargo axum-doctor check --profile ci --format sarif --output axum-doctor.sarif
       - name: Upload SARIF
+        if: always() && hashFiles('axum-doctor.sarif') != ''
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: axum-doctor.sarif
+      - name: Fail on axum-doctor findings
+        if: steps.axum-doctor.outcome == 'failure'
+        run: exit 1
 "#
+}
+
+#[cfg(test)]
+mod tests {
+    use super::github_action_template;
+
+    #[test]
+    fn github_action_uploads_sarif_even_when_findings_fail_gate() {
+        let workflow = github_action_template();
+        assert!(workflow.contains("security-events: write"));
+        assert!(workflow.contains("continue-on-error: true"));
+        assert!(workflow.contains("if: always() && hashFiles('axum-doctor.sarif') != ''"));
+        assert!(workflow.contains("if: steps.axum-doctor.outcome == 'failure'"));
+    }
 }

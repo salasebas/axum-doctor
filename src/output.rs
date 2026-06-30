@@ -21,6 +21,39 @@ pub fn render_report(report: &DoctorReport, format: OutputFormat) -> DoctorResul
     }
 }
 
+/// Render rule metadata as a SARIF rule catalog with no results.
+pub fn render_rule_catalog_sarif<'a>(
+    rules: impl IntoIterator<Item = &'a RuleMetadata>,
+) -> DoctorResult<String> {
+    let mut seen_rule_ids = BTreeSet::new();
+    let rules = rules
+        .into_iter()
+        .filter(|metadata| seen_rule_ids.insert(metadata.id))
+        .map(sarif_rule_from_metadata)
+        .collect::<Vec<_>>();
+
+    let sarif = json!({
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": "cargo-axum-doctor",
+                    "version": crate::VERSION,
+                    "informationUri": "https://github.com/salasebas/axum-doctor",
+                    "rules": rules
+                }
+            },
+            "results": []
+        }]
+    });
+
+    serde_json::to_string_pretty(&sarif).map_err(|source| DoctorError::Internal {
+        message: "failed to serialize SARIF rule catalog".to_string(),
+        source: Some(source.to_string()),
+    })
+}
+
 fn render_human(report: &DoctorReport) -> String {
     let mut output = String::new();
     output.push_str(&format!("axum-doctor {}\n", report.tool.version));

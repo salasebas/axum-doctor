@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -91,6 +92,79 @@ fn cli_json_reports_axum_findings() -> Result<(), Box<dyn std::error::Error>> {
     assert!(ids.contains(&"AXD2003"));
     assert!(ids.contains(&"AXD6001"));
     assert!(ids.contains(&"AXD7002"));
+    Ok(())
+}
+
+#[test]
+fn check_rejects_removed_deep_flag() -> Result<(), Box<dyn std::error::Error>> {
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--deep")
+        .output()?;
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(stderr.contains("--deep"));
+    Ok(())
+}
+
+#[test]
+fn inspect_rejects_output_flags() -> Result<(), Box<dyn std::error::Error>> {
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("inspect")
+        .arg("routes")
+        .arg("--format")
+        .arg("json")
+        .output()?;
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(stderr.contains("--format"));
+    Ok(())
+}
+
+#[test]
+fn rules_sarif_outputs_rule_catalog() -> Result<(), Box<dyn std::error::Error>> {
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("rules")
+        .arg("--format")
+        .arg("sarif")
+        .output()?;
+
+    assert!(
+        output.status.success(),
+        "rules --format sarif failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(value["version"].as_str(), Some("2.1.0"));
+
+    let run = value["runs"]
+        .as_array()
+        .and_then(|runs| runs.first())
+        .ok_or("SARIF should contain one run")?;
+    let results = run["results"]
+        .as_array()
+        .ok_or("SARIF catalog results should be an array")?;
+    assert!(results.is_empty());
+
+    let rules = run["tool"]["driver"]["rules"]
+        .as_array()
+        .ok_or("SARIF catalog rules should be an array")?;
+    let mut ids = BTreeSet::new();
+    for rule in rules {
+        let id = rule["id"].as_str().ok_or("rule id should be a string")?;
+        assert!(ids.insert(id), "duplicate SARIF rule id {id}");
+    }
+    assert!(ids.contains("AXD3005"));
+    let cors_rule = rules
+        .iter()
+        .find(|rule| rule["id"].as_str() == Some("AXD3005"))
+        .ok_or("AXD3005 SARIF rule missing")?;
+    assert_eq!(
+        cors_rule["helpUri"].as_str(),
+        Some("https://github.com/salasebas/axum-doctor/blob/main/docs/rules/AXD3005.md")
+    );
     Ok(())
 }
 
