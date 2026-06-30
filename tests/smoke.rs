@@ -8,7 +8,7 @@ use axum_doctor::model::UnresolvedRouteReferenceKind;
 use axum_doctor::output::render_report;
 use axum_doctor::route_index::canonicalize_route;
 use axum_doctor::{
-    build_project_snapshot, run, version, CheckOptions, Confidence, FailOn, HttpMethod,
+    build_project_snapshot, run, version, CheckOptions, Confidence, FailOn, HttpMethod, ModuleKind,
     OutputFormat, Profile, ProjectSnapshot, RouteInfo,
 };
 use camino::Utf8PathBuf;
@@ -270,6 +270,119 @@ fn ast_route_extraction_resolves_handlers_and_ignores_text(
     assert!(!stdout.contains("/from-string"));
     assert!(!stdout.contains("/from-comment"));
 
+    Ok(())
+}
+
+#[test]
+fn module_index_resolves_imports_reexports_and_duplicate_handlers(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("module_resolution")?;
+    let manifest = path(fixture.path().join("Cargo.toml"))?;
+    let (snapshot, _) = build_project_snapshot(&CheckOptions {
+        manifest_path: Some(manifest.clone()),
+        format: Some(OutputFormat::Json),
+        profile: Some(Profile::Prod),
+        ..CheckOptions::default()
+    })?;
+
+    assert_eq!(snapshot.route_index.routes.len(), 5);
+
+    let users_get = find_route(&snapshot, HttpMethod::Get, "/users")?;
+    assert_eq!(
+        users_get.handler_qualified_path.as_deref(),
+        Some("api::users::list")
+    );
+    assert_eq!(users_get.confidence, Confidence::High);
+
+    let users_post = find_route(&snapshot, HttpMethod::Post, "/users")?;
+    assert_eq!(
+        users_post.handler_qualified_path.as_deref(),
+        Some("api::users::create")
+    );
+    assert_eq!(users_post.confidence, Confidence::High);
+
+    let detail = find_route(&snapshot, HttpMethod::Get, "/detail")?;
+    assert_eq!(
+        detail.handler_qualified_path.as_deref(),
+        Some("api::users::detail")
+    );
+
+    let nested = find_route(&snapshot, HttpMethod::Get, "/nested")?;
+    assert_eq!(
+        nested.handler_qualified_path.as_deref(),
+        Some("api::users::nested::health")
+    );
+
+    let fallback = snapshot
+        .route_index
+        .routers
+        .iter()
+        .flat_map(|router| &router.fallbacks)
+        .find(|fallback| fallback.handler_qualified_path.as_deref() == Some("direct::fallback"))
+        .ok_or("direct::fallback should be resolved through a pub use")?;
+    assert_eq!(fallback.confidence, Confidence::High);
+
+    let main_file = snapshot
+        .source_index
+        .files
+        .iter()
+        .find(|file| file.relative_path.as_str() == "src/main.rs")
+        .ok_or("src/main.rs missing from source index")?;
+    assert!(main_file
+        .modules
+        .iter()
+        .any(|module| module.name == "api" && module.kind == ModuleKind::FileBacked));
+    assert!(main_file.uses.iter().any(|import| {
+        import.alias == "imported_list"
+            && import
+                .target
+                .iter()
+                .map(String::as_str)
+                .eq(["crate", "api", "list_users"])
+    }));
+
+    let handler_flags = snapshot
+        .source_index
+        .files
+        .iter()
+        .flat_map(|file| &file.functions)
+        .filter(|function| function.name == "list")
+        .map(|function| (function.module_path.join("::"), function.is_handler))
+        .collect::<Vec<_>>();
+    assert!(handler_flags.contains(&(String::from("api::users"), true)));
+    assert!(handler_flags.contains(&(String::from("direct"), false)));
+
+    let modules_output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("inspect")
+        .arg("modules")
+        .arg("--manifest-path")
+        .arg(manifest.as_str())
+        .output()?;
+    assert!(
+        modules_output.status.success(),
+        "inspect modules failed: {}",
+        String::from_utf8_lossy(&modules_output.stderr)
+    );
+    let modules_stdout = String::from_utf8(modules_output.stdout)?;
+    assert!(modules_stdout.contains("api::users"));
+    assert!(modules_stdout.contains("target=crate::api::list_users"));
+    assert!(modules_stdout.contains("visibility=pub"));
+
+    let routes_output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("inspect")
+        .arg("routes")
+        .arg("--manifest-path")
+        .arg(manifest.as_str())
+        .output()?;
+    assert!(
+        routes_output.status.success(),
+        "inspect routes failed: {}",
+        String::from_utf8_lossy(&routes_output.stderr)
+    );
+    let routes_stdout = String::from_utf8(routes_output.stdout)?;
+    assert!(routes_stdout.contains("/detail"));
+    assert!(routes_stdout.contains("api::users::detail"));
+    assert!(routes_stdout.contains("api::users::nested::health"));
     Ok(())
 }
 

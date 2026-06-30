@@ -5,9 +5,13 @@ use ignore::WalkBuilder;
 use proc_macro2::Span;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
+use syn::{UseTree, Visibility};
 
 use crate::config::DoctorConfig;
-use crate::model::{FunctionInfo, PackageInfo, SourceFile, SourceIndex, Suppression};
+use crate::model::{
+    FunctionInfo, ModuleDeclaration, ModuleKind, PackageInfo, SourceFile, SourceIndex, SourceSpan,
+    Suppression, UseImport,
+};
 use crate::path_filter::PathFilter;
 use crate::{DoctorError, DoctorResult};
 
@@ -87,9 +91,13 @@ fn read_source_file(package: &PackageInfo, path: &Utf8Path) -> DoctorResult<Sour
         .unwrap_or_else(|_| path.to_path_buf());
 
     let module_path = file_module_path(&relative_path);
-    let (parsed, parse_error, functions) = match syn::parse_file(&text) {
-        Ok(file) => (true, None, collect_functions(&text, &file, &module_path)),
-        Err(error) => (false, Some(error.to_string()), Vec::new()),
+    let (parsed, parse_error, facts) = match syn::parse_file(&text) {
+        Ok(file) => (
+            true,
+            None,
+            collect_source_facts(&text, &file, &relative_path, &module_path),
+        ),
+        Err(error) => (false, Some(error.to_string()), SourceFacts::default()),
     };
 
     Ok(SourceFile {
@@ -100,27 +108,43 @@ fn read_source_file(package: &PackageInfo, path: &Utf8Path) -> DoctorResult<Sour
         text,
         parsed,
         parse_error,
-        functions,
+        modules: facts.modules,
+        uses: facts.uses,
+        functions: facts.functions,
     })
 }
 
-fn collect_functions(text: &str, file: &syn::File, module_path: &[String]) -> Vec<FunctionInfo> {
-    let mut collector = FunctionCollector {
+fn collect_source_facts(
+    text: &str,
+    file: &syn::File,
+    relative_path: &Utf8Path,
+    module_path: &[String],
+) -> SourceFacts {
+    let mut collector = SourceCollector {
         text,
+        relative_path: relative_path.to_path_buf(),
         module_path: module_path.to_vec(),
-        functions: Vec::new(),
+        facts: SourceFacts::default(),
     };
     collector.visit_file(file);
-    collector.functions
+    collector.facts
 }
 
-struct FunctionCollector<'a> {
-    text: &'a str,
-    module_path: Vec<String>,
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct SourceFacts {
+    modules: Vec<ModuleDeclaration>,
+    uses: Vec<UseImport>,
     functions: Vec<FunctionInfo>,
 }
 
-impl<'ast> Visit<'ast> for FunctionCollector<'_> {
+struct SourceCollector<'a> {
+    text: &'a str,
+    relative_path: Utf8PathBuf,
+    module_path: Vec<String>,
+    facts: SourceFacts,
+}
+
+impl<'ast> Visit<'ast> for SourceCollector<'_> {
     fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
         let span = function.span();
         let block_span = function.block.span();
@@ -134,7 +158,7 @@ impl<'ast> Visit<'ast> for FunctionCollector<'_> {
             .trim()
             .to_string();
 
-        self.functions.push(FunctionInfo {
+        self.facts.functions.push(FunctionInfo {
             name: function.sig.ident.to_string(),
             module_path: self.module_path.clone(),
             is_async: function.sig.asyncness.is_some(),
@@ -146,7 +170,43 @@ impl<'ast> Visit<'ast> for FunctionCollector<'_> {
         });
     }
 
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        let is_public = matches!(item.vis, Visibility::Public(_));
+        let start = span_start(item.span());
+        let span = SourceSpan::new(
+            self.relative_path.clone(),
+            start.line.max(1),
+            start.column + 1,
+        );
+        collect_use_tree(
+            &item.tree,
+            &mut Vec::new(),
+            &self.module_path,
+            is_public,
+            span,
+            &mut self.facts.uses,
+        );
+    }
+
     fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        let mut module_path = self.module_path.clone();
+        module_path.push(module.ident.to_string());
+        let start = span_start(module.span());
+        self.facts.modules.push(ModuleDeclaration {
+            name: module.ident.to_string(),
+            module_path: module_path.clone(),
+            kind: if module.content.is_some() {
+                ModuleKind::Inline
+            } else {
+                ModuleKind::FileBacked
+            },
+            span: SourceSpan::new(
+                self.relative_path.clone(),
+                start.line.max(1),
+                start.column + 1,
+            ),
+        });
+
         let Some((_, items)) = &module.content else {
             return;
         };
@@ -156,6 +216,62 @@ impl<'ast> Visit<'ast> for FunctionCollector<'_> {
             self.visit_item(item);
         }
         self.module_path.pop();
+    }
+}
+
+fn collect_use_tree(
+    tree: &UseTree,
+    prefix: &mut Vec<String>,
+    module_path: &[String],
+    is_public: bool,
+    span: SourceSpan,
+    uses: &mut Vec<UseImport>,
+) {
+    match tree {
+        UseTree::Path(path) => {
+            prefix.push(path.ident.to_string());
+            collect_use_tree(&path.tree, prefix, module_path, is_public, span, uses);
+            prefix.pop();
+        }
+        UseTree::Name(name) => {
+            let mut target = prefix.clone();
+            target.push(name.ident.to_string());
+            uses.push(UseImport {
+                module_path: module_path.to_vec(),
+                alias: name.ident.to_string(),
+                target,
+                is_public,
+                is_glob: false,
+                span,
+            });
+        }
+        UseTree::Rename(rename) => {
+            let mut target = prefix.clone();
+            target.push(rename.ident.to_string());
+            uses.push(UseImport {
+                module_path: module_path.to_vec(),
+                alias: rename.rename.to_string(),
+                target,
+                is_public,
+                is_glob: false,
+                span,
+            });
+        }
+        UseTree::Glob(_) => {
+            uses.push(UseImport {
+                module_path: module_path.to_vec(),
+                alias: "*".to_string(),
+                target: prefix.clone(),
+                is_public,
+                is_glob: true,
+                span,
+            });
+        }
+        UseTree::Group(group) => {
+            for tree in &group.items {
+                collect_use_tree(tree, prefix, module_path, is_public, span.clone(), uses);
+            }
+        }
     }
 }
 
@@ -483,6 +599,8 @@ mod tests {
             text: text.to_string(),
             parsed: true,
             parse_error: None,
+            modules: Vec::new(),
+            uses: Vec::new(),
             functions: Vec::new(),
         }
     }

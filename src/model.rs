@@ -540,6 +540,8 @@ pub struct SourceFile {
     pub text: String,
     pub parsed: bool,
     pub parse_error: Option<String>,
+    pub modules: Vec<ModuleDeclaration>,
+    pub uses: Vec<UseImport>,
     pub functions: Vec<FunctionInfo>,
 }
 
@@ -553,6 +555,34 @@ impl SourceFile {
     pub fn span_at(&self, line: usize, column: usize) -> SourceSpan {
         SourceSpan::new(self.relative_path.clone(), line, column)
     }
+}
+
+/// Module declaration found in a Rust source file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleDeclaration {
+    pub name: String,
+    pub module_path: Vec<String>,
+    pub kind: ModuleKind,
+    pub span: SourceSpan,
+}
+
+/// Whether a module declaration is inline or resolved through Rust file layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModuleKind {
+    Inline,
+    FileBacked,
+}
+
+/// `use` or `pub use` item found in a source file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UseImport {
+    pub module_path: Vec<String>,
+    pub alias: String,
+    pub target: Vec<String>,
+    pub is_public: bool,
+    pub is_glob: bool,
+    pub span: SourceSpan,
 }
 
 /// Function-level source information.

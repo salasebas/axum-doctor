@@ -33,9 +33,9 @@ use std::fmt::{self, Display, Formatter};
 pub use api::{public_api_symbols, run_check, ScanOptions, ScanReport};
 pub use model::{
     Baseline, BaselineItem, Category, Confidence, DependencyIndex, Diagnostic, DoctorReport,
-    Evidence, FailOn, FunctionInfo, HttpMethod, OutputFormat, PackageInfo, Profile,
-    ProjectSnapshot, RouteIndex, RouteInfo, Severity, SourceFile, SourceIndex, SourceSpan, Summary,
-    Suppression, WorkspaceInfo,
+    Evidence, FailOn, FunctionInfo, HttpMethod, ModuleDeclaration, ModuleKind, OutputFormat,
+    PackageInfo, Profile, ProjectSnapshot, RouteIndex, RouteInfo, Severity, SourceFile,
+    SourceIndex, SourceSpan, Summary, Suppression, UseImport, WorkspaceInfo,
 };
 pub use report_schema::{JsonDiagnostic, JsonReport, JsonScanMode, JsonSummary, JsonTool};
 pub use runner::{build_project_snapshot, run, CheckOptions};

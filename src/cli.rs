@@ -137,6 +137,8 @@ struct InspectArgs {
 enum InspectCommand {
     /// Show inferred Axum routes.
     Routes(ScanArgs),
+    /// Show Rust modules and imports used by static resolution.
+    Modules(ScanArgs),
     /// Show relevant dependency versions.
     Deps(ScanArgs),
     /// Show stable public Rust API facade symbols.
@@ -398,6 +400,7 @@ fn run_baseline(args: BaselineArgs) -> DoctorResult<ExitCode> {
 fn run_inspect(args: InspectArgs) -> DoctorResult<ExitCode> {
     match args.command {
         InspectCommand::Routes(check) => inspect_routes(check),
+        InspectCommand::Modules(check) => inspect_modules(check),
         InspectCommand::Deps(check) => inspect_deps(check),
         InspectCommand::PublicApi => inspect_public_api(),
     }
@@ -457,11 +460,68 @@ fn inspect_routes(args: ScanArgs) -> DoctorResult<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn inspect_modules(args: ScanArgs) -> DoctorResult<ExitCode> {
+    let options = check_options_from_scan_args(args, None, None);
+    let (snapshot, _) = build_project_snapshot(&options)?;
+    for package in snapshot.workspace.selected() {
+        for target in &package.targets {
+            println!(
+                "{:<6} {:<32} kind={} source={}",
+                "TARGET",
+                format!("{}::{}", package.name, target.name),
+                target.kind.join(","),
+                target.src_path
+            );
+        }
+    }
+    for file in &snapshot.source_index.files {
+        println!(
+            "{:<6} {:<32} file={}",
+            "FILE",
+            format_module_path(&file.module_path),
+            file.relative_path
+        );
+        for module in &file.modules {
+            println!(
+                "{:<6} {:<32} kind={:?} source={}:{}",
+                "MOD",
+                format_module_path(&module.module_path),
+                module.kind,
+                module.span.file,
+                module.span.line
+            );
+        }
+        for import in &file.uses {
+            let visibility = if import.is_public { "pub" } else { "private" };
+            let kind = if import.is_glob { "glob" } else { "named" };
+            println!(
+                "{:<6} {:<32} target={} visibility={} kind={} source={}:{}",
+                "USE",
+                import.alias,
+                import.target.join("::"),
+                visibility,
+                kind,
+                import.span.file,
+                import.span.line
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn format_list(values: &[String]) -> String {
     if values.is_empty() {
         "[]".to_string()
     } else {
         format!("[{}]", values.join(", "))
+    }
+}
+
+fn format_module_path(path: &[String]) -> String {
+    if path.is_empty() {
+        "crate".to_string()
+    } else {
+        path.join("::")
     }
 }
 

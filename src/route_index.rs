@@ -4,7 +4,7 @@ use crate::config::DoctorConfig;
 use crate::model::{
     Confidence, FallbackInfo, HttpMethod, MergeEdge, NestedRouterEdge, RouteIndex, RouteInfo,
     RouteLayer, RouteNode, RouterLayer, RouterTopology, SourceFile, SourceIndex, SourceSpan,
-    StateAttachment, UnresolvedRouteReference, UnresolvedRouteReferenceKind,
+    StateAttachment, UnresolvedRouteReference, UnresolvedRouteReferenceKind, UseImport,
 };
 use camino::Utf8PathBuf;
 use proc_macro2::Span;
@@ -126,6 +126,7 @@ impl<'a> FileRouteCollector<'a> {
         let mut analyzer = FunctionRouteAnalyzer {
             file: self.file,
             config: self.config,
+            symbols: self.symbols,
             module_path: self.module_path.clone(),
             function_routers: &self.function_routers,
             env: BTreeMap::new(),
@@ -183,6 +184,7 @@ impl<'a> FileRouteCollector<'a> {
 struct FunctionRouteAnalyzer<'a> {
     file: &'a SourceFile,
     config: &'a DoctorConfig,
+    symbols: &'a FunctionSymbolIndex,
     module_path: Vec<String>,
     function_routers: &'a BTreeMap<String, RouterSummary>,
     env: BTreeMap<String, RouterSummary>,
@@ -304,13 +306,10 @@ impl FunctionRouteAnalyzer<'_> {
             return self.env.get(segments.first()?).cloned();
         }
 
-        let mut matches = Vec::new();
-        for candidate in candidate_paths(&self.module_path, &segments) {
-            if let Some(summary) = self.function_routers.get(&qualified_path_key(&candidate)) {
-                matches.push(summary.clone());
-            }
-        }
-        (matches.len() == 1).then(|| matches.remove(0))
+        let (qualified_path, _) =
+            self.symbols
+                .resolve_function_path(&self.file.package, &self.module_path, &segments)?;
+        self.function_routers.get(&qualified_path).cloned()
     }
 
     fn router_from_function_call(&self, call: &ExprCall) -> Option<RouterSummary> {
@@ -321,13 +320,10 @@ impl FunctionRouteAnalyzer<'_> {
             return None;
         };
         let segments = path_segments(&function.path)?;
-        let mut matches = Vec::new();
-        for candidate in candidate_paths(&self.module_path, &segments) {
-            if let Some(summary) = self.function_routers.get(&qualified_path_key(&candidate)) {
-                matches.push(summary.clone());
-            }
-        }
-        (matches.len() == 1).then(|| matches.remove(0))
+        let (qualified_path, _) =
+            self.symbols
+                .resolve_function_path(&self.file.package, &self.module_path, &segments)?;
+        self.function_routers.get(&qualified_path).cloned()
     }
 
     fn new_router_summary(&self, span: Span) -> RouterSummary {
@@ -957,6 +953,7 @@ struct HandlerResolution {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FunctionSymbolIndex {
     symbols: Vec<FunctionSymbol>,
+    imports: Vec<IndexedUseImport>,
 }
 
 impl FunctionSymbolIndex {
@@ -978,7 +975,17 @@ impl FunctionSymbolIndex {
                 })
             })
             .collect();
-        Self { symbols }
+        let imports = source_index
+            .files
+            .iter()
+            .flat_map(|file| {
+                file.uses.iter().cloned().map(|import| IndexedUseImport {
+                    package: file.package.clone(),
+                    import,
+                })
+            })
+            .collect();
+        Self { symbols, imports }
     }
 
     fn resolve(
@@ -987,25 +994,18 @@ impl FunctionSymbolIndex {
         current_module: &[String],
         handler: &HandlerReference,
     ) -> HandlerResolution {
-        let mut exact_matches = Vec::new();
-        for candidate_path in candidate_paths(current_module, &handler.segments) {
-            for symbol in self.symbols.iter().filter(|symbol| {
-                symbol.package == package && symbol.qualified_path == candidate_path
-            }) {
-                push_unique_symbol(&mut exact_matches, symbol);
-            }
-        }
+        let matches = self.resolve_segments(package, current_module, &handler.segments);
 
-        if exact_matches.len() == 1 {
-            let symbol = exact_matches[0];
+        if matches.len() == 1 {
+            let resolved = &matches[0];
             return HandlerResolution {
-                key: Some(symbol.key()),
-                qualified_path: Some(symbol.qualified_name()),
-                confidence: Confidence::High,
+                key: Some(resolved.symbol.key()),
+                qualified_path: Some(resolved.symbol.qualified_name()),
+                confidence: resolved.confidence,
             };
         }
 
-        if handler.is_bare() {
+        if matches.is_empty() && handler.is_bare() {
             let mut bare_matches = Vec::new();
             for symbol in self
                 .symbols
@@ -1031,6 +1031,127 @@ impl FunctionSymbolIndex {
             confidence: Confidence::Low,
         }
     }
+
+    fn resolve_function_path(
+        &self,
+        package: &str,
+        current_module: &[String],
+        segments: &[String],
+    ) -> Option<(String, Confidence)> {
+        let matches = self.resolve_segments(package, current_module, segments);
+        (matches.len() == 1).then(|| {
+            let resolved = &matches[0];
+            (resolved.symbol.qualified_name(), resolved.confidence)
+        })
+    }
+
+    fn resolve_segments<'a>(
+        &'a self,
+        package: &str,
+        current_module: &[String],
+        segments: &[String],
+    ) -> Vec<ResolvedFunctionSymbol<'a>> {
+        let mut matches = Vec::new();
+        for candidate_path in candidate_paths(current_module, segments) {
+            self.push_resolved_qualified_path(
+                package,
+                &candidate_path,
+                Confidence::High,
+                0,
+                &mut matches,
+            );
+        }
+
+        let Some(first) = segments.first() else {
+            return matches;
+        };
+
+        for import in self.imports.iter().filter(|import| {
+            import.package == package && import.import.module_path == current_module
+        }) {
+            if import.import.is_glob {
+                if segments.len() == 1 {
+                    let mut target = import.import.target.clone();
+                    target.push(first.clone());
+                    self.push_import_target(package, &import.import, &target, &mut matches);
+                }
+                continue;
+            }
+
+            if import.import.alias == first.as_str() {
+                let mut target = import.import.target.clone();
+                target.extend_from_slice(&segments[1..]);
+                self.push_import_target(package, &import.import, &target, &mut matches);
+            }
+        }
+
+        matches
+    }
+
+    fn push_import_target<'a>(
+        &'a self,
+        package: &str,
+        import: &UseImport,
+        target: &[String],
+        matches: &mut Vec<ResolvedFunctionSymbol<'a>>,
+    ) {
+        let confidence = if import.is_glob {
+            Confidence::Medium
+        } else {
+            Confidence::High
+        };
+        for candidate_path in candidate_paths(&import.module_path, target) {
+            self.push_resolved_qualified_path(package, &candidate_path, confidence, 0, matches);
+        }
+    }
+
+    fn push_resolved_qualified_path<'a>(
+        &'a self,
+        package: &str,
+        qualified_path: &[String],
+        confidence: Confidence,
+        depth: usize,
+        matches: &mut Vec<ResolvedFunctionSymbol<'a>>,
+    ) {
+        if depth > 8 {
+            return;
+        }
+
+        for symbol in self
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.package == package && symbol.qualified_path == qualified_path)
+        {
+            push_resolved_symbol(matches, symbol, confidence);
+        }
+
+        let Some((alias, module_path)) = qualified_path.split_last() else {
+            return;
+        };
+        for import in self.imports.iter().filter(|import| {
+            import.package == package
+                && import.import.is_public
+                && !import.import.is_glob
+                && import.import.module_path == module_path
+                && import.import.alias == alias.as_str()
+        }) {
+            for target in candidate_paths(&import.import.module_path, &import.import.target) {
+                self.push_resolved_qualified_path(package, &target, confidence, depth + 1, matches);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IndexedUseImport {
+    package: String,
+    import: UseImport,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ResolvedFunctionSymbol<'a> {
+    symbol: &'a FunctionSymbol,
+    confidence: Confidence,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1068,6 +1189,23 @@ struct FunctionSymbolKey {
 fn push_unique_symbol<'a>(symbols: &mut Vec<&'a FunctionSymbol>, symbol: &'a FunctionSymbol) {
     if !symbols.iter().any(|existing| same_symbol(existing, symbol)) {
         symbols.push(symbol);
+    }
+}
+
+fn push_resolved_symbol<'a>(
+    symbols: &mut Vec<ResolvedFunctionSymbol<'a>>,
+    symbol: &'a FunctionSymbol,
+    confidence: Confidence,
+) {
+    if let Some(existing) = symbols
+        .iter_mut()
+        .find(|existing| same_symbol(existing.symbol, symbol))
+    {
+        if confidence > existing.confidence {
+            existing.confidence = confidence;
+        }
+    } else {
+        symbols.push(ResolvedFunctionSymbol { symbol, confidence });
     }
 }
 
