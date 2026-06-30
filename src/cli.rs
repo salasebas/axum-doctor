@@ -139,6 +139,8 @@ enum InspectCommand {
     Routes(ScanArgs),
     /// Show relevant dependency versions.
     Deps(ScanArgs),
+    /// Show stable public Rust API facade symbols.
+    PublicApi,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -397,6 +399,7 @@ fn run_inspect(args: InspectArgs) -> DoctorResult<ExitCode> {
     match args.command {
         InspectCommand::Routes(check) => inspect_routes(check),
         InspectCommand::Deps(check) => inspect_deps(check),
+        InspectCommand::PublicApi => inspect_public_api(),
     }
 }
 
@@ -485,6 +488,13 @@ fn inspect_deps(args: ScanArgs) -> DoctorResult<ExitCode> {
                 versions.iter().cloned().collect::<Vec<_>>().join(", ")
             );
         }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn inspect_public_api() -> DoctorResult<ExitCode> {
+    for symbol in crate::api::public_api_symbols() {
+        println!("{symbol}");
     }
     Ok(ExitCode::SUCCESS)
 }

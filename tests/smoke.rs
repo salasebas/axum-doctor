@@ -124,6 +124,25 @@ fn inspect_rejects_output_flags() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn inspect_public_api_lists_facade_symbols() -> Result<(), Box<dyn std::error::Error>> {
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("inspect")
+        .arg("public-api")
+        .output()?;
+
+    assert!(
+        output.status.success(),
+        "inspect public-api failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(stdout.contains("run_check"));
+    assert!(stdout.contains("ScanOptions"));
+    assert!(stdout.contains("JsonReport"));
+    Ok(())
+}
+
+#[test]
 fn rules_sarif_outputs_rule_catalog() -> Result<(), Box<dyn std::error::Error>> {
     let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
         .arg("rules")

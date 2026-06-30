@@ -1,17 +1,28 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 
+pub mod api;
+#[doc(hidden)]
 pub mod baseline;
+#[doc(hidden)]
 pub mod cli;
+#[doc(hidden)]
 pub mod config;
 mod diagnostic_pipeline;
+#[doc(hidden)]
 pub mod model;
+#[doc(hidden)]
 pub mod output;
 pub mod report_schema;
+#[doc(hidden)]
 pub mod route_index;
+#[doc(hidden)]
 pub mod rule;
+#[doc(hidden)]
 pub mod rules;
+#[doc(hidden)]
 pub mod source_index;
+#[doc(hidden)]
 pub mod workspace;
 
 mod path_filter;
@@ -19,6 +30,7 @@ mod runner;
 
 use std::fmt::{self, Display, Formatter};
 
+pub use api::{public_api_symbols, run_check, ScanOptions, ScanReport};
 pub use model::{
     Baseline, BaselineItem, Category, Confidence, DependencyIndex, Diagnostic, DoctorReport,
     Evidence, FailOn, FunctionInfo, HttpMethod, OutputFormat, PackageInfo, Profile,
