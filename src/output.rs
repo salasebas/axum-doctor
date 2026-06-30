@@ -1,6 +1,10 @@
+use std::collections::BTreeSet;
+
 use serde_json::json;
 
 use crate::model::{DoctorReport, OutputFormat, Severity};
+use crate::rule::RuleMetadata;
+use crate::rules::built_in_rules;
 use crate::{DoctorError, DoctorResult};
 
 /// Render a report in the requested format.
@@ -79,18 +83,30 @@ fn render_human(report: &DoctorReport) -> String {
 }
 
 fn render_sarif(report: &DoctorReport) -> DoctorResult<String> {
-    let rules = report
+    let diagnostic_rule_ids = report
         .diagnostics
         .iter()
-        .map(|diagnostic| {
-            json!({
+        .map(|diagnostic| diagnostic.id.as_str())
+        .collect::<BTreeSet<_>>();
+    let registry = built_in_rules();
+    let mut seen_rule_ids = BTreeSet::new();
+    let mut rules = Vec::new();
+    for rule in registry.rules() {
+        if diagnostic_rule_ids.contains(rule.metadata.id) && seen_rule_ids.insert(rule.metadata.id)
+        {
+            rules.push(sarif_rule_from_metadata(&rule.metadata));
+        }
+    }
+    for diagnostic in &report.diagnostics {
+        if seen_rule_ids.insert(diagnostic.id.as_str()) {
+            rules.push(json!({
                 "id": diagnostic.id,
                 "name": diagnostic.title,
                 "shortDescription": { "text": diagnostic.title },
                 "help": { "text": diagnostic.help.join("\n") }
-            })
-        })
-        .collect::<Vec<_>>();
+            }));
+        }
+    }
 
     let results = report
         .diagnostics
@@ -138,6 +154,17 @@ fn render_sarif(report: &DoctorReport) -> DoctorResult<String> {
     serde_json::to_string_pretty(&sarif).map_err(|source| DoctorError::Internal {
         message: "failed to serialize SARIF output".to_string(),
         source: Some(source.to_string()),
+    })
+}
+
+fn sarif_rule_from_metadata(metadata: &RuleMetadata) -> serde_json::Value {
+    json!({
+        "id": metadata.id,
+        "name": metadata.title,
+        "shortDescription": { "text": metadata.title },
+        "fullDescription": { "text": metadata.explanation },
+        "help": { "text": metadata.remediation },
+        "helpUri": metadata.docs_url()
     })
 }
 

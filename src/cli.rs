@@ -8,7 +8,7 @@ use crate::baseline::write_baseline;
 use crate::config::{default_config_toml, DoctorConfig};
 use crate::model::{OutputFormat, Profile};
 use crate::output::render_report;
-use crate::rules::{built_in_rules, rule_details};
+use crate::rules::built_in_rules;
 use crate::workspace::{discover_workspace, DiscoverOptions};
 use crate::{build_project_snapshot, run, CheckOptions, DoctorError, DoctorResult};
 
@@ -301,12 +301,14 @@ fn run_explain(args: ExplainArgs) -> DoctorResult<ExitCode> {
     println!("Default confidence: {:?}", metadata.default_confidence);
     println!("Tags: {}", metadata.tags.join(", "));
     println!();
-    println!(
-        "{}",
-        rule_details(metadata.id).unwrap_or("This rule reports concrete source or project evidence and includes remediation guidance in check output.")
-    );
+    println!("{}", metadata.explanation);
     println!();
-    println!("Docs: {}/{}.md", crate::rules::DOCS_BASE, metadata.id);
+    println!("Remediation: {}", metadata.remediation);
+    if let Some(docs_url) = metadata.docs_url() {
+        println!("Docs: {docs_url}");
+    } else if let Some(reason) = metadata.docs_missing_reason() {
+        println!("Docs: intentionally absent ({reason})");
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -348,6 +350,14 @@ fn run_rules(args: RulesArgs) -> DoctorResult<ExitCode> {
                         "default_severity": rule.metadata.default_severity.as_str(),
                         "default_confidence": format!("{:?}", rule.metadata.default_confidence).to_ascii_lowercase(),
                         "tags": rule.metadata.tags,
+                        "docs": {
+                            "kind": rule.metadata.docs.kind(),
+                            "path": rule.metadata.required_docs_path(),
+                            "url": rule.metadata.docs_url(),
+                            "missing_reason": rule.metadata.docs_missing_reason(),
+                        },
+                        "explanation": rule.metadata.explanation,
+                        "remediation": rule.metadata.remediation,
                     })
                 })
                 .collect::<Vec<_>>();

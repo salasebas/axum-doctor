@@ -16,6 +16,18 @@ Rules should:
 - produce stable fingerprints
 - be configurable through rule severity/confidence overrides
 
+Before adding a rule, write down the problem in concrete operational terms:
+
+- what production failure or maintenance risk the rule is meant to prevent
+- which Axum, Tower, Cargo, or deployment behavior makes the check valid
+- which common project shapes should not be reported
+- what evidence the scanner can collect without building or running user code
+
+Research runtime behavior before encoding a heuristic. Prefer facts from Cargo
+metadata, parsed Rust syntax, route topology, and structured scanner indexes.
+Use raw source scanning only when the rule mode allows file scanning and the
+pattern cannot be represented with existing facts.
+
 Every new rule should have:
 
 - one fixture that triggers it and records the expected diagnostic in
@@ -23,7 +35,23 @@ Every new rule should have:
 - one fixture that does not trigger it, usually with
   `"allow_extra_diagnostics": false`
 - a focused test when the logic is not trivial
-- docs when the remediation needs nuance
+- metadata in the built-in registry: id, title, category, default severity,
+  default confidence, tags, docs location, explanation, and remediation
+- a local docs page under `docs/rules/<RULE_ID>.md`, or an explicit missing-docs
+  reason when local docs are intentionally absent
+
+Choose one execution mode for the rule even while the implementation still uses
+the compatibility registry:
+
+- workspace or Cargo metadata rule
+- dependency graph rule
+- Rust source-file scan rule
+- route index or route-tree rule
+- handler/function-body rule
+- workspace-file scan rule, such as Dockerfile checks
+
+If a rule needs facts outside its mode, improve the scanner fact layer instead
+of reaching into unrelated raw data.
 
 Prefer source and Cargo metadata evidence over broad text guesses. If a rule is
 mostly opinion, default to `info` or `warn` and `medium` or `low` confidence.
@@ -39,4 +67,10 @@ Run the fixture matrix while developing a rule:
 
 ```bash
 cargo test -p axum-doctor --test fixtures --all-features
+```
+
+Run the full rule metadata invariants before sending a rule change:
+
+```bash
+cargo test -p axum-doctor --all-features built_in_rule_metadata_is_complete
 ```

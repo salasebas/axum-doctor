@@ -8,10 +8,7 @@ use crate::model::{
     Category, Confidence, Diagnostic, FunctionInfo, HttpMethod, PackageInfo, ProjectSnapshot,
     RouteInfo, Severity, SourceFile, SourceSpan,
 };
-use crate::rule::{metadata, RuleContext, RuleDefinition, RuleMetadata, RuleRegistry};
-
-pub(crate) const DOCS_BASE: &str = "https://github.com/salasebas/axum-doctor/blob/main/docs/rules";
-const DOCS_INDEX: &str = "https://github.com/salasebas/axum-doctor/blob/main/docs/rules.md";
+use crate::rule::{RuleContext, RuleDefinition, RuleDocs, RuleMetadata, RuleRegistry};
 
 /// All built-in rules.
 #[must_use]
@@ -354,29 +351,102 @@ fn rule(
     check: fn(&RuleContext<'_>, &RuleMetadata) -> Vec<Diagnostic>,
 ) -> RuleDefinition {
     RuleDefinition {
-        metadata: metadata(
+        metadata: RuleMetadata {
             id,
             title,
             category,
-            severity,
-            confidence,
+            default_severity: severity,
+            default_confidence: confidence,
             tags,
-            "Run `cargo axum-doctor explain <RULE>` for offline details.",
-        ),
+            docs: RuleDocs::built_in(),
+            explanation: rule_explanation(id),
+            remediation: rule_remediation(id),
+        },
         check,
     }
 }
 
-/// Rule details used by `explain`.
-#[must_use]
-pub fn rule_details(id: &str) -> Option<&'static str> {
+fn rule_explanation(id: &str) -> &'static str {
     match id {
-        "AXD3005" => Some("Detects CorsLayer::permissive(), allow_origin(Any), allow_methods(Any), or allow_headers(Any) in production-like profiles. Configure explicit origins for browser-facing APIs."),
-        "AXD1003" => Some("Detects axum::serve(...) without with_graceful_shutdown(...). Containerized services should handle SIGTERM/SIGINT so in-flight requests can finish."),
-        "AXD2003" => Some("Detects duplicate routes by package, HTTP method, and canonical path. Capture names do not distinguish routes in Axum, so /users/{id} and /users/{user_id} collide."),
-        "AXD9001" => Some("Detects POST/PUT/PATCH/DELETE routes without configured auth markers. Customize auth_extractors and auth_middleware for project-specific authentication."),
-        "AXD0007" => Some("Reported by the diagnostic pipeline when an inline suppression did not match any finding in the current run."),
-        _ => None,
+        "AXD0001" => "Reports selected Rust workspaces where no package has a direct Axum dependency.",
+        "AXD0002" => "Reports multi-package selections that contain more than one Axum application package.",
+        "AXD0003" => "Reports application packages without a Cargo.lock file for reproducible builds.",
+        "AXD0005" => "Reports workspaces that do not set an explicit Cargo feature resolver.",
+        "AXD0006" => "Reports inline suppression directives that omit the configured reason field.",
+        "AXD0007" => "Reports inline suppression directives that did not match any diagnostic in the current run.",
+        "AXD1001" => "Reports Axum servers that appear to call axum::serve without a Tokio runtime marker.",
+        "AXD1003" => "Reports axum::serve calls that do not appear to use graceful shutdown.",
+        "AXD1004" => "Reports source-level bind addresses or ports that look hardcoded.",
+        "AXD2001" => "Reports routers without a fallback handler.",
+        "AXD2003" => "Reports duplicate routes by package, HTTP method, and canonical path.",
+        "AXD2006" => "Reports applications without an obvious health endpoint.",
+        "AXD2007" => "Reports applications without an obvious readiness endpoint.",
+        "AXD2009" => "Reports legacy Axum path capture syntax when resolved dependencies include Axum 0.8 or newer.",
+        "AXD2010" => "Reports router layers that are applied before later routes are registered.",
+        "AXD2011" => "Reports route_layer calls on routers with no routes.",
+        "AXD3001" => "Reports applications that do not appear to install TraceLayer middleware.",
+        "AXD3002" => "Reports applications that do not appear to install request ID middleware.",
+        "AXD3003" => "Reports applications that do not appear to install request timeout middleware.",
+        "AXD3004" => "Reports applications that do not appear to install request body limit middleware.",
+        "AXD3005" => "Reports permissive CORS configuration in production-like profiles.",
+        "AXD3006" => "Reports CORS policies that combine wildcard origins with credentials.",
+        "AXD4001" => "Reports applications that do not appear to initialize a tracing subscriber.",
+        "AXD4003" => "Reports println!, eprintln!, or dbg! calls in application source.",
+        "AXD5002" => "Reports database pool construction inside route handlers.",
+        "AXD6001" => "Reports reqwest Client construction inside route handlers.",
+        "AXD6002" => "Reports reqwest client builders that do not appear to configure a timeout.",
+        "AXD7002" => "Reports environment variable reads inside route handlers.",
+        "AXD7003" => "Reports hardcoded secret-like assignments without exposing literal secret values.",
+        "AXD8002" => "Reports unwrap or expect calls inside route handlers.",
+        "AXD8003" => "Reports todo or unimplemented macros inside route handlers.",
+        "AXD8004" => "Reports panic calls inside route handlers or service-like functions.",
+        "AXD9001" => "Reports mutating routes without configured authentication markers.",
+        "AXD11002" => "Reports Dockerfiles that use the floating latest image tag.",
+        "AXD11003" => "Reports Dockerfiles that run or build debug artifacts.",
+        "AXD12001" => "Reports duplicate core runtime crates that can indicate dependency hygiene issues.",
+        _ => "Reports concrete Axum application evidence for this rule.",
+    }
+}
+
+fn rule_remediation(id: &str) -> &'static str {
+    match id {
+        "AXD0001" => "Select the intended Axum package or add the direct axum dependency to the application package.",
+        "AXD0002" => "Run a focused package scan or keep workspace scanning only when multiple Axum apps are intentional.",
+        "AXD0003" => "Commit Cargo.lock for application packages so CI and deployments resolve the same dependency graph.",
+        "AXD0005" => "Set workspace.resolver to 2 in the workspace manifest.",
+        "AXD0006" => "Add reason=\"...\" to each suppression directive that is meant to remain.",
+        "AXD0007" => "Remove stale suppressions or update them to match a current diagnostic intentionally.",
+        "AXD1001" => "Initialize a Tokio runtime, usually with #[tokio::main] on the binary entry point.",
+        "AXD1003" => "Add graceful shutdown handling to axum::serve so in-flight requests can finish during termination.",
+        "AXD1004" => "Load bind host and port from configuration or environment instead of hardcoding deployment values.",
+        "AXD2001" => "Register a fallback handler that returns a controlled 404 or error response.",
+        "AXD2003" => "Remove or rename duplicate route registrations so each method and canonical path is unique.",
+        "AXD2006" => "Add a health endpoint or configure the rule off when another health signal is used.",
+        "AXD2007" => "Add a readiness endpoint or configure the rule off when readiness is handled outside Axum.",
+        "AXD2009" => "Rewrite legacy :id and *path captures to Axum 0.8 brace syntax.",
+        "AXD2010" => "Move route-specific layers after the routes they should wrap or apply middleware at the intended router scope.",
+        "AXD2011" => "Call route_layer after at least one route is registered or use layer for router-wide middleware.",
+        "AXD3001" => "Install TraceLayer or equivalent request tracing middleware.",
+        "AXD3002" => "Install request ID middleware or configure the rule off when IDs are injected upstream.",
+        "AXD3003" => "Install request timeout middleware with a production-appropriate duration.",
+        "AXD3004" => "Install a request body limit for browser-facing or untrusted request bodies.",
+        "AXD3005" => "Configure explicit allowed origins, methods, and headers for browser-facing APIs.",
+        "AXD3006" => "Use explicit origins when credentials are allowed, or disable credentialed CORS.",
+        "AXD4001" => "Initialize tracing_subscriber or an equivalent subscriber before serving requests.",
+        "AXD4003" => "Replace debug printing with structured tracing or remove the temporary output.",
+        "AXD5002" => "Construct database pools during application startup and inject shared state into handlers.",
+        "AXD6001" => "Construct and reuse reqwest clients during application startup or shared state initialization.",
+        "AXD6002" => "Configure explicit reqwest timeouts appropriate for outbound dependencies.",
+        "AXD7002" => "Read environment configuration at startup and pass typed config into handlers.",
+        "AXD7003" => "Move secrets to environment, a secret manager, or local-only ignored configuration files.",
+        "AXD8002" => "Return structured errors from handlers instead of panicking on unwrap or expect.",
+        "AXD8003" => "Replace placeholders with implemented behavior before exposing the route.",
+        "AXD8004" => "Return typed errors or fallback responses instead of panicking in request paths.",
+        "AXD9001" => "Add a configured auth extractor or auth middleware to mutating routes.",
+        "AXD11002" => "Pin Docker base images to explicit versions or digests.",
+        "AXD11003" => "Build and run release artifacts in Docker images intended for deployment.",
+        "AXD12001" => "Align runtime crate versions or remove duplicate direct dependencies where possible.",
+        _ => "Review the diagnostic help text and update the application or rule configuration intentionally.",
     }
 }
 
@@ -1260,19 +1330,7 @@ fn check_duplicate_runtime_crates(
 }
 
 fn base(metadata: &RuleMetadata) -> crate::model::DiagnosticBuilder {
-    Diagnostic::builder(
-        metadata.id,
-        metadata.title,
-        metadata.category,
-        metadata.default_severity,
-    )
-    .confidence(metadata.default_confidence)
-    .docs_url(if metadata.id == "AXD3005" {
-        format!("{DOCS_BASE}/{}.md", metadata.id)
-    } else {
-        DOCS_INDEX.to_string()
-    })
-    .tag(metadata.category.as_str())
+    metadata.diagnostic_builder()
 }
 
 fn selected_axum_packages(project: &ProjectSnapshot) -> impl Iterator<Item = &PackageInfo> {
@@ -1494,4 +1552,67 @@ fn dockerfile_lines(context: &RuleContext<'_>) -> Vec<(usize, String)> {
         .enumerate()
         .map(|(index, line)| (index + 1, line.to_string()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn built_in_rule_metadata_is_complete() {
+        let registry = built_in_rules();
+        let mut ids = BTreeSet::new();
+
+        for rule in registry.rules() {
+            let metadata = &rule.metadata;
+            assert!(ids.insert(metadata.id), "duplicate rule id {}", metadata.id);
+            assert!(metadata.id.starts_with("AXD"), "invalid id {}", metadata.id);
+            assert!(
+                !metadata.title.trim().is_empty(),
+                "{} missing title",
+                metadata.id
+            );
+            assert!(
+                !metadata.explanation.trim().is_empty(),
+                "{} missing explanation",
+                metadata.id
+            );
+            assert!(
+                !metadata.remediation.trim().is_empty(),
+                "{} missing remediation",
+                metadata.id
+            );
+            assert!(!metadata.tags.is_empty(), "{} missing tags", metadata.id);
+
+            if let Some(path) = metadata.required_docs_path() {
+                assert!(
+                    std::path::Path::new(&path).exists(),
+                    "{} docs path `{}` does not exist",
+                    metadata.id,
+                    path
+                );
+                let docs_url = metadata.docs_url().unwrap_or_default();
+                assert!(!docs_url.is_empty(), "{} missing docs URL", metadata.id);
+                assert!(
+                    docs_url.starts_with("https://github.com/salasebas/axum-doctor/blob/main/"),
+                    "{} docs URL is not repository-local: {}",
+                    metadata.id,
+                    docs_url
+                );
+                assert!(
+                    docs_url.ends_with(&path),
+                    "{} docs URL `{}` does not point at `{}`",
+                    metadata.id,
+                    docs_url,
+                    path
+                );
+            } else {
+                assert!(
+                    metadata.docs_url().is_some() || metadata.docs_missing_reason().is_some(),
+                    "{} must have docs or an explicit missing-docs reason",
+                    metadata.id
+                );
+            }
+        }
+    }
 }
