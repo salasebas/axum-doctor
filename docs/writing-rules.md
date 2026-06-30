@@ -27,6 +27,9 @@ Every new rule should have:
 
 Prefer source and Cargo metadata evidence over broad text guesses. If a rule is
 mostly opinion, default to `info` or `warn` and `medium` or `low` confidence.
+Rules that detect secret-like material must emit structured, non-sensitive
+facts such as the rule id, safe identifier name, and value class instead of
+source excerpts, literal values, or credential prefixes.
 
 Fixture expectations should stay narrow: rule id, severity, stable file suffix,
 stable line, and an optional message substring. Do not snapshot the full report

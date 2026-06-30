@@ -3,9 +3,12 @@ use std::path::{Path, PathBuf};
 
 use assert_cmd::cargo::CommandCargoExt;
 use axum_doctor::config::{DoctorConfig, RuleSeverity};
+use axum_doctor::output::render_report;
 use axum_doctor::route_index::canonicalize_route;
 use axum_doctor::{run, version, CheckOptions, FailOn, OutputFormat, Profile};
 use camino::Utf8PathBuf;
+
+const HARD_CODED_SECRET_SENTINEL: &str = "AXUM_DOCTOR_TEST_SENTINEL_DO_NOT_USE";
 
 #[test]
 fn exposes_package_version() {
@@ -84,6 +87,50 @@ fn cli_json_reports_axum_findings() -> Result<(), Box<dyn std::error::Error>> {
     assert!(ids.contains(&"AXD2003"));
     assert!(ids.contains(&"AXD6001"));
     assert!(ids.contains(&"AXD7002"));
+    Ok(())
+}
+
+#[test]
+fn hardcoded_secret_literal_is_not_rendered() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("hardcoded_secret")?;
+    let report = run(&CheckOptions {
+        manifest_path: Some(path(fixture.path().join("Cargo.toml"))?),
+        format: Some(OutputFormat::Json),
+        profile: Some(Profile::Prod),
+        ..CheckOptions::default()
+    })?;
+
+    let secret_diagnostic = report
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.id == "AXD7003")
+        .ok_or("AXD7003 diagnostic missing from hardcoded_secret fixture")?;
+
+    assert!(secret_diagnostic.evidence.iter().any(|evidence| {
+        evidence.kind == "rule" && evidence.value == "AXD7003 hardcoded secret-like value"
+    }));
+    assert!(secret_diagnostic
+        .evidence
+        .iter()
+        .any(|evidence| { evidence.kind == "identifier" && evidence.value == "JWT_SECRET" }));
+    assert!(secret_diagnostic.evidence.iter().any(|evidence| {
+        evidence.kind == "value_class" && evidence.value == "credential-shaped string"
+    }));
+
+    for diagnostic in &report.diagnostics {
+        for evidence in &diagnostic.evidence {
+            assert!(!evidence.value.contains(HARD_CODED_SECRET_SENTINEL));
+        }
+    }
+
+    for format in [OutputFormat::Human, OutputFormat::Json, OutputFormat::Sarif] {
+        let rendered = render_report(&report, format)?;
+        assert!(
+            !rendered.contains(HARD_CODED_SECRET_SENTINEL),
+            "{format:?} output contained the secret sentinel"
+        );
+    }
+
     Ok(())
 }
 

@@ -2,6 +2,9 @@
 
 Inline suppressions are intentionally explicit and local.
 
+Suppression directives are only read from Rust comments. Directive-like text in
+strings, raw strings, names, or macro token arguments is ignored.
+
 Suppress the next line or current line:
 
 ```rust

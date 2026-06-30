@@ -1003,11 +1003,21 @@ fn check_hardcoded_secret(context: &RuleContext<'_>, metadata: &RuleMetadata) ->
     find_lines(context, looks_like_secret_line)
         .into_iter()
         .map(|(file, line, text)| {
-            base(metadata)
+            let mut diagnostic = base(metadata)
                 .package(file.package.clone())
                 .span(file.span_at(line, 1))
                 .message("A hardcoded secret-like value was detected.")
-                .evidence("source", redact_secret_line(text.trim()))
+                .evidence(
+                    "rule",
+                    format!("{} hardcoded secret-like value", metadata.id),
+                );
+
+            if let Some(identifier) = safe_secret_identifier(text) {
+                diagnostic = diagnostic.evidence("identifier", identifier);
+            }
+
+            diagnostic
+                .evidence("value_class", "credential-shaped string")
                 .help(
                     "Move secrets to environment/configuration and avoid committing secret values.",
                 )
@@ -1318,12 +1328,35 @@ fn looks_like_secret_line(line: &str) -> bool {
     name_like && value_like && !lower.contains("example") && !lower.contains("placeholder")
 }
 
-fn redact_secret_line(line: &str) -> String {
-    if line.len() <= 24 {
-        return "[redacted secret-like line]".to_string();
-    }
-    let prefix = line.chars().take(16).collect::<String>();
-    format!("{prefix}...[redacted]")
+fn safe_secret_identifier(line: &str) -> Option<String> {
+    let assignment_left = line.split_once('=').map_or(line, |(left, _)| left);
+    assignment_left
+        .split(|character: char| !is_rust_identifier_character(character))
+        .rfind(|candidate| {
+            !candidate.is_empty()
+                && is_safe_identifier(candidate)
+                && secret_name_candidate(candidate)
+        })
+        .map(ToString::to_string)
+}
+
+fn is_rust_identifier_character(character: char) -> bool {
+    character == '_' || character.is_ascii_alphanumeric()
+}
+
+fn is_safe_identifier(candidate: &str) -> bool {
+    candidate
+        .chars()
+        .next()
+        .is_some_and(|character| character == '_' || character.is_ascii_alphabetic())
+        && candidate.chars().all(is_rust_identifier_character)
+}
+
+fn secret_name_candidate(candidate: &str) -> bool {
+    let lower = candidate.to_ascii_lowercase();
+    ["secret", "password", "api_key", "apikey", "token"]
+        .iter()
+        .any(|needle| lower.contains(needle))
 }
 
 fn first_pattern_span(file: &SourceFile, pattern: &str) -> SourceSpan {
