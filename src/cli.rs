@@ -409,7 +409,11 @@ fn inspect_routes(args: CheckArgs) -> DoctorResult<ExitCode> {
             "{:<7} {:<32} {:<24} confidence={:?} source={}:{}",
             route.method.as_str(),
             route.path,
-            route.handler_name.as_deref().unwrap_or("-"),
+            route
+                .handler_qualified_path
+                .as_deref()
+                .or(route.handler_name.as_deref())
+                .unwrap_or("-"),
             route.confidence,
             route.span.file,
             route.span.line

@@ -5,8 +5,8 @@ use semver::Version;
 
 use crate::config::{RuleConfig, RuleSeverity, RuntimeKind};
 use crate::model::{
-    Category, Confidence, Diagnostic, HttpMethod, PackageInfo, ProjectSnapshot, RouteInfo,
-    Severity, SourceFile, SourceSpan,
+    Category, Confidence, Diagnostic, FunctionInfo, HttpMethod, PackageInfo, ProjectSnapshot,
+    RouteInfo, Severity, SourceFile, SourceSpan,
 };
 use crate::rule::{metadata, RuleContext, RuleDefinition, RuleMetadata, RuleRegistry};
 
@@ -1369,15 +1369,15 @@ fn first_pattern_span(file: &SourceFile, pattern: &str) -> SourceSpan {
 }
 
 fn handler_has_auth_marker(context: &RuleContext<'_>, route: &RouteInfo) -> bool {
-    let Some(handler_name) = &route.handler_name else {
+    if route.handler_name.is_none() && route.handler_qualified_path.is_none() {
         return false;
-    };
+    }
     context
         .project
         .source_index
         .package_files(&route.package)
         .flat_map(|file| &file.functions)
-        .filter(|function| function.name == *handler_name)
+        .filter(|function| route_matches_function(route, function))
         .any(|function| {
             context
                 .config
@@ -1386,6 +1386,26 @@ fn handler_has_auth_marker(context: &RuleContext<'_>, route: &RouteInfo) -> bool
                 .iter()
                 .any(|marker| function.signature.contains(marker) || function.body.contains(marker))
         })
+}
+
+fn route_matches_function(route: &RouteInfo, function: &FunctionInfo) -> bool {
+    if let Some(handler_qualified_path) = &route.handler_qualified_path {
+        if route.confidence == Confidence::Low && !handler_qualified_path.contains("::") {
+            return false;
+        }
+        return handler_qualified_path == &function_qualified_path(function);
+    }
+
+    route
+        .handler_name
+        .as_ref()
+        .is_some_and(|handler_name| function.name == *handler_name)
+}
+
+fn function_qualified_path(function: &FunctionInfo) -> String {
+    let mut path = function.module_path.clone();
+    path.push(function.name.clone());
+    path.join("::")
 }
 
 fn path_matches_public(path: &str, public_path: &str) -> bool {

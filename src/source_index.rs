@@ -86,8 +86,9 @@ fn read_source_file(package: &PackageInfo, path: &Utf8Path) -> DoctorResult<Sour
         .map(Utf8Path::to_path_buf)
         .unwrap_or_else(|_| path.to_path_buf());
 
+    let module_path = file_module_path(&relative_path);
     let (parsed, parse_error, functions) = match syn::parse_file(&text) {
-        Ok(file) => (true, None, collect_functions(&text, &file)),
+        Ok(file) => (true, None, collect_functions(&text, &file, &module_path)),
         Err(error) => (false, Some(error.to_string()), Vec::new()),
     };
 
@@ -95,6 +96,7 @@ fn read_source_file(package: &PackageInfo, path: &Utf8Path) -> DoctorResult<Sour
         package: package.name.clone(),
         path: path.to_path_buf(),
         relative_path,
+        module_path,
         text,
         parsed,
         parse_error,
@@ -102,9 +104,10 @@ fn read_source_file(package: &PackageInfo, path: &Utf8Path) -> DoctorResult<Sour
     })
 }
 
-fn collect_functions(text: &str, file: &syn::File) -> Vec<FunctionInfo> {
+fn collect_functions(text: &str, file: &syn::File, module_path: &[String]) -> Vec<FunctionInfo> {
     let mut collector = FunctionCollector {
         text,
+        module_path: module_path.to_vec(),
         functions: Vec::new(),
     };
     collector.visit_file(file);
@@ -113,6 +116,7 @@ fn collect_functions(text: &str, file: &syn::File) -> Vec<FunctionInfo> {
 
 struct FunctionCollector<'a> {
     text: &'a str,
+    module_path: Vec<String>,
     functions: Vec<FunctionInfo>,
 }
 
@@ -132,6 +136,7 @@ impl<'ast> Visit<'ast> for FunctionCollector<'_> {
 
         self.functions.push(FunctionInfo {
             name: function.sig.ident.to_string(),
+            module_path: self.module_path.clone(),
             is_async: function.sig.asyncness.is_some(),
             start_line: start,
             end_line: end,
@@ -140,6 +145,46 @@ impl<'ast> Visit<'ast> for FunctionCollector<'_> {
             is_handler: false,
         });
     }
+
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        let Some((_, items)) = &module.content else {
+            return;
+        };
+
+        self.module_path.push(module.ident.to_string());
+        for item in items {
+            self.visit_item(item);
+        }
+        self.module_path.pop();
+    }
+}
+
+fn file_module_path(relative_path: &Utf8Path) -> Vec<String> {
+    let Some(source_path) = relative_path.as_str().strip_prefix("src/") else {
+        return Vec::new();
+    };
+    if matches!(source_path, "lib.rs" | "main.rs") {
+        return Vec::new();
+    }
+
+    let mut segments = source_path.split('/').collect::<Vec<_>>();
+    if segments.last() == Some(&"mod.rs") {
+        segments.pop();
+    } else {
+        let Some(last) = segments.last_mut() else {
+            return Vec::new();
+        };
+        let Some(stem) = last.strip_suffix(".rs") else {
+            return Vec::new();
+        };
+        *last = stem;
+    }
+
+    segments
+        .into_iter()
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 fn span_start(span: Span) -> proc_macro2::LineColumn {
@@ -434,6 +479,7 @@ mod tests {
             package: "fixture".to_string(),
             path: Utf8PathBuf::from("src/lib.rs"),
             relative_path: Utf8PathBuf::from("src/lib.rs"),
+            module_path: Vec::new(),
             text: text.to_string(),
             parsed: true,
             parse_error: None,

@@ -6,8 +6,8 @@ use axum_doctor::config::{DoctorConfig, RuleSeverity};
 use axum_doctor::output::render_report;
 use axum_doctor::route_index::canonicalize_route;
 use axum_doctor::{
-    build_project_snapshot, run, version, CheckOptions, FailOn, OutputFormat, Profile,
-    ProjectSnapshot,
+    build_project_snapshot, run, version, CheckOptions, Confidence, FailOn, HttpMethod,
+    OutputFormat, Profile, ProjectSnapshot, RouteInfo,
 };
 use camino::Utf8PathBuf;
 
@@ -90,6 +90,92 @@ fn cli_json_reports_axum_findings() -> Result<(), Box<dyn std::error::Error>> {
     assert!(ids.contains(&"AXD2003"));
     assert!(ids.contains(&"AXD6001"));
     assert!(ids.contains(&"AXD7002"));
+    Ok(())
+}
+
+#[test]
+fn ast_route_extraction_resolves_handlers_and_ignores_text(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("ast_route_extraction")?;
+    let manifest = path(fixture.path().join("Cargo.toml"))?;
+    let (snapshot, _) = build_project_snapshot(&CheckOptions {
+        manifest_path: Some(manifest.clone()),
+        format: Some(OutputFormat::Json),
+        profile: Some(Profile::Prod),
+        ..CheckOptions::default()
+    })?;
+
+    assert_eq!(snapshot.route_index.routes.len(), 7);
+    assert!(!snapshot
+        .route_index
+        .routes
+        .iter()
+        .any(|route| route.path == "/from-string" || route.path == "/from-comment"));
+
+    let qualified = find_route(&snapshot, HttpMethod::Post, "/qualified")?;
+    assert_eq!(qualified.handler_name.as_deref(), Some("create"));
+    assert_eq!(
+        qualified.handler_qualified_path.as_deref(),
+        Some("handlers::create")
+    );
+    assert_eq!(qualified.confidence, Confidence::High);
+
+    let chained_get = find_route(&snapshot, HttpMethod::Get, "/chained")?;
+    assert_eq!(
+        chained_get.handler_qualified_path.as_deref(),
+        Some("handlers::list")
+    );
+
+    let chained_post = find_route(&snapshot, HttpMethod::Post, "/chained")?;
+    assert_eq!(
+        chained_post.handler_qualified_path.as_deref(),
+        Some("handlers::create")
+    );
+
+    let self_delete = find_route(&snapshot, HttpMethod::Delete, "/self-delete")?;
+    assert_eq!(
+        self_delete.handler_qualified_path.as_deref(),
+        Some("destroy")
+    );
+
+    let duplicate_name = find_route(&snapshot, HttpMethod::Get, "/duplicate-name")?;
+    assert_eq!(
+        duplicate_name.handler_qualified_path.as_deref(),
+        Some("duplicate_b::shared")
+    );
+
+    let shared_handlers = snapshot
+        .source_index
+        .files
+        .iter()
+        .flat_map(|file| &file.functions)
+        .filter(|function| function.name == "shared")
+        .map(|function| (function.module_path.join("::"), function.is_handler))
+        .collect::<Vec<_>>();
+    assert!(shared_handlers.contains(&(String::from("duplicate_a"), false)));
+    assert!(shared_handlers.contains(&(String::from("duplicate_b"), true)));
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("inspect")
+        .arg("routes")
+        .arg("--manifest-path")
+        .arg(manifest.as_str())
+        .output()?;
+    assert!(
+        output.status.success(),
+        "inspect routes failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(stdout.lines().any(|line| {
+        line.contains("POST")
+            && line.contains("/qualified")
+            && line.contains("handlers::create")
+            && line.contains("confidence=High")
+    }));
+    assert!(!stdout.contains("/from-string"));
+    assert!(!stdout.contains("/from-comment"));
+
     Ok(())
 }
 
@@ -301,6 +387,21 @@ fn package_axum_version(
         .find(|package| package.name == package_name)
         .ok_or_else(|| std::io::Error::other(format!("package `{package_name}` is missing")))?;
     Ok(package.axum_version.as_ref().map(ToString::to_string))
+}
+
+fn find_route<'a>(
+    snapshot: &'a ProjectSnapshot,
+    method: HttpMethod,
+    path: &str,
+) -> Result<&'a RouteInfo, Box<dyn std::error::Error>> {
+    snapshot
+        .route_index
+        .routes
+        .iter()
+        .find(|route| route.method == method && route.path == path)
+        .ok_or_else(|| {
+            std::io::Error::other(format!("missing route {} {path}", method.as_str())).into()
+        })
 }
 
 fn parse_json_stdout(

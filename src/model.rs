@@ -538,6 +538,7 @@ pub struct SourceFile {
     pub package: String,
     pub path: Utf8PathBuf,
     pub relative_path: Utf8PathBuf,
+    pub module_path: Vec<String>,
     pub text: String,
     pub parsed: bool,
     pub parse_error: Option<String>,
@@ -560,6 +561,7 @@ impl SourceFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FunctionInfo {
     pub name: String,
+    pub module_path: Vec<String>,
     pub is_async: bool,
     pub start_line: usize,
     pub end_line: usize,
@@ -660,6 +662,7 @@ pub struct RouteInfo {
     pub path: String,
     pub canonical_path: String,
     pub handler_name: Option<String>,
+    pub handler_qualified_path: Option<String>,
     pub span: SourceSpan,
     pub layers: Vec<String>,
     pub auth_markers: Vec<String>,
