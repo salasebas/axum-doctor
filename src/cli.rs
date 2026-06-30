@@ -380,10 +380,15 @@ fn run_baseline(args: BaselineArgs) -> DoctorResult<ExitCode> {
         baseline: None,
     };
     let report = run(&check_options)?;
-    write_baseline(&args.output, &report.diagnostics)?;
+    let output = if args.output.is_absolute() {
+        args.output
+    } else {
+        report.workspace_root.join(&args.output)
+    };
+    write_baseline(&output, &report.diagnostics)?;
     println!(
         "wrote {} with {} findings",
-        args.output,
+        output,
         report.diagnostics.len()
     );
     Ok(ExitCode::SUCCESS)

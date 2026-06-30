@@ -38,13 +38,14 @@ pub fn run(options: &CheckOptions) -> DoctorResult<DoctorReport> {
         &mut snapshot.source_index.suppressions,
         config.suppression.require_reason,
     );
-    let baseline_path = options.baseline.as_deref().or_else(|| {
-        config
-            .baseline
-            .enabled
-            .then_some(config.baseline.file.as_path())
-    });
-    let (diagnostics, baseline_ignored) = apply_baseline(diagnostics, baseline_path)?;
+    let baseline_path = if let Some(path) = options.baseline.as_deref() {
+        Some(config.resolve_cli_path(path))
+    } else if config.baseline.enabled {
+        Some(config.resolve_config_path(config.baseline.file.as_path()))
+    } else {
+        None
+    };
+    let (diagnostics, baseline_ignored) = apply_baseline(diagnostics, baseline_path.as_deref())?;
 
     let mut report = DoctorReport::new(
         snapshot.workspace.root,

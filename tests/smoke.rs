@@ -91,6 +91,91 @@ fn cli_json_reports_axum_findings() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn config_relative_baseline_resolves_from_subdirectory() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("config_relative_baseline")?;
+    let nested = fixture.path().join("nested");
+    fs::create_dir(&nested)?;
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .current_dir(&nested)
+        .arg("check")
+        .arg("--manifest-path")
+        .arg("../Cargo.toml")
+        .arg("--config")
+        .arg("../config/axum-doctor.toml")
+        .arg("--format")
+        .arg("json")
+        .output()?;
+
+    let value = parse_json_stdout(output)?;
+    let diagnostics = value["diagnostics"]
+        .as_array()
+        .ok_or("diagnostics should be an array")?;
+    assert!(!diagnostics.iter().any(|diagnostic| {
+        diagnostic.get("id").and_then(serde_json::Value::as_str) == Some("AXD7003")
+    }));
+    assert_eq!(value["summary"]["baseline_ignored"].as_u64(), Some(1));
+    Ok(())
+}
+
+#[test]
+fn cli_baseline_override_is_workspace_relative_from_subdirectory(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("config_relative_baseline")?;
+    let nested = fixture.path().join("nested");
+    fs::create_dir(&nested)?;
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .current_dir(&nested)
+        .arg("check")
+        .arg("--manifest-path")
+        .arg("../Cargo.toml")
+        .arg("--baseline")
+        .arg("config/baselines/current.json")
+        .arg("--format")
+        .arg("json")
+        .output()?;
+
+    let value = parse_json_stdout(output)?;
+    assert_eq!(value["summary"]["baseline_ignored"].as_u64(), Some(1));
+    Ok(())
+}
+
+#[test]
+fn missing_configured_baseline_is_error() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("config_relative_baseline")?;
+    let config = fixture.path().join("config/missing-baseline.toml");
+    fs::write(
+        &config,
+        r#"version = 1
+
+[baseline]
+enabled = true
+file = "baselines/missing.json"
+"#,
+    )?;
+
+    let result = run(&CheckOptions {
+        manifest_path: Some(path(fixture.path().join("Cargo.toml"))?),
+        config_path: Some(path(config)?),
+        format: Some(OutputFormat::Json),
+        profile: Some(Profile::Prod),
+        ..CheckOptions::default()
+    });
+    let error = match result {
+        Ok(_) => {
+            return Err(std::io::Error::other("missing baseline should fail").into());
+        }
+        Err(error) => error,
+    };
+    let message = error.to_string();
+    assert!(message.contains("baseline `"));
+    assert!(message.contains("baselines/missing.json"));
+    assert!(message.contains("does not exist"));
+    Ok(())
+}
+
+#[test]
 fn hardcoded_secret_literal_is_not_rendered() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("hardcoded_secret")?;
     let report = run(&CheckOptions {
@@ -132,6 +217,20 @@ fn hardcoded_secret_literal_is_not_rendered() -> Result<(), Box<dyn std::error::
     }
 
     Ok(())
+}
+
+fn parse_json_stdout(
+    output: std::process::Output,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    if output.stdout.is_empty() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(std::io::Error::other(format!(
+            "command did not write JSON stdout; stderr: {stderr}"
+        ))
+        .into());
+    }
+    let stdout = String::from_utf8(output.stdout)?;
+    Ok(serde_json::from_str(&stdout)?)
 }
 
 fn copy_fixture(name: &str) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {

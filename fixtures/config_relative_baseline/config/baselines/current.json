@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "created_at": "unix:1780000000",
+  "tool_version": "0.0.1",
+  "items": [
+    {
+      "fingerprint": "AXD7003:config-relative-baseline:src/main.rs:1",
+      "rule_id": "AXD7003",
+      "reason": "fixture baseline"
+    }
+  ]
+}

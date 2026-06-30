@@ -12,6 +12,7 @@ pub mod rules;
 pub mod source_index;
 pub mod workspace;
 
+mod path_filter;
 mod runner;
 
 use std::fmt::{self, Display, Formatter};

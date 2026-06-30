@@ -12,6 +12,11 @@ Run with a baseline:
 cargo axum-doctor check --baseline axum-doctor-baseline.json
 ```
 
+Relative `--baseline` paths resolve from the workspace root. When a baseline is
+enabled in `axum-doctor.toml`, `[baseline].file` resolves from that config file's
+directory. A requested baseline file that does not exist is reported as an error
+instead of being ignored.
+
 Baseline entries are matched by stable diagnostic fingerprint. Findings in the
 baseline do not affect the exit code; new findings still do.
 

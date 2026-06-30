@@ -12,6 +12,8 @@ use crate::{DoctorError, DoctorResult};
 #[serde(default)]
 pub struct DoctorConfig {
     pub version: u8,
+    #[serde(skip)]
+    pub origin: ConfigOrigin,
     pub profile: Profile,
     pub fail_on: FailOn,
     pub respect_gitignore: bool,
@@ -31,6 +33,7 @@ impl Default for DoctorConfig {
         let profile = Profile::Prod;
         Self {
             version: 1,
+            origin: ConfigOrigin::default(),
             profile,
             fail_on: FailOn::for_profile(profile),
             respect_gitignore: true,
@@ -55,10 +58,15 @@ impl DoctorConfig {
         profile: Option<Profile>,
         format: Option<OutputFormat>,
     ) -> DoctorResult<Self> {
-        let mut config = Self::default();
-        if let Some(path) = find_config_path(workspace_root, explicit_config) {
+        let workspace_root = absolute_path(workspace_root, "workspace root")?;
+        let mut config = Self {
+            origin: ConfigOrigin::workspace(&workspace_root),
+            ..Self::default()
+        };
+        if let Some(path) = find_config_path(&workspace_root, explicit_config)? {
             let file_config = read_config_file(&path)?;
             config.merge(file_config);
+            config.origin = ConfigOrigin::config_file(&workspace_root, &path);
         }
         config.apply_env_overrides();
         if let Some(profile) = profile {
@@ -70,6 +78,33 @@ impl DoctorConfig {
         }
         config.apply_profile_defaults();
         Ok(config)
+    }
+
+    /// Resolves a path declared by the loaded config file.
+    ///
+    /// Relative paths are resolved from the config directory, or from the
+    /// workspace root when no config file was loaded.
+    #[must_use]
+    pub fn resolve_config_path(&self, path: &Utf8Path) -> Utf8PathBuf {
+        resolve_path(&self.origin.config_dir, path)
+    }
+
+    /// Resolves a workspace-scoped path.
+    ///
+    /// Relative paths are resolved from the workspace root tracked when config
+    /// was loaded.
+    #[must_use]
+    pub fn resolve_workspace_path(&self, path: &Utf8Path) -> Utf8PathBuf {
+        resolve_path(&self.origin.workspace_root, path)
+    }
+
+    /// Resolves a path supplied directly on the CLI.
+    ///
+    /// Relative CLI paths are workspace-relative so invocations from nested
+    /// directories behave the same as invocations from the workspace root.
+    #[must_use]
+    pub fn resolve_cli_path(&self, path: &Utf8Path) -> Utf8PathBuf {
+        self.resolve_workspace_path(path)
     }
 
     fn apply_env_overrides(&mut self) {
@@ -145,6 +180,46 @@ impl DoctorConfig {
             .get(rule_id)
             .and_then(|rule| rule.confidence)
             .unwrap_or(default)
+    }
+}
+
+/// Location metadata for the loaded configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigOrigin {
+    pub workspace_root: Utf8PathBuf,
+    pub config_file: Option<Utf8PathBuf>,
+    pub config_dir: Utf8PathBuf,
+}
+
+impl ConfigOrigin {
+    fn workspace(workspace_root: &Utf8Path) -> Self {
+        Self {
+            workspace_root: workspace_root.to_path_buf(),
+            config_file: None,
+            config_dir: workspace_root.to_path_buf(),
+        }
+    }
+
+    fn config_file(workspace_root: &Utf8Path, config_file: &Utf8Path) -> Self {
+        let config_dir = config_file
+            .parent()
+            .map(Utf8Path::to_path_buf)
+            .unwrap_or_else(|| workspace_root.to_path_buf());
+        Self {
+            workspace_root: workspace_root.to_path_buf(),
+            config_file: Some(config_file.to_path_buf()),
+            config_dir,
+        }
+    }
+}
+
+impl Default for ConfigOrigin {
+    fn default() -> Self {
+        Self {
+            workspace_root: Utf8PathBuf::new(),
+            config_file: None,
+            config_dir: Utf8PathBuf::new(),
+        }
     }
 }
 
@@ -408,15 +483,15 @@ impl RuleSeverity {
 fn find_config_path(
     workspace_root: &Utf8Path,
     explicit_config: Option<&Utf8Path>,
-) -> Option<Utf8PathBuf> {
+) -> DoctorResult<Option<Utf8PathBuf>> {
     if let Some(path) = explicit_config {
-        return Some(path.to_path_buf());
+        return absolute_path(path, "config path").map(Some);
     }
 
-    ["axum-doctor.toml", ".axum-doctor.toml"]
+    Ok(["axum-doctor.toml", ".axum-doctor.toml"]
         .iter()
         .map(|candidate| workspace_root.join(candidate))
-        .find(|path| path.exists())
+        .find(|path| path.exists()))
 }
 
 fn read_config_file(path: &Utf8Path) -> DoctorResult<DoctorConfig> {
@@ -460,6 +535,33 @@ fn parse_format(value: &str) -> Option<OutputFormat> {
         "sarif" => Some(OutputFormat::Sarif),
         _ => None,
     }
+}
+
+fn resolve_path(base: &Utf8Path, path: &Utf8Path) -> Utf8PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        base.join(path)
+    }
+}
+
+fn absolute_path(path: &Utf8Path, label: &str) -> DoctorResult<Utf8PathBuf> {
+    if path.is_absolute() {
+        return Ok(path.to_path_buf());
+    }
+
+    let cwd = std::env::current_dir().map_err(|source| DoctorError::Config {
+        message: format!("failed to resolve {label}"),
+        source: Some(source.to_string()),
+    })?;
+    let cwd = Utf8PathBuf::from_path_buf(cwd).map_err(|path| DoctorError::Config {
+        message: format!(
+            "failed to resolve {label}; current directory is not valid UTF-8: {}",
+            path.display()
+        ),
+        source: None,
+    })?;
+    Ok(cwd.join(path))
 }
 
 /// Returns the minimal default config written by `init`.

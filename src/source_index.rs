@@ -8,6 +8,7 @@ use syn::visit::Visit;
 
 use crate::config::DoctorConfig;
 use crate::model::{FunctionInfo, PackageInfo, SourceFile, SourceIndex, Suppression};
+use crate::path_filter::PathFilter;
 use crate::{DoctorError, DoctorResult};
 
 /// Build a source index for selected packages.
@@ -27,6 +28,11 @@ fn scan_package(
     config: &DoctorConfig,
     index: &mut SourceIndex,
 ) -> DoctorResult<()> {
+    let filter = PathFilter::new(
+        filter_root(package, config),
+        &config.paths.include,
+        &config.paths.exclude,
+    )?;
     let mut builder = WalkBuilder::new(&package.package_root);
     builder
         .standard_filters(config.respect_gitignore)
@@ -50,7 +56,7 @@ fn scan_package(
             }
         };
 
-        if !path.is_file() || path.extension() != Some("rs") || is_excluded(&path, config) {
+        if !path.is_file() || path.extension() != Some("rs") || !filter.should_scan(&path) {
             continue;
         }
 
@@ -62,12 +68,12 @@ fn scan_package(
     Ok(())
 }
 
-fn is_excluded(path: &Utf8Path, config: &DoctorConfig) -> bool {
-    let path_text = path.as_str();
-    config.paths.exclude.iter().any(|pattern| {
-        let trimmed = pattern.trim_end_matches("/**");
-        !trimmed.is_empty() && path_text.contains(trimmed)
-    })
+fn filter_root<'a>(package: &'a PackageInfo, config: &'a DoctorConfig) -> &'a Utf8Path {
+    if config.origin.workspace_root.as_str().is_empty() {
+        &package.package_root
+    } else {
+        &config.origin.workspace_root
+    }
 }
 
 fn read_source_file(package: &PackageInfo, path: &Utf8Path) -> DoctorResult<SourceFile> {

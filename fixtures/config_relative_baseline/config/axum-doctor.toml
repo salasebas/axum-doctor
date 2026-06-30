@@ -1,0 +1,5 @@
+version = 1
+
+[baseline]
+enabled = true
+file = "baselines/current.json"

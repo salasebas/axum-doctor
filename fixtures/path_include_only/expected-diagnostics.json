@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD7003",
+      "severity": "error",
+      "file_suffix": "src/included/secret.rs",
+      "line": 1,
+      "message_contains": "hardcoded secret"
+    }
+  ],
+  "absent": [
+    {
+      "id": "AXD7003",
+      "file_suffix": "src/ignored/secret.rs"
+    }
+  ],
+  "allow_extra_diagnostics": true
+}

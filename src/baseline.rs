@@ -40,7 +40,10 @@ pub fn apply_baseline(
         return Ok((diagnostics, 0));
     };
     if !path.exists() {
-        return Ok((diagnostics, 0));
+        return Err(DoctorError::Config {
+            message: format!("baseline `{path}` does not exist"),
+            source: None,
+        });
     }
 
     let baseline = read_baseline(path)?;
