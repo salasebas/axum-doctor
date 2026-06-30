@@ -8,8 +8,8 @@ use axum_doctor::model::UnresolvedRouteReferenceKind;
 use axum_doctor::output::render_report;
 use axum_doctor::route_index::canonicalize_route;
 use axum_doctor::{
-    build_project_snapshot, run, version, CheckOptions, Confidence, FailOn, HttpMethod, ModuleKind,
-    OutputFormat, Profile, ProjectSnapshot, RouteInfo,
+    build_project_snapshot, run, version, CheckOptions, Confidence, FailOn, FileOverlay,
+    HttpMethod, ModuleKind, OutputFormat, Profile, ProjectSnapshot, RouteInfo,
 };
 use camino::Utf8PathBuf;
 
@@ -383,6 +383,54 @@ fn module_index_resolves_imports_reexports_and_duplicate_handlers(
     assert!(routes_stdout.contains("/detail"));
     assert!(routes_stdout.contains("api::users::detail"));
     assert!(routes_stdout.contains("api::users::nested::health"));
+    Ok(())
+}
+
+#[test]
+fn scanner_accepts_in_memory_file_overlays() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("module_resolution")?;
+    let manifest = path(fixture.path().join("Cargo.toml"))?;
+    let source = fs::read_to_string(fixture.path().join("src/main.rs"))?;
+    let overlaid_source = source.replace("/detail", "/profile");
+
+    let (snapshot, _) = build_project_snapshot(&CheckOptions {
+        manifest_path: Some(manifest),
+        format: Some(OutputFormat::Json),
+        profile: Some(Profile::Prod),
+        overlays: vec![FileOverlay::new(
+            Utf8PathBuf::from("src/main.rs"),
+            overlaid_source,
+            "editor-42",
+        )],
+        ..CheckOptions::default()
+    })?;
+
+    find_route(&snapshot, HttpMethod::Get, "/profile")?;
+    assert!(!snapshot
+        .route_index
+        .routes
+        .iter()
+        .any(|route| route.path == "/detail"));
+
+    let source_file = snapshot
+        .source_index
+        .files
+        .iter()
+        .find(|file| file.relative_path.as_str() == "src/main.rs")
+        .ok_or("src/main.rs missing from source index")?;
+    assert_eq!(source_file.overlay_version.as_deref(), Some("editor-42"));
+    assert!(!source_file.content_hash.is_empty());
+
+    let file_cache_key = snapshot
+        .cache_key
+        .files
+        .iter()
+        .find(|key| key.path.as_str() == "src/main.rs")
+        .ok_or("src/main.rs missing from cache key")?;
+    assert_eq!(file_cache_key.overlay_version.as_deref(), Some("editor-42"));
+    assert_eq!(snapshot.cache_key.graph_version, "2");
+    assert!(!snapshot.cache_key.config_hash.is_empty());
+    assert!(!snapshot.cache_key.cargo_metadata_hash.is_empty());
     Ok(())
 }
 

@@ -59,7 +59,8 @@ pub(crate) fn process_diagnostics(
     .filter_map(|diagnostic| apply_policy(diagnostic, input.project, input.config, input.scan));
     diagnostics.extend(unused_suppression_diagnostics);
 
-    let (diagnostics, baseline_ignored) = apply_baseline(diagnostics, input.baseline)?;
+    let (mut diagnostics, baseline_ignored) = apply_baseline(diagnostics, input.baseline)?;
+    sort_diagnostics(&mut diagnostics);
     let mut summary = Summary::from_diagnostics(&diagnostics);
     summary.suppressed = suppressed;
     summary.baseline_ignored = baseline_ignored;
@@ -68,6 +69,33 @@ pub(crate) fn process_diagnostics(
         diagnostics,
         summary,
     })
+}
+
+fn sort_diagnostics(diagnostics: &mut [Diagnostic]) {
+    diagnostics.sort_by(|left, right| {
+        diagnostic_file(left)
+            .cmp(diagnostic_file(right))
+            .then_with(|| diagnostic_line(left).cmp(&diagnostic_line(right)))
+            .then_with(|| diagnostic_column(left).cmp(&diagnostic_column(right)))
+            .then_with(|| left.id.cmp(&right.id))
+            .then_with(|| left.fingerprint.cmp(&right.fingerprint))
+    });
+}
+
+fn diagnostic_file(diagnostic: &Diagnostic) -> &Utf8Path {
+    diagnostic
+        .span
+        .as_ref()
+        .map(|span| span.file.as_path())
+        .unwrap_or_else(|| Utf8Path::new(""))
+}
+
+fn diagnostic_line(diagnostic: &Diagnostic) -> usize {
+    diagnostic.span.as_ref().map_or(0, |span| span.line)
+}
+
+fn diagnostic_column(diagnostic: &Diagnostic) -> usize {
+    diagnostic.span.as_ref().map_or(0, |span| span.column)
 }
 
 fn reset_suppressions(suppressions: &mut [Suppression]) {

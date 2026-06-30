@@ -5,9 +5,13 @@ The stable library entry point is the `api` facade:
 - `ScanOptions`
 - `ScanReport`
 - `run_check`
+- `FileOverlay`
+- `SourceRange`
+- `SourcePosition`
+- `ScanCacheKey`
 - `DoctorConfig`
 - `DoctorError`
-- JSON report DTOs from `report_schema`
+- JSON report DTOs from `report_schema`, including `JsonDiffMetadata`
 - diagnostic value types such as `Diagnostic`, `Severity`, and `SourceSpan`
 
 Internal scanner modules remain public for compatibility during the `0.0.x`

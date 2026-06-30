@@ -574,6 +574,7 @@ fn check_options_from_scan_args(
         profile: args.profile.map(Profile::from),
         format,
         baseline,
+        overlays: Vec::new(),
     }
 }
 

@@ -22,7 +22,17 @@ explicit public DTOs in `report_schema`.
 - `profile`
 - `fail_on`
 - `summary`
+- `diff`
 - `diagnostics`
+
+Each diagnostic includes both `span` and `range`. `span` is the compatibility
+location used by existing consumers. `range` adds start/end positions and the
+source fact that produced the location so editors can draw deterministic
+squiggles.
+
+`diff` is currently `null` for normal check runs. It is reserved for future
+introduced-only reports that compare base and head diagnostics by stable
+fingerprint.
 
 SARIF output follows the SARIF 2.1.0 format and uses the same processed
 diagnostic stream and rule metadata as JSON output.

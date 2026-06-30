@@ -149,12 +149,16 @@ fn render_sarif(report: &DoctorReport) -> DoctorResult<String> {
         .iter()
         .map(|diagnostic| {
             let location = diagnostic.span.as_ref().map(|span| {
+                let range = diagnostic.range.as_ref();
                 json!({
                     "physicalLocation": {
                         "artifactLocation": { "uri": span.file.to_string() },
                         "region": {
                             "startLine": span.line,
-                            "startColumn": span.column
+                            "startColumn": span.column,
+                            "endLine": range.map_or(span.line, |range| range.end.line),
+                            "endColumn": range
+                                .map_or(span.column.saturating_add(1), |range| range.end.column)
                         }
                     }
                 })

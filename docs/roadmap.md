@@ -13,10 +13,12 @@
 - Add `inspect deps`.
 - Add baseline prune/stale reporting.
 - Add GitHub annotation output.
-- Add optional `--deep` integration for `cargo check`/`cargo clippy`.
+- Add introduced-only CI reporting on top of stable fingerprints and changed
+  file ranges.
 
 ## v0.3
 
+- Add a minimal LSP over the scanner core and in-memory `FileOverlay` API.
 - Split internals into workspace crates if the API has settled:
   `axum-doctor-core`, `axum-doctor-rules`, and `cargo-axum-doctor`.
 - Add compiled rule packs for testing, observability, authz, idempotency,

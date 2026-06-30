@@ -1,16 +1,20 @@
 use camino::Utf8PathBuf;
 
+use crate::cache::{stable_hash, ROUTE_MODULE_GRAPH_VERSION};
 use crate::config::DoctorConfig;
 use crate::diagnostic_pipeline::{
     process_diagnostics, BaselineData, DiagnosticPipelineInput, ScanContext,
 };
-use crate::model::{DoctorReport, OutputFormat, Profile, ProjectSnapshot};
+use crate::model::{
+    DependencyIndex, DoctorReport, FileCacheKey, FileOverlay, OutputFormat, Profile,
+    ProjectSnapshot, ScanCacheKey, SourceIndex, WorkspaceInfo,
+};
 use crate::route_index::build_route_index;
 use crate::rule::RuleContext;
 use crate::rules::built_in_rules;
-use crate::source_index::build_source_index;
+use crate::source_index::build_source_index_with_overlays;
 use crate::workspace::{discover_workspace, DiscoverOptions};
-use crate::{DoctorResult, VERSION};
+use crate::{DoctorError, DoctorResult, VERSION};
 
 /// Options for a check run.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -24,6 +28,7 @@ pub struct CheckOptions {
     pub profile: Option<Profile>,
     pub format: Option<OutputFormat>,
     pub baseline: Option<Utf8PathBuf>,
+    pub overlays: Vec<FileOverlay>,
 }
 
 /// Runs the currently registered diagnostics.
@@ -85,13 +90,56 @@ pub fn build_project_snapshot(
         options.format,
     )?;
     let selected_packages = workspace.selected().collect::<Vec<_>>();
-    let mut source_index = build_source_index(&selected_packages, &config)?;
+    let mut source_index =
+        build_source_index_with_overlays(&selected_packages, &config, &options.overlays)?;
     let route_index = build_route_index(&mut source_index, &config);
+    let cache_key = build_cache_key(&source_index, &config, &workspace, &dependencies)?;
     let snapshot = ProjectSnapshot {
         workspace,
         dependencies,
         source_index,
         route_index,
+        cache_key,
     };
     Ok((snapshot, config))
+}
+
+fn build_cache_key(
+    source_index: &SourceIndex,
+    config: &DoctorConfig,
+    workspace: &WorkspaceInfo,
+    dependencies: &DependencyIndex,
+) -> DoctorResult<ScanCacheKey> {
+    let config_json = serde_json::to_string(config).map_err(|source| DoctorError::Internal {
+        message: "failed to hash scanner config".to_string(),
+        source: Some(source.to_string()),
+    })?;
+    let cargo_json = serde_json::to_string(&(workspace, dependencies)).map_err(|source| {
+        DoctorError::Internal {
+            message: "failed to hash Cargo metadata".to_string(),
+            source: Some(source.to_string()),
+        }
+    })?;
+    let mut files = source_index
+        .files
+        .iter()
+        .map(|file| FileCacheKey {
+            package: file.package.clone(),
+            path: file.relative_path.clone(),
+            content_hash: file.content_hash.clone(),
+            overlay_version: file.overlay_version.clone(),
+        })
+        .collect::<Vec<_>>();
+    files.sort_by(|left, right| {
+        left.package
+            .cmp(&right.package)
+            .then_with(|| left.path.cmp(&right.path))
+    });
+
+    Ok(ScanCacheKey {
+        files,
+        config_hash: stable_hash(&config_json),
+        cargo_metadata_hash: stable_hash(&cargo_json),
+        graph_version: ROUTE_MODULE_GRAPH_VERSION.to_string(),
+    })
 }

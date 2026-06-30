@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -7,10 +8,11 @@ use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{UseTree, Visibility};
 
+use crate::cache::stable_hash;
 use crate::config::DoctorConfig;
 use crate::model::{
-    FunctionInfo, ModuleDeclaration, ModuleKind, PackageInfo, SourceFile, SourceIndex, SourceSpan,
-    Suppression, UseImport,
+    FileOverlay, FunctionInfo, ModuleDeclaration, ModuleKind, PackageInfo, SourceFile, SourceIndex,
+    SourceSpan, Suppression, UseImport,
 };
 use crate::path_filter::PathFilter;
 use crate::{DoctorError, DoctorResult};
@@ -20,16 +22,37 @@ pub fn build_source_index(
     packages: &[&PackageInfo],
     config: &DoctorConfig,
 ) -> DoctorResult<SourceIndex> {
+    build_source_index_with_overlays(packages, config, &[])
+}
+
+/// Build a source index while applying in-memory file overlays.
+pub fn build_source_index_with_overlays(
+    packages: &[&PackageInfo],
+    config: &DoctorConfig,
+    overlays: &[FileOverlay],
+) -> DoctorResult<SourceIndex> {
     let mut index = SourceIndex::default();
     for package in packages {
-        scan_package(package, config, &mut index)?;
+        scan_package(package, config, overlays, &mut index)?;
     }
+    index.files.sort_by(|left, right| {
+        left.package
+            .cmp(&right.package)
+            .then_with(|| left.relative_path.cmp(&right.relative_path))
+    });
+    index.suppressions.sort_by(|left, right| {
+        left.file
+            .cmp(&right.file)
+            .then_with(|| left.start_line.cmp(&right.start_line))
+            .then_with(|| left.rule_id.cmp(&right.rule_id))
+    });
     Ok(index)
 }
 
 fn scan_package(
     package: &PackageInfo,
     config: &DoctorConfig,
+    overlays: &[FileOverlay],
     index: &mut SourceIndex,
 ) -> DoctorResult<()> {
     let filter = PathFilter::new(
@@ -37,6 +60,8 @@ fn scan_package(
         &config.paths.include,
         &config.paths.exclude,
     )?;
+    let package_overlays = package_overlays(package, overlays);
+    let mut seen_paths = BTreeSet::new();
     let mut builder = WalkBuilder::new(&package.package_root);
     builder
         .standard_filters(config.respect_gitignore)
@@ -64,7 +89,20 @@ fn scan_package(
             continue;
         }
 
-        let file = read_source_file(package, &path)?;
+        seen_paths.insert(path.clone());
+        let file = read_source_file(package, &path, package_overlays.get(&path).copied())?;
+        index.suppressions.extend(parse_suppressions(&file));
+        index.files.push(file);
+    }
+
+    for (path, overlay) in package_overlays {
+        if seen_paths.contains(&path)
+            || path.extension() != Some("rs")
+            || !filter.should_scan(&path)
+        {
+            continue;
+        }
+        let file = read_source_file(package, &path, Some(overlay))?;
         index.suppressions.extend(parse_suppressions(&file));
         index.files.push(file);
     }
@@ -80,11 +118,21 @@ fn filter_root<'a>(package: &'a PackageInfo, config: &'a DoctorConfig) -> &'a Ut
     }
 }
 
-fn read_source_file(package: &PackageInfo, path: &Utf8Path) -> DoctorResult<SourceFile> {
-    let text = fs::read_to_string(path).map_err(|source| DoctorError::Io {
-        message: format!("failed to read source file `{path}`"),
-        source: source.to_string(),
-    })?;
+fn read_source_file(
+    package: &PackageInfo,
+    path: &Utf8Path,
+    overlay: Option<&FileOverlay>,
+) -> DoctorResult<SourceFile> {
+    let text = if let Some(overlay) = overlay {
+        overlay.text.clone()
+    } else {
+        fs::read_to_string(path).map_err(|source| DoctorError::Io {
+            message: format!("failed to read source file `{path}`"),
+            source: source.to_string(),
+        })?
+    };
+    let content_hash = stable_hash(&text);
+    let overlay_version = overlay.map(|overlay| overlay.version.clone());
     let relative_path = path
         .strip_prefix(&package.package_root)
         .map(Utf8Path::to_path_buf)
@@ -111,7 +159,32 @@ fn read_source_file(package: &PackageInfo, path: &Utf8Path) -> DoctorResult<Sour
         modules: facts.modules,
         uses: facts.uses,
         functions: facts.functions,
+        overlay_version,
+        content_hash,
     })
+}
+
+fn package_overlays<'a>(
+    package: &PackageInfo,
+    overlays: &'a [FileOverlay],
+) -> BTreeMap<Utf8PathBuf, &'a FileOverlay> {
+    overlays
+        .iter()
+        .filter_map(|overlay| {
+            overlay_path_for_package(package, overlay).map(|path| (path, overlay))
+        })
+        .collect()
+}
+
+fn overlay_path_for_package(package: &PackageInfo, overlay: &FileOverlay) -> Option<Utf8PathBuf> {
+    if overlay.path.is_absolute() {
+        overlay
+            .path
+            .starts_with(&package.package_root)
+            .then(|| overlay.path.clone())
+    } else {
+        Some(package.package_root.join(&overlay.path))
+    }
 }
 
 fn collect_source_facts(
@@ -602,6 +675,8 @@ mod tests {
             modules: Vec::new(),
             uses: Vec::new(),
             functions: Vec::new(),
+            overlay_version: None,
+            content_hash: stable_hash(text),
         }
     }
 

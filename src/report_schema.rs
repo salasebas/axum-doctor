@@ -3,7 +3,7 @@ use serde::Serialize;
 
 use crate::model::{
     Category, Confidence, Diagnostic, DoctorReport, Evidence, FailOn, Profile, Severity,
-    SourceSpan, Summary, ToolInfo, OUTPUT_SCHEMA_VERSION,
+    SourceRange, SourceSpan, Summary, ToolInfo, OUTPUT_SCHEMA_VERSION,
 };
 
 /// Public JSON report contract for `--format json`.
@@ -16,6 +16,7 @@ pub struct JsonReport {
     pub profile: Profile,
     pub fail_on: FailOn,
     pub summary: JsonSummary,
+    pub diff: Option<JsonDiffMetadata>,
     pub diagnostics: Vec<JsonDiagnostic>,
 }
 
@@ -23,6 +24,8 @@ pub struct JsonReport {
 #[serde(rename_all = "kebab-case")]
 pub enum JsonScanMode {
     Check,
+    Editor,
+    IntroducedOnly,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -42,6 +45,13 @@ pub struct JsonSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct JsonDiffMetadata {
+    pub base: Option<String>,
+    pub head: Option<String>,
+    pub changed_files: Vec<Utf8PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct JsonDiagnostic {
     pub id: String,
     pub severity: Severity,
@@ -51,6 +61,7 @@ pub struct JsonDiagnostic {
     pub category: Category,
     pub package: Option<String>,
     pub span: Option<SourceSpan>,
+    pub range: Option<SourceRange>,
     pub evidence: Vec<Evidence>,
     pub help: Vec<String>,
     pub docs_url: Option<String>,
@@ -69,6 +80,7 @@ impl From<&DoctorReport> for JsonReport {
             profile: report.profile,
             fail_on: report.fail_on,
             summary: JsonSummary::from(&report.summary),
+            diff: None,
             diagnostics: report
                 .diagnostics
                 .iter()
@@ -111,6 +123,7 @@ impl From<&Diagnostic> for JsonDiagnostic {
             category: diagnostic.category,
             package: diagnostic.package.clone(),
             span: diagnostic.span.clone(),
+            range: diagnostic.range.clone(),
             evidence: diagnostic.evidence.clone(),
             help: diagnostic.help.clone(),
             docs_url: diagnostic.docs_url.clone(),
@@ -135,6 +148,7 @@ mod tests {
 
         assert_eq!(value["version"].as_str(), Some("1"));
         assert_eq!(value["mode"].as_str(), Some("check"));
+        assert!(value["diff"].is_null());
         assert_eq!(value["workspace_root"].as_str(), Some("/workspace"));
         assert_eq!(value["diagnostics"].as_array().map(Vec::len), Some(0));
         assert_eq!(value["summary"]["error"].as_u64(), Some(0));
@@ -168,6 +182,12 @@ mod tests {
         assert_eq!(first["severity"].as_str(), Some("warn"));
         assert_eq!(first["confidence"].as_str(), Some("medium"));
         assert_eq!(first["span"]["file"].as_str(), Some("src/main.rs"));
+        assert_eq!(first["range"]["file"].as_str(), Some("src/main.rs"));
+        assert_eq!(first["range"]["start"]["line"].as_u64(), Some(7));
+        assert_eq!(first["range"]["start"]["column"].as_u64(), Some(3));
+        assert_eq!(first["range"]["end"]["line"].as_u64(), Some(7));
+        assert_eq!(first["range"]["end"]["column"].as_u64(), Some(4));
+        assert_eq!(first["range"]["fact"].as_str(), Some("diagnostic-span"));
         assert_eq!(first["evidence"][0]["kind"].as_str(), Some("source"));
         Ok(())
     }

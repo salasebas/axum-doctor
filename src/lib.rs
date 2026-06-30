@@ -4,6 +4,7 @@
 pub mod api;
 #[doc(hidden)]
 pub mod baseline;
+mod cache;
 #[doc(hidden)]
 pub mod cli;
 #[doc(hidden)]
@@ -33,11 +34,14 @@ use std::fmt::{self, Display, Formatter};
 pub use api::{public_api_symbols, run_check, ScanOptions, ScanReport};
 pub use model::{
     Baseline, BaselineItem, Category, Confidence, DependencyIndex, Diagnostic, DoctorReport,
-    Evidence, FailOn, FunctionInfo, HttpMethod, ModuleDeclaration, ModuleKind, OutputFormat,
-    PackageInfo, Profile, ProjectSnapshot, RouteIndex, RouteInfo, Severity, SourceFile,
-    SourceIndex, SourceSpan, Summary, Suppression, UseImport, WorkspaceInfo,
+    Evidence, FailOn, FileCacheKey, FileOverlay, FunctionInfo, HttpMethod, ModuleDeclaration,
+    ModuleKind, OutputFormat, PackageInfo, Profile, ProjectSnapshot, RouteIndex, RouteInfo,
+    ScanCacheKey, Severity, SourceFile, SourceIndex, SourcePosition, SourceRange, SourceSpan,
+    Summary, Suppression, UseImport, WorkspaceInfo,
 };
-pub use report_schema::{JsonDiagnostic, JsonReport, JsonScanMode, JsonSummary, JsonTool};
+pub use report_schema::{
+    JsonDiagnostic, JsonDiffMetadata, JsonReport, JsonScanMode, JsonSummary, JsonTool,
+};
 pub use runner::{build_project_snapshot, run, CheckOptions};
 
 /// The current `axum-doctor` package version.

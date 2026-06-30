@@ -192,6 +192,68 @@ impl SourceSpan {
             column,
         }
     }
+
+    #[must_use]
+    pub fn point_range(&self, fact: Option<String>) -> SourceRange {
+        SourceRange {
+            file: self.file.clone(),
+            start: SourcePosition {
+                line: self.line,
+                column: self.column,
+            },
+            end: SourcePosition {
+                line: self.line,
+                column: self.column.saturating_add(1),
+            },
+            fact,
+        }
+    }
+}
+
+/// One side of a source range.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourcePosition {
+    pub line: usize,
+    pub column: usize,
+}
+
+/// Precise source range suitable for editor diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceRange {
+    pub file: Utf8PathBuf,
+    pub start: SourcePosition,
+    pub end: SourcePosition,
+    pub fact: Option<String>,
+}
+
+impl SourceRange {
+    #[must_use]
+    pub fn new(
+        file: impl Into<Utf8PathBuf>,
+        start_line: usize,
+        start_column: usize,
+        end_line: usize,
+        end_column: usize,
+        fact: Option<String>,
+    ) -> Self {
+        Self {
+            file: file.into(),
+            start: SourcePosition {
+                line: start_line,
+                column: start_column,
+            },
+            end: SourcePosition {
+                line: end_line,
+                column: end_column,
+            },
+            fact,
+        }
+    }
+
+    #[must_use]
+    pub fn start_span(&self) -> SourceSpan {
+        SourceSpan::new(self.file.clone(), self.start.line, self.start.column)
+    }
 }
 
 /// Evidence supporting a diagnostic.
@@ -222,6 +284,7 @@ pub struct Diagnostic {
     pub category: Category,
     pub package: Option<String>,
     pub span: Option<SourceSpan>,
+    pub range: Option<SourceRange>,
     pub evidence: Vec<Evidence>,
     pub help: Vec<String>,
     pub docs_url: Option<String>,
@@ -250,6 +313,7 @@ impl Diagnostic {
                 category,
                 package: None,
                 span: None,
+                range: None,
                 evidence: Vec::new(),
                 help: Vec::new(),
                 docs_url: None,
@@ -281,7 +345,17 @@ impl DiagnosticBuilder {
 
     #[must_use]
     pub fn span(mut self, span: SourceSpan) -> Self {
+        if self.diagnostic.range.is_none() {
+            self.diagnostic.range = Some(span.point_range(Some("diagnostic-span".to_string())));
+        }
         self.diagnostic.span = Some(span);
+        self
+    }
+
+    #[must_use]
+    pub fn range(mut self, range: SourceRange) -> Self {
+        self.diagnostic.span = Some(range.start_span());
+        self.diagnostic.range = Some(range);
         self
     }
 
@@ -543,6 +617,8 @@ pub struct SourceFile {
     pub modules: Vec<ModuleDeclaration>,
     pub uses: Vec<UseImport>,
     pub functions: Vec<FunctionInfo>,
+    pub overlay_version: Option<String>,
+    pub content_hash: String,
 }
 
 impl SourceFile {
@@ -603,6 +679,47 @@ impl FunctionInfo {
     pub const fn contains_line(&self, line: usize) -> bool {
         line >= self.start_line && line <= self.end_line
     }
+}
+
+/// In-memory file text supplied by editor or future LSP integrations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileOverlay {
+    pub path: Utf8PathBuf,
+    pub text: String,
+    pub version: String,
+}
+
+impl FileOverlay {
+    #[must_use]
+    pub fn new(
+        path: impl Into<Utf8PathBuf>,
+        text: impl Into<String>,
+        version: impl Into<String>,
+    ) -> Self {
+        Self {
+            path: path.into(),
+            text: text.into(),
+            version: version.into(),
+        }
+    }
+}
+
+/// Cache inputs for editor and introduced-only scans.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanCacheKey {
+    pub files: Vec<FileCacheKey>,
+    pub config_hash: String,
+    pub cargo_metadata_hash: String,
+    pub graph_version: String,
+}
+
+/// Per-file cache input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileCacheKey {
+    pub package: String,
+    pub path: Utf8PathBuf,
+    pub content_hash: String,
+    pub overlay_version: Option<String>,
 }
 
 /// Inline suppression.
@@ -847,6 +964,7 @@ pub struct ProjectSnapshot {
     pub dependencies: DependencyIndex,
     pub source_index: SourceIndex,
     pub route_index: RouteIndex,
+    pub cache_key: ScanCacheKey,
 }
 
 /// Baseline file.
