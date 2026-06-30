@@ -1,7 +1,9 @@
 use camino::Utf8PathBuf;
 
-use crate::baseline::{apply_baseline, apply_suppressions, summary_with_filter_counts};
 use crate::config::DoctorConfig;
+use crate::diagnostic_pipeline::{
+    process_diagnostics, BaselineData, DiagnosticPipelineInput, ScanContext,
+};
 use crate::model::{DoctorReport, OutputFormat, Profile, ProjectSnapshot};
 use crate::route_index::build_route_index;
 use crate::rule::RuleContext;
@@ -32,12 +34,7 @@ pub fn run(options: &CheckOptions) -> DoctorResult<DoctorReport> {
         project: &snapshot,
         config: &config,
     };
-    let diagnostics = registry.run(&context);
-    let (diagnostics, suppressed) = apply_suppressions(
-        diagnostics,
-        &mut snapshot.source_index.suppressions,
-        config.suppression.require_reason,
-    );
+    let raw_diagnostics = registry.run(&context);
     let baseline_path = if let Some(path) = options.baseline.as_deref() {
         Some(config.resolve_cli_path(path))
     } else if config.baseline.enabled {
@@ -45,16 +42,27 @@ pub fn run(options: &CheckOptions) -> DoctorResult<DoctorReport> {
     } else {
         None
     };
-    let (diagnostics, baseline_ignored) = apply_baseline(diagnostics, baseline_path.as_deref())?;
+    let workspace_root = snapshot.workspace.root.clone();
+    let processed = process_diagnostics(DiagnosticPipelineInput {
+        raw_diagnostics,
+        project: &mut snapshot,
+        config: &config,
+        baseline: baseline_path
+            .as_deref()
+            .map_or(BaselineData::Disabled, BaselineData::Path),
+        scan: ScanContext {
+            workspace_root: &workspace_root,
+        },
+    })?;
 
     let mut report = DoctorReport::new(
         snapshot.workspace.root,
         config.profile,
         config.fail_on,
-        diagnostics,
+        processed.diagnostics,
     );
     report.tool.version = VERSION.to_string();
-    report.summary = summary_with_filter_counts(&report.diagnostics, suppressed, baseline_ignored);
+    report.summary = processed.summary;
     Ok(report)
 }
 

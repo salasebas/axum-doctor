@@ -4,7 +4,7 @@
   "tool_version": "0.0.1",
   "items": [
     {
-      "fingerprint": "AXD7003:config-relative-baseline:src/main.rs:1",
+      "fingerprint": "AXD7003:config-relative-baseline:src/main.rs:line-1:hardcoded-secret-like-value",
       "rule_id": "AXD7003",
       "reason": "fixture baseline"
     }

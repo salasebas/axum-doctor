@@ -1,5 +1,14 @@
 {
   "version": 1,
+  "expect": [
+    {
+      "id": "AXD0007",
+      "severity": "warn",
+      "file_suffix": "src/lib.rs",
+      "line": 1,
+      "message_contains": "did not match any diagnostic"
+    }
+  ],
   "allow_extra_diagnostics": false,
   "summary": {
     "suppressed": 0

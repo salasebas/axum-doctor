@@ -1,71 +1,10 @@
-use std::collections::BTreeSet;
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use camino::Utf8Path;
 
-use crate::model::{Baseline, BaselineItem, Diagnostic, Summary, Suppression};
+use crate::model::{Baseline, BaselineItem, Diagnostic};
 use crate::{DoctorError, DoctorResult};
-
-/// Apply inline suppressions to diagnostics and return visible diagnostics plus the count suppressed.
-#[must_use]
-pub fn apply_suppressions(
-    diagnostics: Vec<Diagnostic>,
-    suppressions: &mut [Suppression],
-    require_reason: bool,
-) -> (Vec<Diagnostic>, usize) {
-    let mut visible = Vec::new();
-    let mut suppressed = 0;
-
-    for diagnostic in diagnostics {
-        if let Some(suppression) = suppressions.iter_mut().find(|suppression| {
-            suppression.matches(&diagnostic) && (!require_reason || suppression.reason.is_some())
-        }) {
-            suppression.used = true;
-            suppressed += 1;
-        } else {
-            visible.push(diagnostic);
-        }
-    }
-
-    (visible, suppressed)
-}
-
-/// Apply a baseline file to diagnostics and return visible diagnostics plus ignored count.
-pub fn apply_baseline(
-    diagnostics: Vec<Diagnostic>,
-    baseline_path: Option<&Utf8Path>,
-) -> DoctorResult<(Vec<Diagnostic>, usize)> {
-    let Some(path) = baseline_path else {
-        return Ok((diagnostics, 0));
-    };
-    if !path.exists() {
-        return Err(DoctorError::Config {
-            message: format!("baseline `{path}` does not exist"),
-            source: None,
-        });
-    }
-
-    let baseline = read_baseline(path)?;
-    let fingerprints = baseline
-        .items
-        .iter()
-        .map(|item| item.fingerprint.as_str())
-        .collect::<BTreeSet<_>>();
-    let mut ignored = 0;
-    let visible = diagnostics
-        .into_iter()
-        .filter(|diagnostic| {
-            if fingerprints.contains(diagnostic.fingerprint.as_str()) {
-                ignored += 1;
-                false
-            } else {
-                true
-            }
-        })
-        .collect();
-    Ok((visible, ignored))
-}
 
 /// Read a baseline file.
 pub fn read_baseline(path: &Utf8Path) -> DoctorResult<Baseline> {
@@ -102,19 +41,6 @@ pub fn write_baseline(path: &Utf8Path, diagnostics: &[Diagnostic]) -> DoctorResu
         message: format!("failed to write baseline `{path}`"),
         source: source.to_string(),
     })
-}
-
-/// Rebuild summary after filtering diagnostics.
-#[must_use]
-pub fn summary_with_filter_counts(
-    diagnostics: &[Diagnostic],
-    suppressed: usize,
-    baseline_ignored: usize,
-) -> Summary {
-    let mut summary = Summary::from_diagnostics(diagnostics);
-    summary.suppressed = suppressed;
-    summary.baseline_ignored = baseline_ignored;
-    summary
 }
 
 fn created_at_string() -> String {

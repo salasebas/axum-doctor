@@ -315,6 +315,144 @@ fn cli_baseline_override_is_workspace_relative_from_subdirectory(
 }
 
 #[test]
+fn baseline_matches_after_line_movement_with_symbol_anchor(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("permissive_cors")?;
+    let manifest = path(fixture.path().join("Cargo.toml"))?;
+
+    let initial_report = run(&CheckOptions {
+        manifest_path: Some(manifest.clone()),
+        format: Some(OutputFormat::Json),
+        profile: Some(Profile::Prod),
+        ..CheckOptions::default()
+    })?;
+    let fingerprint = initial_report
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.id == "AXD3005")
+        .map(|diagnostic| diagnostic.fingerprint.clone())
+        .ok_or("AXD3005 diagnostic missing before baseline write")?;
+    assert!(fingerprint.contains("symbol-app"));
+
+    let source_path = fixture.path().join("src/main.rs");
+    let source = fs::read_to_string(&source_path)?;
+    fs::write(&source_path, format!("\n{source}"))?;
+
+    let baseline_path = fixture.path().join("axum-doctor-baseline.json");
+    fs::write(
+        &baseline_path,
+        serde_json::to_string_pretty(&serde_json::json!({
+            "version": 1,
+            "created_at": "unix:1780000000",
+            "tool_version": version(),
+            "items": [
+                {
+                    "fingerprint": fingerprint,
+                    "rule_id": "AXD3005",
+                    "reason": "test baseline"
+                }
+            ]
+        }))?,
+    )?;
+
+    let report = run(&CheckOptions {
+        manifest_path: Some(manifest),
+        format: Some(OutputFormat::Json),
+        profile: Some(Profile::Prod),
+        baseline: Some(Utf8PathBuf::from("axum-doctor-baseline.json")),
+        ..CheckOptions::default()
+    })?;
+
+    assert!(!report
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.id == "AXD3005"));
+    assert_eq!(report.summary.baseline_ignored, 1);
+    Ok(())
+}
+
+#[test]
+fn pipeline_applies_severity_overrides() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("permissive_cors")?;
+    let config = fixture.path().join("axum-doctor.toml");
+    fs::write(
+        &config,
+        r#"version = 1
+
+[rules]
+AXD3005 = "warn"
+"#,
+    )?;
+
+    let report = run(&CheckOptions {
+        manifest_path: Some(path(fixture.path().join("Cargo.toml"))?),
+        config_path: Some(path(config)?),
+        format: Some(OutputFormat::Json),
+        profile: Some(Profile::Prod),
+        ..CheckOptions::default()
+    })?;
+    let diagnostic = report
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.id == "AXD3005")
+        .ok_or("AXD3005 diagnostic missing with severity override")?;
+
+    assert_eq!(diagnostic.severity, axum_doctor::Severity::Warn);
+    Ok(())
+}
+
+#[test]
+fn pipeline_filters_low_confidence_unless_included() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("permissive_cors")?;
+    let config = fixture.path().join("axum-doctor.toml");
+    fs::write(
+        &config,
+        r#"version = 1
+
+[rules.AXD3005]
+confidence = "low"
+"#,
+    )?;
+
+    let report = run(&CheckOptions {
+        manifest_path: Some(path(fixture.path().join("Cargo.toml"))?),
+        config_path: Some(path(config.clone())?),
+        format: Some(OutputFormat::Json),
+        profile: Some(Profile::Prod),
+        ..CheckOptions::default()
+    })?;
+    assert!(!report
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.id == "AXD3005"));
+
+    fs::write(
+        &config,
+        r#"version = 1
+include_low_confidence = true
+
+[rules.AXD3005]
+confidence = "low"
+"#,
+    )?;
+    let report = run(&CheckOptions {
+        manifest_path: Some(path(fixture.path().join("Cargo.toml"))?),
+        config_path: Some(path(config)?),
+        format: Some(OutputFormat::Json),
+        profile: Some(Profile::Prod),
+        ..CheckOptions::default()
+    })?;
+    let diagnostic = report
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.id == "AXD3005")
+        .ok_or("AXD3005 diagnostic missing when low confidence included")?;
+
+    assert_eq!(diagnostic.confidence, Confidence::Low);
+    Ok(())
+}
+
+#[test]
 fn missing_configured_baseline_is_error() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("config_relative_baseline")?;
     let config = fixture.path().join("config/missing-baseline.toml");

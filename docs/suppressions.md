@@ -20,5 +20,6 @@ Suppress a block:
 // axum-doctor: end-ignore AXD7002
 ```
 
-Reasons are required by default in configuration, though the current MVP only
-parses and records them. Future output will report unused suppressions.
+Reasons are required by default in configuration. A suppression that no longer
+matches any diagnostic is reported as `AXD0007` so stale suppressions can be
+removed before they hide future findings.

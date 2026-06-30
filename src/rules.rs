@@ -63,6 +63,15 @@ pub fn built_in_rules() -> RuleRegistry {
             check_suppression_missing_reason,
         ),
         rule(
+            "AXD0007",
+            "Unused suppression",
+            Category::Project,
+            Severity::Warn,
+            Confidence::High,
+            &["project", "suppressions"],
+            check_unused_suppression_metadata,
+        ),
+        rule(
             "AXD1001",
             "Missing Tokio runtime",
             Category::Runtime,
@@ -366,6 +375,7 @@ pub fn rule_details(id: &str) -> Option<&'static str> {
         "AXD1003" => Some("Detects axum::serve(...) without with_graceful_shutdown(...). Containerized services should handle SIGTERM/SIGINT so in-flight requests can finish."),
         "AXD2003" => Some("Detects duplicate routes by package, HTTP method, and canonical path. Capture names do not distinguish routes in Axum, so /users/{id} and /users/{user_id} collide."),
         "AXD9001" => Some("Detects POST/PUT/PATCH/DELETE routes without configured auth markers. Customize auth_extractors and auth_middleware for project-specific authentication."),
+        "AXD0007" => Some("Reported by the diagnostic pipeline when an inline suppression did not match any finding in the current run."),
         _ => None,
     }
 }
@@ -482,6 +492,13 @@ fn check_suppression_missing_reason(
                 .build()
         })
         .collect()
+}
+
+fn check_unused_suppression_metadata(
+    _context: &RuleContext<'_>,
+    _metadata: &RuleMetadata,
+) -> Vec<Diagnostic> {
+    Vec::new()
 }
 
 fn check_missing_tokio_runtime(

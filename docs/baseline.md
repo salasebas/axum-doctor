@@ -29,7 +29,7 @@ The baseline format is JSON:
   "tool_version": "0.0.1",
   "items": [
     {
-      "fingerprint": "AXD3005:api:src/main.rs:12",
+      "fingerprint": "AXD3005:api:src/main.rs:symbol-app:permissive-cors-in-production",
       "rule_id": "AXD3005",
       "reason": "generated baseline"
     }

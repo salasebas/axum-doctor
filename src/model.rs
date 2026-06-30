@@ -338,9 +338,7 @@ impl DiagnosticBuilder {
                 parts.push(span.file.to_string());
                 parts.push(span.line.to_string());
             }
-            if let Some(evidence) = self.diagnostic.evidence.first() {
-                parts.push(normalize_fingerprint_part(&evidence.value));
-            }
+            parts.push(normalize_fingerprint_part(&self.diagnostic.title));
             self.diagnostic.fingerprint = parts.join(":");
         }
         self.diagnostic

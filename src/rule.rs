@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use crate::config::DoctorConfig;
 use crate::model::{Category, Confidence, Diagnostic, ProjectSnapshot, Severity};
 
@@ -33,17 +31,6 @@ impl RuleDefinition {
     #[must_use]
     pub fn run(&self, context: &RuleContext<'_>) -> Vec<Diagnostic> {
         (self.check)(context, &self.metadata)
-            .into_iter()
-            .map(|mut diagnostic| {
-                diagnostic.severity = context
-                    .config
-                    .severity_for(&diagnostic.id, diagnostic.severity);
-                diagnostic.confidence = context
-                    .config
-                    .confidence_for(&diagnostic.id, diagnostic.confidence);
-                diagnostic
-            })
-            .collect()
     }
 }
 
@@ -71,35 +58,11 @@ impl RuleRegistry {
 
     #[must_use]
     pub fn run(&self, context: &RuleContext<'_>) -> Vec<Diagnostic> {
-        let diagnostics = self
-            .rules
+        self.rules
             .iter()
-            .filter(|rule| context.config.rule_enabled(rule.metadata.id))
             .flat_map(|rule| rule.run(context))
-            .filter(|diagnostic| {
-                context.config.include_low_confidence || diagnostic.confidence != Confidence::Low
-            })
-            .collect::<Vec<_>>();
-
-        dedupe_diagnostics(diagnostics)
+            .collect()
     }
-}
-
-fn dedupe_diagnostics(diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
-    let mut by_fingerprint: BTreeMap<String, Diagnostic> = BTreeMap::new();
-    for diagnostic in diagnostics {
-        by_fingerprint
-            .entry(diagnostic.fingerprint.clone())
-            .and_modify(|existing| {
-                for evidence in &diagnostic.evidence {
-                    if !existing.evidence.contains(evidence) {
-                        existing.evidence.push(evidence.clone());
-                    }
-                }
-            })
-            .or_insert(diagnostic);
-    }
-    by_fingerprint.into_values().collect()
 }
 
 /// Helper for declaring static rule metadata.

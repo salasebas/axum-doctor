@@ -4,6 +4,7 @@
 pub mod baseline;
 pub mod cli;
 pub mod config;
+mod diagnostic_pipeline;
 pub mod model;
 pub mod output;
 pub mod route_index;
