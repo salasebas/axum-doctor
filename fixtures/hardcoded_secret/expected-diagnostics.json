@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD7003",
+      "severity": "error",
+      "file_suffix": "src/main.rs",
+      "line": 1,
+      "message_contains": "hardcoded secret"
+    }
+  ],
+  "allow_extra_diagnostics": true
+}

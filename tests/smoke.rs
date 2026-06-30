@@ -1,10 +1,11 @@
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use assert_cmd::cargo::CommandCargoExt;
 use axum_doctor::config::{DoctorConfig, RuleSeverity};
 use axum_doctor::route_index::canonicalize_route;
 use axum_doctor::{run, version, CheckOptions, FailOn, OutputFormat, Profile};
-use tempfile::tempdir;
+use camino::Utf8PathBuf;
 
 #[test]
 fn exposes_package_version() {
@@ -40,22 +41,7 @@ AXD3005 = "off"
 
 #[test]
 fn reports_no_axum_workspace() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = tempdir()?;
-    fs::write(
-        fixture.path().join("Cargo.toml"),
-        r#"
-[package]
-name = "plain-rust"
-version = "0.1.0"
-edition = "2021"
-"#,
-    )?;
-    fs::create_dir(fixture.path().join("src"))?;
-    fs::write(
-        fixture.path().join("src/lib.rs"),
-        "pub fn value() -> u8 { 1 }\n",
-    )?;
-
+    let fixture = copy_fixture("no_axum")?;
     let report = run(&CheckOptions {
         manifest_path: Some(path(fixture.path().join("Cargo.toml"))?),
         format: Some(OutputFormat::Json),
@@ -73,13 +59,13 @@ edition = "2021"
 
 #[test]
 fn cli_json_reports_axum_findings() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = tempdir()?;
-    write_axum_fixture(&fixture)?;
+    let fixture = copy_fixture("cli_smoke_axum_findings")?;
+    let manifest = fixture.path().join("Cargo.toml");
 
     let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
         .arg("check")
         .arg("--manifest-path")
-        .arg(fixture.path().join("Cargo.toml"))
+        .arg(&manifest)
         .arg("--format")
         .arg("json")
         .output()?;
@@ -101,57 +87,35 @@ fn cli_json_reports_axum_findings() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn write_axum_fixture(dir: &tempfile::TempDir) -> Result<(), Box<dyn std::error::Error>> {
-    fs::write(
-        dir.path().join("Cargo.toml"),
-        r#"
-[package]
-name = "fixture-api"
-version = "0.1.0"
-edition = "2021"
+fn copy_fixture(name: &str) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join(name);
+    let destination = tempfile::tempdir()?;
+    copy_dir(&source, destination.path())?;
+    Ok(destination)
+}
 
-[dependencies]
-axum = "0.8"
-reqwest = "0.12"
-sqlx = "0.8"
-tokio = "1"
-tower-http = "0.6"
-"#,
-    )?;
-    fs::create_dir(dir.path().join("src"))?;
-    fs::write(
-        dir.path().join("src/main.rs"),
-        r#"
-use axum::{routing::{get, post}, Router};
-use tower_http::cors::CorsLayer;
+fn copy_dir(source: &Path, destination: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    fs::create_dir_all(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let source_path = entry.path();
+        if entry.file_name() == "target" {
+            continue;
+        }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let app = Router::new()
-        .route("/users/:id", get(show_user))
-        .route("/users/{user_id}", get(show_user))
-        .route("/users", post(create_user))
-        .layer(CorsLayer::permissive());
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await?;
-    axum::serve(listener, app).await?;
+        let destination_path = destination.join(entry.file_name());
+        if source_path.is_dir() {
+            copy_dir(&source_path, &destination_path)?;
+        } else if source_path.is_file() {
+            fs::copy(&source_path, &destination_path)?;
+        }
+    }
     Ok(())
 }
 
-async fn show_user() -> String {
-    "ok".to_string()
-}
-
-async fn create_user() -> String {
-    let _client = reqwest::Client::new();
-    let _secret = std::env::var("JWT_SECRET").unwrap();
-    "ok".to_string()
-}
-"#,
-    )?;
-    Ok(())
-}
-
-fn path(path: std::path::PathBuf) -> Result<camino::Utf8PathBuf, Box<dyn std::error::Error>> {
-    camino::Utf8PathBuf::from_path_buf(path)
+fn path(path: std::path::PathBuf) -> Result<Utf8PathBuf, Box<dyn std::error::Error>> {
+    Utf8PathBuf::from_path_buf(path)
         .map_err(|path| format!("path is not UTF-8: {}", path.display()).into())
 }

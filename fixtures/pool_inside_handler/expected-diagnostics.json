@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD5002",
+      "severity": "error",
+      "file_suffix": "src/main.rs",
+      "line": 7,
+      "message_contains": "database pool"
+    }
+  ],
+  "allow_extra_diagnostics": true
+}

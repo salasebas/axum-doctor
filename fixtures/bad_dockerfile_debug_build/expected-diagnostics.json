@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD11003",
+      "severity": "warn",
+      "file_suffix": "Dockerfile",
+      "line": 2,
+      "message_contains": "debug cargo build"
+    }
+  ],
+  "allow_extra_diagnostics": true
+}

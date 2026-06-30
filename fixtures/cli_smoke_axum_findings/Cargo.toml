@@ -1,0 +1,13 @@
+[package]
+name = "cli-smoke-axum-findings"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = "0.8"
+reqwest = "0.12"
+sqlx = "0.8"
+tokio = "1"
+tower-http = "0.6"
+
+[workspace]

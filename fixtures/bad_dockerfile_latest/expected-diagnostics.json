@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD11002",
+      "severity": "warn",
+      "file_suffix": "Dockerfile",
+      "line": 1,
+      "message_contains": "latest"
+    }
+  ],
+  "allow_extra_diagnostics": true
+}

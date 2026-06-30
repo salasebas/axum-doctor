@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD0001",
+      "severity": "info",
+      "message_contains": "no workspace package has a direct dependency on `axum`"
+    }
+  ],
+  "allow_extra_diagnostics": true
+}

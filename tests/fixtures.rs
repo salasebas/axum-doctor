@@ -1,0 +1,323 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use axum_doctor::{run, CheckOptions, Diagnostic, OutputFormat, Profile, Severity, Summary};
+use camino::{Utf8Path, Utf8PathBuf};
+use serde::Deserialize;
+
+const EXPECTATIONS_FILE: &str = "expected-diagnostics.json";
+
+#[test]
+fn fixture_expectations_match() -> Result<(), Box<dyn std::error::Error>> {
+    let fixtures_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let mut cases = fixture_case_dirs(&fixtures_root)?;
+
+    for case in &mut cases {
+        run_fixture_case(case)?;
+    }
+
+    Ok(())
+}
+
+fn fixture_case_dirs(root: &Path) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+    let mut cases = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.join("Cargo.toml").is_file() {
+            cases.push(path);
+        }
+    }
+    cases.sort();
+    Ok(cases)
+}
+
+fn run_fixture_case(case: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let name = case
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| failure(format!("fixture path is not UTF-8: {}", case.display())))?;
+    let expectation_path = case.join(EXPECTATIONS_FILE);
+    if !expectation_path.is_file() {
+        return Err(failure(format!(
+            "fixture `{name}` is missing `{EXPECTATIONS_FILE}`"
+        )));
+    }
+
+    let expectation_text = fs::read_to_string(&expectation_path)?;
+    let expectations: FixtureExpectations = serde_json::from_str(&expectation_text)?;
+    if expectations.version != 1 {
+        return Err(failure(format!(
+            "fixture `{name}` uses unsupported expectation version {}",
+            expectations.version
+        )));
+    }
+
+    let temp_dir = tempfile::tempdir()?;
+    let runtime_case = temp_dir.path().join(name);
+    copy_dir(case, &runtime_case)?;
+
+    let fixture_root = utf8_path(&runtime_case)?;
+    let report = run(&CheckOptions {
+        manifest_path: Some(fixture_root.join("Cargo.toml")),
+        format: Some(OutputFormat::Json),
+        profile: Some(Profile::Prod),
+        ..CheckOptions::default()
+    })?;
+
+    assert_diagnostics(name, &fixture_root, &expectations, &report.diagnostics)?;
+    assert_summary(name, &expectations.summary, &report.summary)?;
+
+    Ok(())
+}
+
+fn assert_diagnostics(
+    fixture: &str,
+    fixture_root: &Utf8Path,
+    expectations: &FixtureExpectations,
+    actual: &[Diagnostic],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut matched = vec![false; actual.len()];
+
+    for expected in &expectations.expect {
+        let Some(index) = actual.iter().enumerate().find_map(|(index, diagnostic)| {
+            (!matched[index] && expected.matches(diagnostic, fixture_root)).then_some(index)
+        }) else {
+            return Err(failure(format!(
+                "fixture `{fixture}` is missing expected diagnostic {}\nactual diagnostics:\n{}",
+                expected.describe(),
+                actual_diagnostics(actual, fixture_root)
+            )));
+        };
+        matched[index] = true;
+    }
+
+    for absent in &expectations.absent {
+        if let Some(diagnostic) = actual
+            .iter()
+            .find(|diagnostic| absent.matches(diagnostic, fixture_root))
+        {
+            return Err(failure(format!(
+                "fixture `{fixture}` reported forbidden diagnostic {}\nmatched actual diagnostic:\n{}\nactual diagnostics:\n{}",
+                absent.describe(),
+                diagnostic_summary(diagnostic, fixture_root),
+                actual_diagnostics(actual, fixture_root)
+            )));
+        }
+    }
+
+    if !expectations.allow_extra_diagnostics {
+        let extras = actual
+            .iter()
+            .enumerate()
+            .filter_map(|(index, diagnostic)| (!matched[index]).then_some(diagnostic))
+            .map(|diagnostic| diagnostic_summary(diagnostic, fixture_root))
+            .collect::<Vec<_>>();
+        if !extras.is_empty() {
+            return Err(failure(format!(
+                "fixture `{fixture}` reported unexpected diagnostics:\n{}\nexpected diagnostics:\n{}",
+                extras.join("\n"),
+                expected_diagnostics(&expectations.expect)
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+fn assert_summary(
+    fixture: &str,
+    expected: &ExpectedSummary,
+    actual: &Summary,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(suppressed) = expected.suppressed {
+        if actual.suppressed != suppressed {
+            return Err(failure(format!(
+                "fixture `{fixture}` expected {suppressed} suppressed diagnostics, got {}",
+                actual.suppressed
+            )));
+        }
+    }
+
+    if let Some(baseline_ignored) = expected.baseline_ignored {
+        if actual.baseline_ignored != baseline_ignored {
+            return Err(failure(format!(
+                "fixture `{fixture}` expected {baseline_ignored} baseline-ignored diagnostics, got {}",
+                actual.baseline_ignored
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FixtureExpectations {
+    version: u8,
+    #[serde(default)]
+    expect: Vec<ExpectedDiagnostic>,
+    #[serde(default)]
+    absent: Vec<ExpectedDiagnostic>,
+    #[serde(default)]
+    allow_extra_diagnostics: bool,
+    #[serde(default)]
+    summary: ExpectedSummary,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExpectedDiagnostic {
+    id: String,
+    severity: Option<Severity>,
+    file_suffix: Option<String>,
+    line: Option<usize>,
+    message_contains: Option<String>,
+}
+
+impl ExpectedDiagnostic {
+    fn matches(&self, actual: &Diagnostic, fixture_root: &Utf8Path) -> bool {
+        if actual.id != self.id {
+            return false;
+        }
+        if self
+            .severity
+            .is_some_and(|severity| actual.severity != severity)
+        {
+            return false;
+        }
+        if self.line.is_some_and(|line| {
+            actual
+                .span
+                .as_ref()
+                .map(|span| span.line != line)
+                .unwrap_or(true)
+        }) {
+            return false;
+        }
+        if self.file_suffix.as_ref().is_some_and(|suffix| {
+            actual
+                .span
+                .as_ref()
+                .map(|span| !normalized_file(&span.file, fixture_root).ends_with(suffix))
+                .unwrap_or(true)
+        }) {
+            return false;
+        }
+        if self
+            .message_contains
+            .as_ref()
+            .is_some_and(|message| !actual.message.contains(message))
+        {
+            return false;
+        }
+        true
+    }
+
+    fn describe(&self) -> String {
+        let mut parts = vec![self.id.clone()];
+        if let Some(severity) = self.severity {
+            parts.push(severity.as_str().to_string());
+        }
+        if let Some(file_suffix) = &self.file_suffix {
+            parts.push(file_suffix.clone());
+        }
+        if let Some(line) = self.line {
+            parts.push(format!("line {line}"));
+        }
+        if let Some(message) = &self.message_contains {
+            parts.push(format!("message contains `{message}`"));
+        }
+        parts.join(" ")
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExpectedSummary {
+    suppressed: Option<usize>,
+    baseline_ignored: Option<usize>,
+}
+
+fn actual_diagnostics(diagnostics: &[Diagnostic], fixture_root: &Utf8Path) -> String {
+    if diagnostics.is_empty() {
+        return "  (none)".to_string();
+    }
+
+    diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic_summary(diagnostic, fixture_root))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn diagnostic_summary(diagnostic: &Diagnostic, fixture_root: &Utf8Path) -> String {
+    let span = diagnostic
+        .span
+        .as_ref()
+        .map(|span| {
+            format!(
+                "{}:{}",
+                normalized_file(&span.file, fixture_root),
+                span.line
+            )
+        })
+        .unwrap_or_else(|| "<workspace>".to_string());
+    format!(
+        "  - {} {} {} :: {}",
+        diagnostic.id,
+        diagnostic.severity.as_str(),
+        span,
+        diagnostic.message
+    )
+}
+
+fn expected_diagnostics(expectations: &[ExpectedDiagnostic]) -> String {
+    if expectations.is_empty() {
+        return "  (none)".to_string();
+    }
+
+    expectations
+        .iter()
+        .map(|expectation| format!("  - {}", expectation.describe()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn normalized_file(file: &Utf8Path, fixture_root: &Utf8Path) -> String {
+    if file.is_absolute() {
+        file.strip_prefix(fixture_root)
+            .map(Utf8Path::to_string)
+            .unwrap_or_else(|_| file.to_string())
+    } else {
+        file.to_string()
+    }
+}
+
+fn utf8_path(path: &Path) -> Result<Utf8PathBuf, Box<dyn std::error::Error>> {
+    Utf8PathBuf::from_path_buf(path.to_path_buf())
+        .map_err(|path| failure(format!("path is not UTF-8: {}", path.display())))
+}
+
+fn copy_dir(source: &Path, destination: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    fs::create_dir_all(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let source_path = entry.path();
+        if entry.file_name() == "target" {
+            continue;
+        }
+
+        let destination_path = destination.join(entry.file_name());
+        if source_path.is_dir() {
+            copy_dir(&source_path, &destination_path)?;
+        } else if source_path.is_file() {
+            fs::copy(&source_path, &destination_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn failure(message: String) -> Box<dyn std::error::Error> {
+    message.into()
+}

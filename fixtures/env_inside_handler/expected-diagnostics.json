@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD7002",
+      "severity": "warn",
+      "file_suffix": "src/main.rs",
+      "line": 7,
+      "message_contains": "environment variable"
+    }
+  ],
+  "allow_extra_diagnostics": true
+}

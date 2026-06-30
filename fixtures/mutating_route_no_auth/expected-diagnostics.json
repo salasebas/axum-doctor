@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD9001",
+      "severity": "warn",
+      "file_suffix": "src/main.rs",
+      "line": 4,
+      "message_contains": "no visible auth"
+    }
+  ],
+  "allow_extra_diagnostics": true
+}

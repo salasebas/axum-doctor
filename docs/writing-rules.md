@@ -18,10 +18,22 @@ Rules should:
 
 Every new rule should have:
 
-- one fixture that triggers it
-- one fixture that does not trigger it
+- one fixture that triggers it and records the expected diagnostic in
+  `expected-diagnostics.json`
+- one fixture that does not trigger it, usually with
+  `"allow_extra_diagnostics": false`
 - a focused test when the logic is not trivial
 - docs when the remediation needs nuance
 
 Prefer source and Cargo metadata evidence over broad text guesses. If a rule is
 mostly opinion, default to `info` or `warn` and `medium` or `low` confidence.
+
+Fixture expectations should stay narrow: rule id, severity, stable file suffix,
+stable line, and an optional message substring. Do not snapshot the full report
+unless the report schema itself is under test.
+
+Run the fixture matrix while developing a rule:
+
+```bash
+cargo test -p axum-doctor --test fixtures --all-features
+```

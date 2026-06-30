@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD4001",
+      "severity": "warn",
+      "message_contains": "tracing subscriber"
+    }
+  ],
+  "allow_extra_diagnostics": true
+}

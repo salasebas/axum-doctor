@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD2009",
+      "severity": "warn",
+      "file_suffix": "src/main.rs",
+      "line": 4,
+      "message_contains": "Axum 0.7 capture syntax"
+    }
+  ],
+  "allow_extra_diagnostics": true
+}

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD3005",
+      "severity": "error",
+      "message_contains": "permissive CORS"
+    },
+    {
+      "id": "AXD2003",
+      "severity": "error",
+      "message_contains": "defined 2 times"
+    },
+    {
+      "id": "AXD6001",
+      "severity": "error",
+      "message_contains": "reqwest Client"
+    },
+    {
+      "id": "AXD7002",
+      "severity": "warn",
+      "message_contains": "environment variable"
+    }
+  ],
+  "allow_extra_diagnostics": true
+}

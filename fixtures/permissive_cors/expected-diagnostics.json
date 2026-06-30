@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD3005",
+      "severity": "error",
+      "file_suffix": "src/main.rs",
+      "line": 7,
+      "message_contains": "permissive CORS"
+    }
+  ],
+  "allow_extra_diagnostics": true
+}
