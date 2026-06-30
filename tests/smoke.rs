@@ -5,7 +5,10 @@ use assert_cmd::cargo::CommandCargoExt;
 use axum_doctor::config::{DoctorConfig, RuleSeverity};
 use axum_doctor::output::render_report;
 use axum_doctor::route_index::canonicalize_route;
-use axum_doctor::{run, version, CheckOptions, FailOn, OutputFormat, Profile};
+use axum_doctor::{
+    build_project_snapshot, run, version, CheckOptions, FailOn, OutputFormat, Profile,
+    ProjectSnapshot,
+};
 use camino::Utf8PathBuf;
 
 const HARD_CODED_SECRET_SENTINEL: &str = "AXUM_DOCTOR_TEST_SENTINEL_DO_NOT_USE";
@@ -217,6 +220,87 @@ fn hardcoded_secret_literal_is_not_rendered() -> Result<(), Box<dyn std::error::
     }
 
     Ok(())
+}
+
+#[test]
+fn resolved_axum_versions_use_cargo_graph() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("resolved_axum_versions")?;
+    let manifest = path(fixture.path().join("Cargo.toml"))?;
+    let (snapshot, _) = build_project_snapshot(&CheckOptions {
+        manifest_path: Some(manifest.clone()),
+        workspace: true,
+        format: Some(OutputFormat::Json),
+        profile: Some(Profile::Prod),
+        ..CheckOptions::default()
+    })?;
+
+    assert_eq!(
+        package_axum_version(&snapshot, "resolved-axum-exact")?,
+        Some("0.8.4".to_string())
+    );
+    assert_eq!(
+        package_axum_version(&snapshot, "resolved-axum-range")?,
+        Some("0.8.5".to_string())
+    );
+    assert_eq!(
+        package_axum_version(&snapshot, "resolved-axum-inherited")?,
+        Some("0.8.6".to_string())
+    );
+    assert_eq!(package_axum_version(&snapshot, "resolved-non-axum")?, None);
+
+    let axum_versions = snapshot
+        .dependencies
+        .versions_for("axum")
+        .ok_or("dependency index is missing axum")?
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(axum_versions, vec!["0.8.4", "0.8.5", "0.8.6"]);
+
+    let dependency_json = serde_json::to_value(&snapshot.dependencies)?;
+    assert_eq!(
+        dependency_json["versions"]["axum"],
+        serde_json::json!(&axum_versions)
+    );
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("inspect")
+        .arg("deps")
+        .arg("--manifest-path")
+        .arg(manifest.as_str())
+        .arg("--workspace")
+        .output()?;
+    assert!(
+        output.status.success(),
+        "inspect deps failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout)?;
+    let inspect_axum = stdout
+        .lines()
+        .find(|line| line.starts_with("axum"))
+        .ok_or("inspect deps did not print axum")?;
+    assert_eq!(
+        inspect_axum,
+        format!("{:<20} {}", "axum", axum_versions.join(", "))
+    );
+    assert!(!inspect_axum.contains(">=0.7"));
+    assert!(!inspect_axum.contains("=0.8.4"));
+
+    Ok(())
+}
+
+fn package_axum_version(
+    snapshot: &ProjectSnapshot,
+    package_name: &str,
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let package = snapshot
+        .workspace
+        .packages
+        .iter()
+        .find(|package| package.name == package_name)
+        .ok_or_else(|| std::io::Error::other(format!("package `{package_name}` is missing")))?;
+    Ok(package.axum_version.as_ref().map(ToString::to_string))
 }
 
 fn parse_json_stdout(

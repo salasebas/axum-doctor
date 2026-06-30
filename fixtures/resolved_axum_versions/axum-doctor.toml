@@ -1,0 +1,11 @@
+version = 1
+
+[paths]
+include = ["**/src/**/*.rs"]
+exclude = [
+    "target/**",
+    ".git/**",
+    "node_modules/**",
+    "generated/**",
+    ".migrated/**",
+]

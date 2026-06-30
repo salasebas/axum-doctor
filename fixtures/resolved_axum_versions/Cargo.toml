@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+    "exact-app",
+    "range-app",
+    "inherited-app",
+    "non-axum-app",
+]
+exclude = [
+    "axum-exact",
+    "axum-range",
+    "axum-inherited",
+]
+
+[workspace.dependencies]
+axum = { path = "axum-inherited", version = ">=0.7, <0.9" }

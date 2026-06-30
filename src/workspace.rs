@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use camino::{Utf8Path, Utf8PathBuf};
-use cargo_metadata::{Metadata, MetadataCommand, Package};
+use cargo_metadata::{Metadata, MetadataCommand, Node, Package, PackageId};
 use semver::Version;
 
 use crate::model::{DependencyIndex, PackageInfo, TargetInfo, WorkspaceInfo};
@@ -144,6 +144,62 @@ fn select_packages(
 }
 
 fn axum_versions_by_package(metadata: &Metadata) -> BTreeMap<String, Version> {
+    let mut versions = parsed_axum_versions_by_package(metadata);
+    versions.extend(resolved_axum_versions_by_package(metadata));
+    versions
+}
+
+fn resolved_axum_versions_by_package(metadata: &Metadata) -> BTreeMap<String, Version> {
+    let Some(resolve) = &metadata.resolve else {
+        return BTreeMap::new();
+    };
+
+    let packages_by_id = metadata
+        .packages
+        .iter()
+        .map(|package| (package.id.clone(), package))
+        .collect::<BTreeMap<PackageId, &Package>>();
+    let nodes_by_id = resolve
+        .nodes
+        .iter()
+        .map(|node| (node.id.clone(), node))
+        .collect::<BTreeMap<PackageId, &Node>>();
+
+    metadata
+        .workspace_members
+        .iter()
+        .filter_map(|package_id| {
+            let package = packages_by_id.get(package_id)?;
+            let node = nodes_by_id.get(package_id)?;
+            resolved_axum_version(node, &packages_by_id)
+                .map(|version| (package.name.to_string(), version))
+        })
+        .collect()
+}
+
+fn resolved_axum_version(
+    node: &Node,
+    packages_by_id: &BTreeMap<PackageId, &Package>,
+) -> Option<Version> {
+    node.deps
+        .iter()
+        .filter_map(|dependency| {
+            let package = packages_by_id.get(&dependency.pkg)?;
+            (package.name == "axum").then(|| package.version.clone())
+        })
+        .max()
+        .or_else(|| {
+            node.dependencies
+                .iter()
+                .filter_map(|package_id| {
+                    let package = packages_by_id.get(package_id)?;
+                    (package.name == "axum").then(|| package.version.clone())
+                })
+                .max()
+        })
+}
+
+fn parsed_axum_versions_by_package(metadata: &Metadata) -> BTreeMap<String, Version> {
     metadata
         .packages
         .iter()
