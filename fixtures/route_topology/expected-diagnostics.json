@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "absent": [
+    {
+      "id": "AXD2001"
+    },
+    {
+      "id": "AXD2010"
+    },
+    {
+      "id": "AXD2011"
+    }
+  ],
+  "allow_extra_diagnostics": true
+}

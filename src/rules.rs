@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 use semver::Version;
@@ -553,7 +553,12 @@ fn check_hardcoded_bind(context: &RuleContext<'_>, metadata: &RuleMetadata) -> V
 fn check_missing_fallback(context: &RuleContext<'_>, metadata: &RuleMetadata) -> Vec<Diagnostic> {
     selected_axum_packages(context.project)
         .filter(|package| route_count(context, &package.name) > 0)
-        .filter(|package| !source_contains(context, &package.name, ".fallback("))
+        .filter(|package| {
+            !context
+                .project
+                .route_index
+                .package_has_fallback(&package.name)
+        })
         .map(|package| {
             base(metadata)
                 .package(package.name.clone())
@@ -700,29 +705,67 @@ fn check_layer_before_later_routes(
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
-    for file in &context.project.source_index.files {
-        let mut seen_layer: Option<(usize, String)> = None;
-        for (index, line) in file.text.lines().enumerate() {
-            let line_number = index + 1;
-            if line.contains(".layer(") || line.contains(".route_layer(") {
-                seen_layer = Some((line_number, line.trim().to_string()));
-            } else if line.contains(".route(") {
-                if let Some((layer_line, layer_text)) = &seen_layer {
-                    diagnostics.push(
-                        base(metadata)
-                            .package(file.package.clone())
-                            .span(file.span_at(*layer_line, 1))
-                            .message("A layer is applied before a later route is added in the same chain.")
-                            .evidence("layer", layer_text)
-                            .help("Axum applies Router::layer/route_layer to routes that already exist. Move shared layers after all routes if the later route should receive them.")
-                            .fingerprint(format!(
-                                "AXD2010:{}:{}:{}",
-                                file.package, file.relative_path, layer_line
-                            ))
-                            .build(),
-                    );
-                    seen_layer = None;
-                }
+    let mut seen = BTreeSet::new();
+    for package in selected_axum_packages(context.project) {
+        for layer in context
+            .project
+            .route_index
+            .package_router_layers(&package.name)
+        {
+            if layer.routes_after > 0
+                && seen.insert((
+                    package.name.clone(),
+                    layer.span.file.clone(),
+                    layer.span.line,
+                    "router",
+                ))
+            {
+                diagnostics.push(
+                    base(metadata)
+                        .package(package.name.clone())
+                        .span(layer.span.clone())
+                        .message(
+                            "A layer is applied before a later route is added in the same chain.",
+                        )
+                        .evidence("layer", layer.layer.clone())
+                        .help("Axum applies Router::layer/route_layer to routes that already exist. Move shared layers after all routes if the later route should receive them.")
+                        .fingerprint(format!(
+                            "AXD2010:{}:{}:{}",
+                            package.name, layer.span.file, layer.span.line
+                        ))
+                        .build(),
+                );
+            }
+        }
+
+        for layer in context
+            .project
+            .route_index
+            .package_route_layers(&package.name)
+        {
+            if layer.routes_after > 0
+                && seen.insert((
+                    package.name.clone(),
+                    layer.span.file.clone(),
+                    layer.span.line,
+                    "route",
+                ))
+            {
+                diagnostics.push(
+                    base(metadata)
+                        .package(package.name.clone())
+                        .span(layer.span.clone())
+                        .message(
+                            "A layer is applied before a later route is added in the same chain.",
+                        )
+                        .evidence("layer", layer.layer.clone())
+                        .help("Axum applies Router::layer/route_layer to routes that already exist. Move shared layers after all routes if the later route should receive them.")
+                        .fingerprint(format!(
+                            "AXD2010:{}:{}:{}",
+                            package.name, layer.span.file, layer.span.line
+                        ))
+                        .build(),
+                );
             }
         }
     }
@@ -731,22 +774,31 @@ fn check_layer_before_later_routes(
 
 fn check_route_layer_empty(context: &RuleContext<'_>, metadata: &RuleMetadata) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
-    for file in &context.project.source_index.files {
-        let mut route_seen = false;
-        for (index, line) in file.text.lines().enumerate() {
-            let line_number = index + 1;
-            if line.contains(".route(") {
-                route_seen = true;
-            }
-            if line.contains(".route_layer(") && !route_seen {
+    let mut seen = BTreeSet::new();
+    for package in selected_axum_packages(context.project) {
+        for layer in context
+            .project
+            .route_index
+            .package_route_layers(&package.name)
+        {
+            if layer.routes_before == 0
+                && seen.insert((
+                    package.name.clone(),
+                    layer.span.file.clone(),
+                    layer.span.line,
+                ))
+            {
                 diagnostics.push(
                     base(metadata)
-                        .package(file.package.clone())
-                        .span(file.span_at(line_number, 1))
+                        .package(package.name.clone())
+                        .span(layer.span.clone())
                         .message("route_layer appears before any route in this file.")
-                        .evidence("source", line.trim())
+                        .evidence("route_layer", layer.layer.clone())
                         .help("Add routes before route_layer, or use Router::layer if you intend to wrap fallback behavior.")
-                        .fingerprint(format!("AXD2011:{}:{}:{line_number}", file.package, file.relative_path))
+                        .fingerprint(format!(
+                            "AXD2011:{}:{}:{}",
+                            package.name, layer.span.file, layer.span.line
+                        ))
                         .build(),
                 );
             }

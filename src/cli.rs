@@ -404,9 +404,9 @@ fn run_inspect(args: InspectArgs) -> DoctorResult<ExitCode> {
 fn inspect_routes(args: CheckArgs) -> DoctorResult<ExitCode> {
     let options = check_options_from_args(args);
     let (snapshot, _) = build_project_snapshot(&options)?;
-    for route in snapshot.route_index.routes {
+    for route in &snapshot.route_index.routes {
         println!(
-            "{:<7} {:<32} {:<24} confidence={:?} source={}:{}",
+            "{:<7} {:<32} {:<24} route_layers={} router_layers={} state={} confidence={:?} source={}:{}",
             route.method.as_str(),
             route.path,
             route
@@ -414,12 +414,53 @@ fn inspect_routes(args: CheckArgs) -> DoctorResult<ExitCode> {
                 .as_deref()
                 .or(route.handler_name.as_deref())
                 .unwrap_or("-"),
+            format_list(&route.route_layers),
+            format_list(&route.router_layers),
+            format_list(&route.state),
             route.confidence,
             route.span.file,
             route.span.line
         );
     }
+    for router in &snapshot.route_index.routers {
+        for fallback in &router.fallbacks {
+            println!(
+                "{:<7} {:<32} {:<24} router={} confidence={:?} source={}:{}",
+                "FALLBACK",
+                "-",
+                fallback
+                    .handler_qualified_path
+                    .as_deref()
+                    .or(fallback.handler.as_deref())
+                    .unwrap_or("-"),
+                router.label.as_deref().unwrap_or(router.id.as_str()),
+                fallback.confidence,
+                fallback.span.file,
+                fallback.span.line
+            );
+        }
+    }
+    for unresolved in &snapshot.route_index.unresolved_references {
+        println!(
+            "{:<7} {:<32} {:<24} router={} confidence={:?} source={}:{}",
+            "UNRESOLVED",
+            format!("{:?}", unresolved.kind),
+            unresolved.reference,
+            unresolved.router_id,
+            unresolved.confidence,
+            unresolved.span.file,
+            unresolved.span.line
+        );
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+fn format_list(values: &[String]) -> String {
+    if values.is_empty() {
+        "[]".to_string()
+    } else {
+        format!("[{}]", values.join(", "))
+    }
 }
 
 fn inspect_deps(args: CheckArgs) -> DoctorResult<ExitCode> {

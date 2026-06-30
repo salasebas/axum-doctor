@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use assert_cmd::cargo::CommandCargoExt;
 use axum_doctor::config::{DoctorConfig, RuleSeverity};
+use axum_doctor::model::UnresolvedRouteReferenceKind;
 use axum_doctor::output::render_report;
 use axum_doctor::route_index::canonicalize_route;
 use axum_doctor::{
@@ -175,6 +176,89 @@ fn ast_route_extraction_resolves_handlers_and_ignores_text(
     }));
     assert!(!stdout.contains("/from-string"));
     assert!(!stdout.contains("/from-comment"));
+
+    Ok(())
+}
+
+#[test]
+fn route_topology_tracks_nested_merged_layers_fallback_state_and_unresolved(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("route_topology")?;
+    let manifest = path(fixture.path().join("Cargo.toml"))?;
+    let (snapshot, _) = build_project_snapshot(&CheckOptions {
+        manifest_path: Some(manifest.clone()),
+        format: Some(OutputFormat::Json),
+        profile: Some(Profile::Prod),
+        ..CheckOptions::default()
+    })?;
+
+    assert_eq!(snapshot.route_index.routes.len(), 4);
+
+    let api_users = find_route(&snapshot, HttpMethod::Get, "/api/users")?;
+    assert_eq!(api_users.declared_path, "/users");
+    assert!(api_users
+        .route_layers
+        .iter()
+        .any(|layer| layer == "auth_layer()"));
+    assert!(api_users
+        .router_layers
+        .iter()
+        .any(|layer| layer == "compression_layer()"));
+    assert!(api_users.state.iter().any(|state| state == "AppState"));
+
+    let status = find_route(&snapshot, HttpMethod::Get, "/status")?;
+    assert!(status
+        .router_layers
+        .iter()
+        .any(|layer| layer == "trace_layer()"));
+    assert!(status
+        .router_layers
+        .iter()
+        .any(|layer| layer == "compression_layer()"));
+
+    find_route(&snapshot, HttpMethod::Get, "/dashboard")?;
+    find_route(&snapshot, HttpMethod::Get, "/later")?;
+
+    let fallbacks = snapshot
+        .route_index
+        .routers
+        .iter()
+        .flat_map(|router| &router.fallbacks)
+        .filter_map(|fallback| fallback.handler_qualified_path.as_deref())
+        .collect::<Vec<_>>();
+    assert!(fallbacks.contains(&"admin_fallback"));
+    assert!(fallbacks.contains(&"not_found"));
+
+    assert!(snapshot
+        .route_index
+        .unresolved_references
+        .iter()
+        .any(|reference| {
+            reference.kind == UnresolvedRouteReferenceKind::Merge
+                && reference.reference.contains("external_router()")
+                && reference.confidence == Confidence::Low
+        }));
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("inspect")
+        .arg("routes")
+        .arg("--manifest-path")
+        .arg(manifest.as_str())
+        .output()?;
+    assert!(
+        output.status.success(),
+        "inspect routes failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(stdout.contains("/api/users"));
+    assert!(stdout.contains("route_layers=[auth_layer()]"));
+    assert!(stdout.contains("router_layers=[compression_layer()]"));
+    assert!(stdout.contains("state=[AppState]"));
+    assert!(stdout.contains("FALLBACK"));
+    assert!(stdout.contains("not_found"));
+    assert!(stdout.contains("UNRESOLVED"));
+    assert!(stdout.contains("external_router()"));
 
     Ok(())
 }

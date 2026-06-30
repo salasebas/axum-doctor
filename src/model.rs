@@ -602,6 +602,8 @@ impl Suppression {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteIndex {
     pub routes: Vec<RouteInfo>,
+    pub routers: Vec<RouterTopology>,
+    pub unresolved_references: Vec<UnresolvedRouteReference>,
 }
 
 impl RouteIndex {
@@ -614,6 +616,34 @@ impl RouteIndex {
     #[must_use]
     pub fn has_path(&self, paths: &[String]) -> bool {
         self.routes.iter().any(|route| paths.contains(&route.path))
+    }
+
+    #[must_use]
+    pub fn package_has_fallback(&self, package: &str) -> bool {
+        self.routers
+            .iter()
+            .filter(|router| router.package == package)
+            .any(|router| !router.fallbacks.is_empty())
+    }
+
+    pub fn package_router_layers<'a>(
+        &'a self,
+        package: &'a str,
+    ) -> impl Iterator<Item = &'a RouterLayer> {
+        self.routers
+            .iter()
+            .filter(move |router| router.package == package)
+            .flat_map(|router| router.router_layers.iter())
+    }
+
+    pub fn package_route_layers<'a>(
+        &'a self,
+        package: &'a str,
+    ) -> impl Iterator<Item = &'a RouteLayer> {
+        self.routers
+            .iter()
+            .filter(move |router| router.package == package)
+            .flat_map(|router| router.route_layers.iter())
     }
 }
 
@@ -659,14 +689,127 @@ impl HttpMethod {
 pub struct RouteInfo {
     pub package: String,
     pub method: HttpMethod,
+    pub router_id: String,
+    pub declared_path: String,
     pub path: String,
     pub canonical_path: String,
     pub handler_name: Option<String>,
     pub handler_qualified_path: Option<String>,
     pub span: SourceSpan,
     pub layers: Vec<String>,
+    pub route_layers: Vec<String>,
+    pub router_layers: Vec<String>,
+    pub state: Vec<String>,
     pub auth_markers: Vec<String>,
     pub confidence: Confidence,
+}
+
+/// Statically inferred Axum router expression.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouterTopology {
+    pub id: String,
+    pub package: String,
+    pub label: Option<String>,
+    pub span: SourceSpan,
+    pub routes: Vec<RouteNode>,
+    pub nested: Vec<NestedRouterEdge>,
+    pub merges: Vec<MergeEdge>,
+    pub fallbacks: Vec<FallbackInfo>,
+    pub route_layers: Vec<RouteLayer>,
+    pub router_layers: Vec<RouterLayer>,
+    pub state: Vec<StateAttachment>,
+    pub unresolved_references: Vec<UnresolvedRouteReference>,
+    pub confidence: Confidence,
+}
+
+/// Route node within a router topology.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteNode {
+    pub id: String,
+    pub router_id: String,
+    pub route: RouteInfo,
+}
+
+/// Nested router edge from one router expression to another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NestedRouterEdge {
+    pub parent_router_id: String,
+    pub child_router_id: Option<String>,
+    pub prefix: String,
+    pub span: SourceSpan,
+    pub confidence: Confidence,
+    pub unresolved_reference: Option<String>,
+}
+
+/// Merged router edge from one router expression to another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeEdge {
+    pub parent_router_id: String,
+    pub child_router_id: Option<String>,
+    pub span: SourceSpan,
+    pub confidence: Confidence,
+    pub unresolved_reference: Option<String>,
+}
+
+/// Fallback handler attached to a router expression.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FallbackInfo {
+    pub router_id: String,
+    pub handler: Option<String>,
+    pub handler_qualified_path: Option<String>,
+    pub span: SourceSpan,
+    pub confidence: Confidence,
+}
+
+/// Route-layer middleware attached to routes that already exist at the call site.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteLayer {
+    pub router_id: String,
+    pub layer: String,
+    pub span: SourceSpan,
+    pub routes_before: usize,
+    pub routes_after: usize,
+    pub confidence: Confidence,
+}
+
+/// Router-layer middleware attached to routes that already exist at the call site.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouterLayer {
+    pub router_id: String,
+    pub layer: String,
+    pub span: SourceSpan,
+    pub routes_before: usize,
+    pub routes_after: usize,
+    pub confidence: Confidence,
+}
+
+/// State value attached to a router expression.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateAttachment {
+    pub router_id: String,
+    pub state: String,
+    pub span: SourceSpan,
+    pub confidence: Confidence,
+}
+
+/// Topology reference that static extraction could not resolve.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnresolvedRouteReference {
+    pub package: String,
+    pub router_id: String,
+    pub kind: UnresolvedRouteReferenceKind,
+    pub reference: String,
+    pub span: SourceSpan,
+    pub confidence: Confidence,
+}
+
+/// Kind of unresolved route topology reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UnresolvedRouteReferenceKind {
+    Nest,
+    Merge,
+    Router,
 }
 
 /// Full project snapshot for rules.
