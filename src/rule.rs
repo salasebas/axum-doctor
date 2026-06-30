@@ -18,6 +18,38 @@ pub enum RuleDocs {
     Missing { reason: &'static str },
 }
 
+/// Static fact layer a rule is expected to use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleExecutionMode {
+    Workspace,
+    WorkspaceFileScan,
+    DependencyGraph,
+    SourceFileScan,
+    RouteIndex,
+    RouteTree,
+    HandlerBody,
+}
+
+impl RuleExecutionMode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Workspace => "workspace",
+            Self::WorkspaceFileScan => "workspace-file-scan",
+            Self::DependencyGraph => "dependency-graph",
+            Self::SourceFileScan => "source-file-scan",
+            Self::RouteIndex => "route-index",
+            Self::RouteTree => "route-tree",
+            Self::HandlerBody => "handler-body",
+        }
+    }
+
+    #[must_use]
+    pub const fn permits_raw_source_scan(self) -> bool {
+        matches!(self, Self::SourceFileScan | Self::HandlerBody)
+    }
+}
+
 impl RuleDocs {
     #[must_use]
     pub const fn built_in() -> Self {
@@ -58,6 +90,7 @@ pub struct RuleMetadata {
     pub default_severity: Severity,
     pub default_confidence: Confidence,
     pub tags: &'static [&'static str],
+    pub execution_mode: RuleExecutionMode,
     pub docs: RuleDocs,
     pub explanation: &'static str,
     pub remediation: &'static str,

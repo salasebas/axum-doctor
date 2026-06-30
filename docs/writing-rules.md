@@ -40,15 +40,15 @@ Every new rule should have:
 - a local docs page under `docs/rules/<RULE_ID>.md`, or an explicit missing-docs
   reason when local docs are intentionally absent
 
-Choose one execution mode for the rule even while the implementation still uses
-the compatibility registry:
+Choose one `RuleExecutionMode` for the rule:
 
-- workspace or Cargo metadata rule
-- dependency graph rule
-- Rust source-file scan rule
-- route index or route-tree rule
-- handler/function-body rule
-- workspace-file scan rule, such as Dockerfile checks
+- `Workspace` for package/workspace facts and suppressions
+- `DependencyGraph` for resolved dependency facts
+- `SourceFileScan` for Rust source-file pattern checks
+- `RouteIndex` for route facts
+- `RouteTree` for router topology facts such as layering order
+- `HandlerBody` for handler/function-body checks
+- `WorkspaceFileScan` for non-Rust workspace files such as Dockerfiles
 
 If a rule needs facts outside its mode, improve the scanner fact layer instead
 of reaching into unrelated raw data.

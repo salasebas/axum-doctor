@@ -1,575 +1,23 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-
 use semver::Version;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::config::{RuleConfig, RuleSeverity, RuntimeKind};
+use crate::config::RuntimeKind;
 use crate::model::{
-    Category, Confidence, Diagnostic, FunctionInfo, HttpMethod, PackageInfo, ProjectSnapshot,
-    RouteInfo, Severity, SourceFile, SourceSpan,
+    Confidence, Diagnostic, FunctionInfo, HttpMethod, PackageInfo, ProjectSnapshot, RouteInfo,
+    SourceFile, SourceSpan,
 };
-use crate::rule::{RuleContext, RuleDefinition, RuleDocs, RuleMetadata, RuleRegistry};
+use crate::rule::{RuleContext, RuleMetadata};
 
-/// All built-in rules.
-#[must_use]
-pub fn built_in_rules() -> RuleRegistry {
-    RuleRegistry::new(vec![
-        rule(
-            "AXD0001",
-            "No Axum app detected",
-            Category::Project,
-            Severity::Info,
-            Confidence::High,
-            &["project"],
-            check_no_axum,
-        ),
-        rule(
-            "AXD0002",
-            "Multiple Axum apps detected",
-            Category::Project,
-            Severity::Warn,
-            Confidence::High,
-            &["project", "workspace"],
-            check_multiple_axum_apps,
-        ),
-        rule(
-            "AXD0003",
-            "No Cargo.lock for application package",
-            Category::Project,
-            Severity::Warn,
-            Confidence::Medium,
-            &["project", "ci"],
-            check_missing_lockfile,
-        ),
-        rule(
-            "AXD0005",
-            "Workspace resolver not configured",
-            Category::Project,
-            Severity::Info,
-            Confidence::High,
-            &["project"],
-            check_workspace_resolver,
-        ),
-        rule(
-            "AXD0006",
-            "Suppression missing reason",
-            Category::Project,
-            Severity::Info,
-            Confidence::High,
-            &["project", "suppressions"],
-            check_suppression_missing_reason,
-        ),
-        rule(
-            "AXD0007",
-            "Unused suppression",
-            Category::Project,
-            Severity::Warn,
-            Confidence::High,
-            &["project", "suppressions"],
-            check_unused_suppression_metadata,
-        ),
-        rule(
-            "AXD1001",
-            "Missing Tokio runtime",
-            Category::Runtime,
-            Severity::Error,
-            Confidence::Medium,
-            &["runtime", "tokio"],
-            check_missing_tokio_runtime,
-        ),
-        rule(
-            "AXD1003",
-            "Missing graceful shutdown",
-            Category::Runtime,
-            Severity::Warn,
-            Confidence::High,
-            &["runtime", "shutdown"],
-            check_missing_graceful_shutdown,
-        ),
-        rule(
-            "AXD1004",
-            "Hardcoded bind address or port",
-            Category::Runtime,
-            Severity::Warn,
-            Confidence::High,
-            &["runtime", "config"],
-            check_hardcoded_bind,
-        ),
-        rule(
-            "AXD2001",
-            "Missing fallback handler",
-            Category::Router,
-            Severity::Warn,
-            Confidence::Medium,
-            &["router"],
-            check_missing_fallback,
-        ),
-        rule(
-            "AXD2003",
-            "Duplicate route",
-            Category::Router,
-            Severity::Error,
-            Confidence::High,
-            &["router"],
-            check_duplicate_routes,
-        ),
-        rule(
-            "AXD2006",
-            "Missing health endpoint",
-            Category::Router,
-            Severity::Warn,
-            Confidence::High,
-            &["router", "deployment"],
-            check_missing_health,
-        ),
-        rule(
-            "AXD2007",
-            "Missing readiness endpoint",
-            Category::Router,
-            Severity::Warn,
-            Confidence::Medium,
-            &["router", "deployment"],
-            check_missing_readiness,
-        ),
-        rule(
-            "AXD2009",
-            "Legacy path capture syntax under Axum >= 0.8",
-            Category::Router,
-            Severity::Warn,
-            Confidence::High,
-            &["router", "axum-0.8"],
-            check_legacy_route_syntax,
-        ),
-        rule(
-            "AXD2010",
-            "Layer applied before later routes",
-            Category::Router,
-            Severity::Warn,
-            Confidence::Medium,
-            &["router", "middleware"],
-            check_layer_before_later_routes,
-        ),
-        rule(
-            "AXD2011",
-            "route_layer called on empty router",
-            Category::Router,
-            Severity::Error,
-            Confidence::High,
-            &["router", "middleware"],
-            check_route_layer_empty,
-        ),
-        rule(
-            "AXD3001",
-            "Missing TraceLayer",
-            Category::Middleware,
-            Severity::Warn,
-            Confidence::High,
-            &["middleware", "observability"],
-            check_missing_trace_layer,
-        ),
-        rule(
-            "AXD3002",
-            "Missing request ID middleware",
-            Category::Middleware,
-            Severity::Warn,
-            Confidence::Medium,
-            &["middleware", "observability"],
-            check_missing_request_id,
-        ),
-        rule(
-            "AXD3003",
-            "Missing request timeout",
-            Category::Middleware,
-            Severity::Warn,
-            Confidence::Medium,
-            &["middleware", "timeout"],
-            check_missing_timeout,
-        ),
-        rule(
-            "AXD3004",
-            "Missing request body limit",
-            Category::Middleware,
-            Severity::Warn,
-            Confidence::Medium,
-            &["middleware", "security"],
-            check_missing_body_limit,
-        ),
-        rule(
-            "AXD3005",
-            "Permissive CORS in production",
-            Category::Middleware,
-            Severity::Error,
-            Confidence::High,
-            &["middleware", "security", "cors"],
-            check_permissive_cors,
-        ),
-        rule(
-            "AXD3006",
-            "CORS credentials with wildcard origin",
-            Category::Middleware,
-            Severity::Error,
-            Confidence::High,
-            &["middleware", "security", "cors"],
-            check_cors_credentials_wildcard,
-        ),
-        rule(
-            "AXD4001",
-            "Missing tracing subscriber initialization",
-            Category::Observability,
-            Severity::Warn,
-            Confidence::Medium,
-            &["observability", "tracing"],
-            check_missing_tracing_subscriber,
-        ),
-        rule(
-            "AXD4003",
-            "println/eprintln/dbg in application code",
-            Category::Observability,
-            Severity::Info,
-            Confidence::High,
-            &["observability"],
-            check_debug_prints,
-        ),
-        rule(
-            "AXD5002",
-            "Pool created inside handler",
-            Category::Database,
-            Severity::Error,
-            Confidence::High,
-            &["database", "sqlx"],
-            check_pool_inside_handler,
-        ),
-        rule(
-            "AXD6001",
-            "reqwest Client created inside handler",
-            Category::HttpClient,
-            Severity::Error,
-            Confidence::High,
-            &["http-client", "reqwest"],
-            check_reqwest_client_inside_handler,
-        ),
-        rule(
-            "AXD6002",
-            "reqwest client without timeout",
-            Category::HttpClient,
-            Severity::Warn,
-            Confidence::Medium,
-            &["http-client", "reqwest"],
-            check_reqwest_client_without_timeout,
-        ),
-        rule(
-            "AXD7002",
-            "Environment variable read inside handler",
-            Category::Config,
-            Severity::Warn,
-            Confidence::High,
-            &["config"],
-            check_env_inside_handler,
-        ),
-        rule(
-            "AXD7003",
-            "Hardcoded secret-like value",
-            Category::Config,
-            Severity::Error,
-            Confidence::Medium,
-            &["config", "security", "secrets"],
-            check_hardcoded_secret,
-        ),
-        rule(
-            "AXD8002",
-            "unwrap/expect in handler",
-            Category::Errors,
-            Severity::Warn,
-            Confidence::High,
-            &["errors"],
-            check_unwrap_inside_handler,
-        ),
-        rule(
-            "AXD8003",
-            "todo/unimplemented in route handler",
-            Category::Errors,
-            Severity::Error,
-            Confidence::High,
-            &["errors"],
-            check_todo_inside_handler,
-        ),
-        rule(
-            "AXD8004",
-            "panic in handler or service",
-            Category::Errors,
-            Severity::Error,
-            Confidence::High,
-            &["errors"],
-            check_panic_inside_handler,
-        ),
-        rule(
-            "AXD9001",
-            "Mutating route without auth marker",
-            Category::Security,
-            Severity::Warn,
-            Confidence::Medium,
-            &["security", "auth"],
-            check_mutating_route_without_auth,
-        ),
-        rule(
-            "AXD11002",
-            "Dockerfile uses latest tag",
-            Category::Deployment,
-            Severity::Warn,
-            Confidence::High,
-            &["deployment", "docker"],
-            check_docker_latest,
-        ),
-        rule(
-            "AXD11003",
-            "Dockerfile runs debug build",
-            Category::Deployment,
-            Severity::Warn,
-            Confidence::High,
-            &["deployment", "docker"],
-            check_docker_debug_build,
-        ),
-        rule(
-            "AXD12001",
-            "Duplicate core runtime crates",
-            Category::DependencyHygiene,
-            Severity::Warn,
-            Confidence::High,
-            &["dependencies"],
-            check_duplicate_runtime_crates,
-        ),
-    ])
-}
+mod deployment;
+mod project;
+mod registry;
 
-fn rule(
-    id: &'static str,
-    title: &'static str,
-    category: Category,
-    severity: Severity,
-    confidence: Confidence,
-    tags: &'static [&'static str],
-    check: fn(&RuleContext<'_>, &RuleMetadata) -> Vec<Diagnostic>,
-) -> RuleDefinition {
-    RuleDefinition {
-        metadata: RuleMetadata {
-            id,
-            title,
-            category,
-            default_severity: severity,
-            default_confidence: confidence,
-            tags,
-            docs: RuleDocs::built_in(),
-            explanation: rule_explanation(id),
-            remediation: rule_remediation(id),
-        },
-        check,
-    }
-}
-
-fn rule_explanation(id: &str) -> &'static str {
-    match id {
-        "AXD0001" => "Reports selected Rust workspaces where no package has a direct Axum dependency.",
-        "AXD0002" => "Reports multi-package selections that contain more than one Axum application package.",
-        "AXD0003" => "Reports application packages without a Cargo.lock file for reproducible builds.",
-        "AXD0005" => "Reports workspaces that do not set an explicit Cargo feature resolver.",
-        "AXD0006" => "Reports inline suppression directives that omit the configured reason field.",
-        "AXD0007" => "Reports inline suppression directives that did not match any diagnostic in the current run.",
-        "AXD1001" => "Reports Axum servers that appear to call axum::serve without a Tokio runtime marker.",
-        "AXD1003" => "Reports axum::serve calls that do not appear to use graceful shutdown.",
-        "AXD1004" => "Reports source-level bind addresses or ports that look hardcoded.",
-        "AXD2001" => "Reports routers without a fallback handler.",
-        "AXD2003" => "Reports duplicate routes by package, HTTP method, and canonical path.",
-        "AXD2006" => "Reports applications without an obvious health endpoint.",
-        "AXD2007" => "Reports applications without an obvious readiness endpoint.",
-        "AXD2009" => "Reports legacy Axum path capture syntax when resolved dependencies include Axum 0.8 or newer.",
-        "AXD2010" => "Reports router layers that are applied before later routes are registered.",
-        "AXD2011" => "Reports route_layer calls on routers with no routes.",
-        "AXD3001" => "Reports applications that do not appear to install TraceLayer middleware.",
-        "AXD3002" => "Reports applications that do not appear to install request ID middleware.",
-        "AXD3003" => "Reports applications that do not appear to install request timeout middleware.",
-        "AXD3004" => "Reports applications that do not appear to install request body limit middleware.",
-        "AXD3005" => "Reports permissive CORS configuration in production-like profiles.",
-        "AXD3006" => "Reports CORS policies that combine wildcard origins with credentials.",
-        "AXD4001" => "Reports applications that do not appear to initialize a tracing subscriber.",
-        "AXD4003" => "Reports println!, eprintln!, or dbg! calls in application source.",
-        "AXD5002" => "Reports database pool construction inside route handlers.",
-        "AXD6001" => "Reports reqwest Client construction inside route handlers.",
-        "AXD6002" => "Reports reqwest client builders that do not appear to configure a timeout.",
-        "AXD7002" => "Reports environment variable reads inside route handlers.",
-        "AXD7003" => "Reports hardcoded secret-like assignments without exposing literal secret values.",
-        "AXD8002" => "Reports unwrap or expect calls inside route handlers.",
-        "AXD8003" => "Reports todo or unimplemented macros inside route handlers.",
-        "AXD8004" => "Reports panic calls inside route handlers or service-like functions.",
-        "AXD9001" => "Reports mutating routes without configured authentication markers.",
-        "AXD11002" => "Reports Dockerfiles that use the floating latest image tag.",
-        "AXD11003" => "Reports Dockerfiles that run or build debug artifacts.",
-        "AXD12001" => "Reports duplicate core runtime crates that can indicate dependency hygiene issues.",
-        _ => "Reports concrete Axum application evidence for this rule.",
-    }
-}
-
-fn rule_remediation(id: &str) -> &'static str {
-    match id {
-        "AXD0001" => "Select the intended Axum package or add the direct axum dependency to the application package.",
-        "AXD0002" => "Run a focused package scan or keep workspace scanning only when multiple Axum apps are intentional.",
-        "AXD0003" => "Commit Cargo.lock for application packages so CI and deployments resolve the same dependency graph.",
-        "AXD0005" => "Set workspace.resolver to 2 in the workspace manifest.",
-        "AXD0006" => "Add reason=\"...\" to each suppression directive that is meant to remain.",
-        "AXD0007" => "Remove stale suppressions or update them to match a current diagnostic intentionally.",
-        "AXD1001" => "Initialize a Tokio runtime, usually with #[tokio::main] on the binary entry point.",
-        "AXD1003" => "Add graceful shutdown handling to axum::serve so in-flight requests can finish during termination.",
-        "AXD1004" => "Load bind host and port from configuration or environment instead of hardcoding deployment values.",
-        "AXD2001" => "Register a fallback handler that returns a controlled 404 or error response.",
-        "AXD2003" => "Remove or rename duplicate route registrations so each method and canonical path is unique.",
-        "AXD2006" => "Add a health endpoint or configure the rule off when another health signal is used.",
-        "AXD2007" => "Add a readiness endpoint or configure the rule off when readiness is handled outside Axum.",
-        "AXD2009" => "Rewrite legacy :id and *path captures to Axum 0.8 brace syntax.",
-        "AXD2010" => "Move route-specific layers after the routes they should wrap or apply middleware at the intended router scope.",
-        "AXD2011" => "Call route_layer after at least one route is registered or use layer for router-wide middleware.",
-        "AXD3001" => "Install TraceLayer or equivalent request tracing middleware.",
-        "AXD3002" => "Install request ID middleware or configure the rule off when IDs are injected upstream.",
-        "AXD3003" => "Install request timeout middleware with a production-appropriate duration.",
-        "AXD3004" => "Install a request body limit for browser-facing or untrusted request bodies.",
-        "AXD3005" => "Configure explicit allowed origins, methods, and headers for browser-facing APIs.",
-        "AXD3006" => "Use explicit origins when credentials are allowed, or disable credentialed CORS.",
-        "AXD4001" => "Initialize tracing_subscriber or an equivalent subscriber before serving requests.",
-        "AXD4003" => "Replace debug printing with structured tracing or remove the temporary output.",
-        "AXD5002" => "Construct database pools during application startup and inject shared state into handlers.",
-        "AXD6001" => "Construct and reuse reqwest clients during application startup or shared state initialization.",
-        "AXD6002" => "Configure explicit reqwest timeouts appropriate for outbound dependencies.",
-        "AXD7002" => "Read environment configuration at startup and pass typed config into handlers.",
-        "AXD7003" => "Move secrets to environment, a secret manager, or local-only ignored configuration files.",
-        "AXD8002" => "Return structured errors from handlers instead of panicking on unwrap or expect.",
-        "AXD8003" => "Replace placeholders with implemented behavior before exposing the route.",
-        "AXD8004" => "Return typed errors or fallback responses instead of panicking in request paths.",
-        "AXD9001" => "Add a configured auth extractor or auth middleware to mutating routes.",
-        "AXD11002" => "Pin Docker base images to explicit versions or digests.",
-        "AXD11003" => "Build and run release artifacts in Docker images intended for deployment.",
-        "AXD12001" => "Align runtime crate versions or remove duplicate direct dependencies where possible.",
-        _ => "Review the diagnostic help text and update the application or rule configuration intentionally.",
-    }
-}
-
-/// Default config overrides for development.
-#[must_use]
-pub fn dev_rule_overrides() -> BTreeMap<String, RuleConfig> {
-    let mut rules = BTreeMap::new();
-    rules.insert(
-        "AXD3005".to_string(),
-        RuleConfig {
-            enabled: Some(true),
-            severity: Some(RuleSeverity::Warn),
-            confidence: None,
-        },
-    );
-    rules
-}
-
-fn check_no_axum(context: &RuleContext<'_>, metadata: &RuleMetadata) -> Vec<Diagnostic> {
-    if context.project.workspace.axum_packages().is_empty() {
-        vec![base(metadata)
-            .message("Found a Rust workspace, but no workspace package has a direct dependency on `axum`.")
-            .evidence("cargo_metadata", "no direct `axum` dependency in workspace packages")
-            .help("Add `axum` to the application package or pass `--package <name>` if the app package was not selected.")
-            .fingerprint("AXD0001:workspace:no-axum")
-            .build()]
-    } else {
-        Vec::new()
-    }
-}
-
-fn check_multiple_axum_apps(context: &RuleContext<'_>, metadata: &RuleMetadata) -> Vec<Diagnostic> {
-    let axum_packages = context.project.workspace.axum_packages();
-    if axum_packages.len() > 1 && context.project.workspace.selected_packages.len() > 1 {
-        vec![base(metadata)
-            .message(format!(
-                "Workspace contains multiple Axum packages: {}.",
-                axum_packages
-                    .iter()
-                    .map(|package| package.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ))
-            .evidence("cargo_metadata", "multiple selected packages depend on axum")
-            .help("Use `--package <name>` for a focused run or keep `--workspace` when this is intentional.")
-            .fingerprint("AXD0002:workspace:multiple-axum-apps")
-            .build()]
-    } else {
-        Vec::new()
-    }
-}
-
-fn check_missing_lockfile(context: &RuleContext<'_>, metadata: &RuleMetadata) -> Vec<Diagnostic> {
-    if context.project.workspace.cargo_lock_exists {
-        return Vec::new();
-    }
-    selected_axum_packages(context.project)
-        .filter(|package| package.has_binary_target())
-        .map(|package| {
-            base(metadata)
-                .package(package.name.clone())
-                .message("Application package has a binary target, but the workspace has no Cargo.lock.")
-                .evidence("workspace", "Cargo.lock missing")
-                .help("Commit Cargo.lock for deployable Rust applications so CI and production resolve the same dependency graph.")
-                .fingerprint(format!("AXD0003:{}:missing-lockfile", package.name))
-                .build()
-        })
-        .collect()
-}
-
-fn check_workspace_resolver(context: &RuleContext<'_>, metadata: &RuleMetadata) -> Vec<Diagnostic> {
-    if context.project.workspace.workspace_resolver.is_some() {
-        return Vec::new();
-    }
-    vec![base(metadata)
-        .message("Workspace manifest does not set an explicit resolver.")
-        .evidence("Cargo.toml", "workspace.resolver missing")
-        .help("Set `[workspace] resolver = \"2\"` to make feature resolution explicit.")
-        .fingerprint("AXD0005:workspace:resolver-missing")
-        .build()]
-}
-
-fn check_suppression_missing_reason(
-    context: &RuleContext<'_>,
-    metadata: &RuleMetadata,
-) -> Vec<Diagnostic> {
-    if !context.config.suppression.require_reason {
-        return Vec::new();
-    }
-    context
-        .project
-        .source_index
-        .suppressions
-        .iter()
-        .filter(|suppression| suppression.reason.is_none())
-        .map(|suppression| {
-            base(metadata)
-                .span(SourceSpan::new(
-                    suppression.file.clone(),
-                    suppression.start_line,
-                    1,
-                ))
-                .message(format!(
-                    "Suppression for {} is missing a reason.",
-                    suppression.rule_id
-                ))
-                .evidence("suppression", format!("ignore {}", suppression.rule_id))
-                .help("Add `reason=\"...\"` to explain why the suppression is intentional.")
-                .fingerprint(format!(
-                    "AXD0006:{}:{}",
-                    suppression.file, suppression.start_line
-                ))
-                .build()
-        })
-        .collect()
-}
-
-fn check_unused_suppression_metadata(
-    _context: &RuleContext<'_>,
-    _metadata: &RuleMetadata,
-) -> Vec<Diagnostic> {
-    Vec::new()
-}
+use deployment::{check_docker_debug_build, check_docker_latest};
+use project::{
+    check_missing_lockfile, check_multiple_axum_apps, check_no_axum,
+    check_suppression_missing_reason, check_unused_suppression_metadata, check_workspace_resolver,
+};
+pub use registry::{built_in_rules, dev_rule_overrides};
 
 fn check_missing_tokio_runtime(
     context: &RuleContext<'_>,
@@ -1256,38 +704,6 @@ fn check_mutating_route_without_auth(
         .collect()
 }
 
-fn check_docker_latest(context: &RuleContext<'_>, metadata: &RuleMetadata) -> Vec<Diagnostic> {
-    dockerfile_lines(context)
-        .into_iter()
-        .filter(|(_, line)| line.trim_start().starts_with("FROM ") && line.contains(":latest"))
-        .map(|(line_number, line)| {
-            base(metadata)
-                .span(SourceSpan::new("Dockerfile", line_number, 1))
-                .message("Dockerfile base image uses the `latest` tag.")
-                .evidence("dockerfile", line.trim())
-                .help("Pin base images to a specific version or digest for reproducible builds.")
-                .fingerprint(format!("AXD11002:Dockerfile:{line_number}"))
-                .build()
-        })
-        .collect()
-}
-
-fn check_docker_debug_build(context: &RuleContext<'_>, metadata: &RuleMetadata) -> Vec<Diagnostic> {
-    dockerfile_lines(context)
-        .into_iter()
-        .filter(|(_, line)| line.contains("cargo build") && !line.contains("--release"))
-        .map(|(line_number, line)| {
-            base(metadata)
-                .span(SourceSpan::new("Dockerfile", line_number, 1))
-                .message("Dockerfile appears to run a debug cargo build.")
-                .evidence("dockerfile", line.trim())
-                .help("Use `cargo build --release` or another optimized production build path.")
-                .fingerprint(format!("AXD11003:Dockerfile:{line_number}"))
-                .build()
-        })
-        .collect()
-}
-
 fn check_duplicate_runtime_crates(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
@@ -1543,17 +959,6 @@ fn path_matches_public(path: &str, public_path: &str) -> bool {
     }
 }
 
-fn dockerfile_lines(context: &RuleContext<'_>) -> Vec<(usize, String)> {
-    let path = context.project.workspace.root.join("Dockerfile");
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    text.lines()
-        .enumerate()
-        .map(|(index, line)| (index + 1, line.to_string()))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1580,6 +985,11 @@ mod tests {
             assert!(
                 !metadata.remediation.trim().is_empty(),
                 "{} missing remediation",
+                metadata.id
+            );
+            assert!(
+                !metadata.execution_mode.as_str().is_empty(),
+                "{} missing execution mode",
                 metadata.id
             );
             assert!(!metadata.tags.is_empty(), "{} missing tags", metadata.id);
@@ -1611,6 +1021,26 @@ mod tests {
                     metadata.docs_url().is_some() || metadata.docs_missing_reason().is_some(),
                     "{} must have docs or an explicit missing-docs reason",
                     metadata.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn source_scanning_rules_declare_source_modes() {
+        let raw_source_rule_ids = BTreeSet::from([
+            "AXD1001", "AXD1003", "AXD1004", "AXD3001", "AXD3002", "AXD3003", "AXD3004", "AXD3005",
+            "AXD3006", "AXD4001", "AXD4003", "AXD5002", "AXD6001", "AXD6002", "AXD7002", "AXD7003",
+            "AXD8002", "AXD8003", "AXD8004", "AXD9001",
+        ]);
+
+        for rule in built_in_rules().rules() {
+            if raw_source_rule_ids.contains(rule.metadata.id) {
+                assert!(
+                    rule.metadata.execution_mode.permits_raw_source_scan(),
+                    "{} scans source text but declares {}",
+                    rule.metadata.id,
+                    rule.metadata.execution_mode.as_str()
                 );
             }
         }

@@ -299,6 +299,7 @@ fn run_explain(args: ExplainArgs) -> DoctorResult<ExitCode> {
     println!("Category: {}", metadata.category.as_str());
     println!("Default severity: {}", metadata.default_severity.as_str());
     println!("Default confidence: {:?}", metadata.default_confidence);
+    println!("Execution mode: {}", metadata.execution_mode.as_str());
     println!("Tags: {}", metadata.tags.join(", "));
     println!();
     println!("{}", metadata.explanation);
@@ -349,6 +350,7 @@ fn run_rules(args: RulesArgs) -> DoctorResult<ExitCode> {
                         "category": rule.metadata.category.as_str(),
                         "default_severity": rule.metadata.default_severity.as_str(),
                         "default_confidence": format!("{:?}", rule.metadata.default_confidence).to_ascii_lowercase(),
+                        "execution_mode": rule.metadata.execution_mode.as_str(),
                         "tags": rule.metadata.tags,
                         "docs": {
                             "kind": rule.metadata.docs.kind(),
