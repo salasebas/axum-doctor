@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use camino::{Utf8Path, Utf8PathBuf};
 
-use crate::baseline::read_baseline;
+use crate::baseline::{compare_baseline, read_baseline};
 use crate::config::DoctorConfig;
 use crate::model::{
-    Category, Confidence, Diagnostic, Evidence, ProjectSnapshot, RouteInfo, Severity, SourceFile,
-    SourceSpan, Summary, Suppression,
+    BaselineItem, Category, Confidence, Diagnostic, Evidence, ProjectSnapshot, RouteInfo, Severity,
+    SourceFile, SourceSpan, Summary, Suppression,
 };
-use crate::{DoctorError, DoctorResult};
+use crate::DoctorResult;
 
 pub(crate) struct DiagnosticPipelineInput<'a> {
     pub raw_diagnostics: Vec<Diagnostic>,
@@ -59,11 +59,13 @@ pub(crate) fn process_diagnostics(
     .filter_map(|diagnostic| apply_policy(diagnostic, input.project, input.config, input.scan));
     diagnostics.extend(unused_suppression_diagnostics);
 
-    let (mut diagnostics, baseline_ignored) = apply_baseline(diagnostics, input.baseline)?;
+    let baseline_result = apply_baseline(diagnostics, input.baseline)?;
+    let mut diagnostics = baseline_result.diagnostics;
     sort_diagnostics(&mut diagnostics);
     let mut summary = Summary::from_diagnostics(&diagnostics);
     summary.suppressed = suppressed;
-    summary.baseline_ignored = baseline_ignored;
+    summary.baseline_ignored = baseline_result.ignored;
+    summary.baseline_stale = baseline_result.stale_items.len();
 
     Ok(ProcessedDiagnostics {
         diagnostics,
@@ -222,36 +224,37 @@ fn unused_suppression_diagnostics(
 fn apply_baseline(
     diagnostics: Vec<Diagnostic>,
     baseline: BaselineData<'_>,
-) -> DoctorResult<(Vec<Diagnostic>, usize)> {
+) -> DoctorResult<BaselineApplicationResult> {
     let BaselineData::Path(path) = baseline else {
-        return Ok((diagnostics, 0));
-    };
-    if !path.exists() {
-        return Err(DoctorError::Config {
-            message: format!("baseline `{path}` does not exist"),
-            source: None,
+        return Ok(BaselineApplicationResult {
+            diagnostics,
+            ignored: 0,
+            stale_items: Vec::new(),
         });
-    }
+    };
 
     let baseline = read_baseline(path)?;
+    let comparison = compare_baseline(&baseline, &diagnostics);
     let fingerprints = baseline
         .items
         .iter()
         .map(|item| item.fingerprint.as_str())
         .collect::<BTreeSet<_>>();
-    let mut ignored = 0;
     let visible = diagnostics
         .into_iter()
-        .filter(|diagnostic| {
-            if fingerprints.contains(diagnostic.fingerprint.as_str()) {
-                ignored += 1;
-                false
-            } else {
-                true
-            }
-        })
+        .filter(|diagnostic| !fingerprints.contains(diagnostic.fingerprint.as_str()))
         .collect();
-    Ok((visible, ignored))
+    Ok(BaselineApplicationResult {
+        diagnostics: visible,
+        ignored: comparison.ignored_diagnostics,
+        stale_items: comparison.stale_items,
+    })
+}
+
+struct BaselineApplicationResult {
+    diagnostics: Vec<Diagnostic>,
+    ignored: usize,
+    stale_items: Vec<BaselineItem>,
 }
 
 fn stable_fingerprint(

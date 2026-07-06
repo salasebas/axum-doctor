@@ -102,6 +102,20 @@ fn check_rejects_removed_deep_flag() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn baseline_requires_operation() -> Result<(), Box<dyn std::error::Error>> {
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("baseline")
+        .output()?;
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(stderr.contains("--write"));
+    assert!(stderr.contains("--check"));
+    assert!(stderr.contains("--prune"));
+    Ok(())
+}
+
+#[test]
 fn inspect_rejects_output_flags() -> Result<(), Box<dyn std::error::Error>> {
     let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
         .arg("inspect")
@@ -562,6 +576,227 @@ fn cli_baseline_override_is_workspace_relative_from_subdirectory(
 
     let value = parse_json_stdout(output)?;
     assert_eq!(value["summary"]["baseline_ignored"].as_u64(), Some(1));
+    Ok(())
+}
+
+#[test]
+fn baseline_write_ignores_enabled_config_baseline() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("config_relative_baseline")?;
+    let current_baseline = fixture.path().join("config/baselines/current.json");
+    let current_value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&current_baseline)?)?;
+    let fingerprint = current_value["items"]
+        .as_array()
+        .and_then(|items| items.first())
+        .and_then(|item| item["fingerprint"].as_str())
+        .ok_or("fixture baseline fingerprint missing")?
+        .to_string();
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .current_dir(fixture.path())
+        .arg("baseline")
+        .arg("--write")
+        .arg("--manifest-path")
+        .arg("Cargo.toml")
+        .arg("--config")
+        .arg("config/axum-doctor.toml")
+        .arg("--output")
+        .arg("generated-baseline.json")
+        .output()?;
+
+    assert!(
+        output.status.success(),
+        "baseline --write failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let generated_path = fixture.path().join("generated-baseline.json");
+    let generated: serde_json::Value = serde_json::from_str(&fs::read_to_string(generated_path)?)?;
+    let generated_items = generated["items"]
+        .as_array()
+        .ok_or("generated baseline items should be an array")?;
+    assert!(generated_items
+        .iter()
+        .any(|item| item["fingerprint"].as_str() == Some(fingerprint.as_str())));
+    Ok(())
+}
+
+#[test]
+fn stale_baseline_items_are_counted() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("config_relative_baseline")?;
+    let current_baseline = fixture.path().join("config/baselines/current.json");
+    let current_value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&current_baseline)?)?;
+    let fingerprint = current_value["items"]
+        .as_array()
+        .and_then(|items| items.first())
+        .and_then(|item| item["fingerprint"].as_str())
+        .ok_or("fixture baseline fingerprint missing")?;
+    let baseline_path = fixture.path().join("axum-doctor-baseline.json");
+    fs::write(
+        &baseline_path,
+        serde_json::to_string_pretty(&serde_json::json!({
+            "version": 1,
+            "created_at": "unix:1780000000",
+            "tool_version": version(),
+            "items": [
+                {
+                    "fingerprint": fingerprint,
+                    "rule_id": "AXD7003",
+                    "reason": "current finding"
+                },
+                {
+                    "fingerprint": "AXDTEST:stale",
+                    "rule_id": "AXDTEST",
+                    "reason": "stale finding"
+                }
+            ]
+        }))?,
+    )?;
+
+    let report = run_check(&ScanOptions {
+        manifest_path: Some(path(fixture.path().join("Cargo.toml"))?),
+        format: Some(OutputFormat::Json),
+        profile: Some(Profile::Prod),
+        baseline: Some(Utf8PathBuf::from("axum-doctor-baseline.json")),
+        ..ScanOptions::default()
+    })?;
+
+    assert_eq!(report.summary.baseline_ignored, 1);
+    assert_eq!(report.summary.baseline_stale, 1);
+    assert!(!report
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.id == "AXD7003"));
+
+    let rendered = render_report(&report, OutputFormat::Json)?;
+    let value: serde_json::Value = serde_json::from_str(&rendered)?;
+    assert_eq!(value["summary"]["baseline_stale"].as_u64(), Some(1));
+    Ok(())
+}
+
+#[test]
+fn baseline_check_exits_zero_for_fresh_baseline_with_current_findings(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("config_relative_baseline")?;
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .current_dir(fixture.path())
+        .arg("baseline")
+        .arg("--check")
+        .arg("--manifest-path")
+        .arg("Cargo.toml")
+        .arg("--output")
+        .arg("config/baselines/current.json")
+        .output()?;
+
+    assert!(
+        output.status.success(),
+        "baseline --check failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(stdout.contains("is fresh"));
+    Ok(())
+}
+
+#[test]
+fn baseline_check_exits_one_for_stale_entries() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("config_relative_baseline")?;
+    let stale_baseline = fixture.path().join("stale-baseline.json");
+    fs::write(
+        &stale_baseline,
+        serde_json::to_string_pretty(&serde_json::json!({
+            "version": 1,
+            "created_at": "unix:1780000000",
+            "tool_version": version(),
+            "items": [
+                {
+                    "fingerprint": "AXDTEST:stale",
+                    "rule_id": "AXDTEST",
+                    "reason": "stale finding"
+                }
+            ]
+        }))?,
+    )?;
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .current_dir(fixture.path())
+        .arg("baseline")
+        .arg("--check")
+        .arg("--manifest-path")
+        .arg("Cargo.toml")
+        .arg("--output")
+        .arg("stale-baseline.json")
+        .output()?;
+
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(stdout.contains("1 stale"));
+    Ok(())
+}
+
+#[test]
+fn baseline_prune_removes_stale_entries_and_preserves_reasons(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("config_relative_baseline")?;
+    let current_baseline = fixture.path().join("config/baselines/current.json");
+    let current_value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&current_baseline)?)?;
+    let fingerprint = current_value["items"]
+        .as_array()
+        .and_then(|items| items.first())
+        .and_then(|item| item["fingerprint"].as_str())
+        .ok_or("fixture baseline fingerprint missing")?;
+    let prune_baseline = fixture.path().join("prune-baseline.json");
+    fs::write(
+        &prune_baseline,
+        serde_json::to_string_pretty(&serde_json::json!({
+            "version": 1,
+            "created_at": "unix:1780000000",
+            "tool_version": version(),
+            "items": [
+                {
+                    "fingerprint": fingerprint,
+                    "rule_id": "AXD7003",
+                    "reason": "keep me"
+                },
+                {
+                    "fingerprint": "AXDTEST:stale",
+                    "rule_id": "AXDTEST",
+                    "reason": "remove me"
+                }
+            ]
+        }))?,
+    )?;
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .current_dir(fixture.path())
+        .arg("baseline")
+        .arg("--prune")
+        .arg("--manifest-path")
+        .arg("Cargo.toml")
+        .arg("--output")
+        .arg("prune-baseline.json")
+        .output()?;
+
+    assert!(
+        output.status.success(),
+        "baseline --prune failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(stdout.contains("removed 1 stale baseline entries"));
+
+    let pruned: serde_json::Value = serde_json::from_str(&fs::read_to_string(prune_baseline)?)?;
+    let items = pruned["items"]
+        .as_array()
+        .ok_or("pruned baseline items should be an array")?;
+    assert_eq!(items.len(), 1);
+    let item = items
+        .first()
+        .ok_or("one pruned baseline item should remain")?;
+    assert_eq!(item["fingerprint"].as_str(), Some(fingerprint));
+    assert_eq!(item["reason"].as_str(), Some("keep me"));
     Ok(())
 }
 

@@ -65,10 +65,15 @@ fn render_human(report: &DoctorReport) -> String {
 
     if report.diagnostics.is_empty() {
         output.push_str("summary: no findings\n");
-        if report.summary.suppressed > 0 || report.summary.baseline_ignored > 0 {
+        if report.summary.suppressed > 0
+            || report.summary.baseline_ignored > 0
+            || report.summary.baseline_stale > 0
+        {
             output.push_str(&format!(
-                "filtered: {} suppressed, {} baseline ignored\n",
-                report.summary.suppressed, report.summary.baseline_ignored
+                "filtered: {} suppressed, {} baseline ignored, {} baseline stale\n",
+                report.summary.suppressed,
+                report.summary.baseline_ignored,
+                report.summary.baseline_stale
             ));
         }
         return output;
@@ -108,10 +113,15 @@ fn render_human(report: &DoctorReport) -> String {
         "summary: {} critical, {} error, {} warning, {} info",
         report.summary.critical, report.summary.error, report.summary.warn, report.summary.info
     ));
-    if report.summary.suppressed > 0 || report.summary.baseline_ignored > 0 {
+    if report.summary.suppressed > 0
+        || report.summary.baseline_ignored > 0
+        || report.summary.baseline_stale > 0
+    {
         output.push_str(&format!(
-            " ({} suppressed, {} baseline ignored)",
-            report.summary.suppressed, report.summary.baseline_ignored
+            " ({} suppressed, {} baseline ignored, {} baseline stale)",
+            report.summary.suppressed,
+            report.summary.baseline_ignored,
+            report.summary.baseline_stale
         ));
     }
     output.push('\n');
