@@ -3,16 +3,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use assert_cmd::cargo::CommandCargoExt;
+#[cfg(feature = "unstable-api")]
 use axum_doctor::unstable::{
     build_project_snapshot, render_report, HttpMethod, ModuleKind, ProjectSnapshot, RouteInfo,
     UnresolvedRouteReferenceKind,
 };
 use axum_doctor::{
-    run_check, run_editor_check, version, Confidence, DoctorConfig, FailOn, FileOverlay,
-    JsonReport, JsonScanMode, OutputFormat, Profile, RuleSeverity, ScanOptions,
+    public_api_symbols, run_check, run_editor_check, version, Confidence, DoctorConfig, FailOn,
+    FileOverlay, JsonReport, JsonScanMode, OutputFormat, Profile, RuleSeverity, ScanOptions,
 };
 use camino::Utf8PathBuf;
 
+#[cfg(feature = "unstable-api")]
 const HARD_CODED_SECRET_SENTINEL: &str = "AXUM_DOCTOR_TEST_SENTINEL_DO_NOT_USE";
 
 #[test]
@@ -732,9 +734,14 @@ fn inspect_public_api_lists_facade_symbols() -> Result<(), Box<dyn std::error::E
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout)?;
+    let symbols = stdout.lines().collect::<Vec<_>>();
+    assert_eq!(symbols, public_api_symbols());
     assert!(stdout.contains("run_check"));
+    assert!(stdout.contains("run_editor_check"));
+    assert!(stdout.contains("run_cli"));
     assert!(stdout.contains("ScanOptions"));
     assert!(stdout.contains("JsonReport"));
+    assert!(!stdout.contains("unstable"));
     assert!(!stdout.contains("SourceFile"));
     assert!(!stdout.contains("SourceIndex"));
     assert!(!stdout.contains("build_project_snapshot"));
@@ -846,6 +853,7 @@ fn rules_sarif_outputs_rule_catalog() -> Result<(), Box<dyn std::error::Error>> 
 }
 
 #[test]
+#[cfg(feature = "unstable-api")]
 fn ast_route_extraction_resolves_handlers_and_ignores_text(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("ast_route_extraction")?;
@@ -932,6 +940,7 @@ fn ast_route_extraction_resolves_handlers_and_ignores_text(
 }
 
 #[test]
+#[cfg(feature = "unstable-api")]
 fn module_index_resolves_imports_reexports_and_duplicate_handlers(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("module_resolution")?;
@@ -1045,6 +1054,7 @@ fn module_index_resolves_imports_reexports_and_duplicate_handlers(
 }
 
 #[test]
+#[cfg(feature = "unstable-api")]
 fn scanner_accepts_in_memory_file_overlays() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("module_resolution")?;
     let manifest = path(fixture.path().join("Cargo.toml"))?;
@@ -1285,6 +1295,7 @@ fn scanner_ignores_overlay_for_symlink_escape() -> Result<(), Box<dyn std::error
 }
 
 #[test]
+#[cfg(feature = "unstable-api")]
 fn route_topology_tracks_nested_merged_layers_fallback_state_and_unresolved(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("route_topology")?;
@@ -1507,8 +1518,7 @@ fn stale_baseline_items_are_counted() -> Result<(), Box<dyn std::error::Error>> 
         .iter()
         .any(|diagnostic| diagnostic.id == "AXD7003"));
 
-    let rendered = render_report(&report, OutputFormat::Json)?;
-    let value: serde_json::Value = serde_json::from_str(&rendered)?;
+    let value = serde_json::to_value(JsonReport::from(&report))?;
     assert_eq!(value["summary"]["baseline_stale"].as_u64(), Some(1));
     Ok(())
 }
@@ -1812,6 +1822,7 @@ file = "baselines/missing.json"
 }
 
 #[test]
+#[cfg(feature = "unstable-api")]
 fn hardcoded_secret_literal_is_not_rendered() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("hardcoded_secret")?;
     let report = run_check(&ScanOptions {
@@ -1856,6 +1867,7 @@ fn hardcoded_secret_literal_is_not_rendered() -> Result<(), Box<dyn std::error::
 }
 
 #[test]
+#[cfg(feature = "unstable-api")]
 fn resolved_axum_versions_use_cargo_graph() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("resolved_axum_versions")?;
     let manifest = path(fixture.path().join("Cargo.toml"))?;
@@ -1923,6 +1935,7 @@ fn resolved_axum_versions_use_cargo_graph() -> Result<(), Box<dyn std::error::Er
     Ok(())
 }
 
+#[cfg(feature = "unstable-api")]
 fn package_axum_version(
     snapshot: &ProjectSnapshot,
     package_name: &str,
@@ -1936,6 +1949,7 @@ fn package_axum_version(
     Ok(package.axum_version.as_ref().map(ToString::to_string))
 }
 
+#[cfg(feature = "unstable-api")]
 fn find_route<'a>(
     snapshot: &'a ProjectSnapshot,
     method: HttpMethod,

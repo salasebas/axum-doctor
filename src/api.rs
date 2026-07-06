@@ -1,5 +1,6 @@
 //! Public library facade for downstream tools.
 
+pub use crate::cli::run_cli;
 pub use crate::config::{
     AppType, BaselineConfig, ColorChoice, ConfigOrigin, DetectConfig, DoctorConfig, OutputConfig,
     PathsConfig, ProjectConfig, RuleConfig, RuleSeverity, RuntimeKind, SuppressionConfig,
@@ -13,9 +14,7 @@ pub use crate::report_schema::{
     JsonDiagnostic, JsonDiffMetadata, JsonReport, JsonScanMode, JsonSummary, JsonTool,
 };
 pub use crate::runner::CheckOptions as ScanOptions;
-pub use crate::DoctorError;
-
-use crate::DoctorResult;
+pub use crate::{version, DoctorError, DoctorResult, VERSION};
 
 /// Report returned by the scanner facade.
 pub type ScanReport = crate::model::DoctorReport;
@@ -43,14 +42,19 @@ pub fn run_editor_check(
 }
 
 /// Stable public symbols that should be reviewed before releases.
-pub const PUBLIC_API_SYMBOLS: &[&str] = &[
+const PUBLIC_API_SYMBOLS: &[&str] = &[
     "api",
+    "VERSION",
+    "version",
+    "DoctorResult",
     "DoctorConfig",
     "DoctorError",
     "ScanOptions",
     "ScanReport",
+    "public_api_symbols",
     "run_check",
     "run_editor_check",
+    "run_cli",
     "FileOverlay",
     "SourceRange",
     "SourcePosition",
@@ -101,10 +105,16 @@ mod tests {
         let symbols = public_api_symbols();
         assert!(symbols.contains(&"run_check"));
         assert!(symbols.contains(&"run_editor_check"));
+        assert!(symbols.contains(&"run_cli"));
         assert!(symbols.contains(&"ScanOptions"));
         assert!(symbols.contains(&"ScanReport"));
         assert!(symbols.contains(&"JsonReport"));
         assert!(symbols.contains(&"DoctorError"));
+        assert!(symbols.contains(&"DoctorResult"));
+        assert!(symbols.contains(&"VERSION"));
+        assert!(symbols.contains(&"version"));
+        assert!(symbols.contains(&"public_api_symbols"));
+        assert!(!symbols.contains(&"unstable"));
         assert!(!symbols.contains(&"SourceFile"));
         assert!(!symbols.contains(&"SourceIndex"));
         assert!(!symbols.contains(&"build_project_snapshot"));
