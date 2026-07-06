@@ -1,0 +1,268 @@
+use std::fs;
+
+use camino::{Utf8Path, Utf8PathBuf};
+use proc_macro2::Span;
+use syn::spanned::Spanned;
+use syn::visit::Visit;
+use syn::{UseTree, Visibility};
+
+use crate::cache::stable_hash;
+use crate::model::{
+    FileOverlay, FunctionInfo, ModuleDeclaration, ModuleKind, PackageInfo, SourceFile, SourceSpan,
+    UseImport,
+};
+use crate::{DoctorError, DoctorResult};
+
+pub(super) fn read_source_file(
+    package: &PackageInfo,
+    path: &Utf8Path,
+    overlay: Option<&FileOverlay>,
+) -> DoctorResult<SourceFile> {
+    let text = if let Some(overlay) = overlay {
+        overlay.text.clone()
+    } else {
+        fs::read_to_string(path).map_err(|source| DoctorError::Io {
+            message: format!("failed to read source file `{path}`"),
+            source: source.to_string(),
+        })?
+    };
+    let content_hash = stable_hash(&text);
+    let overlay_version = overlay.map(|overlay| overlay.version.clone());
+    let relative_path = path
+        .strip_prefix(&package.package_root)
+        .map(Utf8Path::to_path_buf)
+        .unwrap_or_else(|_| path.to_path_buf());
+
+    let module_path = file_module_path(&relative_path);
+    let (parsed, parse_error, facts) = match syn::parse_file(&text) {
+        Ok(file) => (
+            true,
+            None,
+            collect_source_facts(&text, &file, &relative_path, &module_path),
+        ),
+        Err(error) => (false, Some(error.to_string()), SourceFacts::default()),
+    };
+
+    Ok(SourceFile {
+        package: package.name.clone(),
+        path: path.to_path_buf(),
+        relative_path,
+        module_path,
+        text,
+        parsed,
+        parse_error,
+        modules: facts.modules,
+        uses: facts.uses,
+        functions: facts.functions,
+        overlay_version,
+        content_hash,
+    })
+}
+
+fn collect_source_facts(
+    text: &str,
+    file: &syn::File,
+    relative_path: &Utf8Path,
+    module_path: &[String],
+) -> SourceFacts {
+    let mut collector = SourceCollector {
+        text,
+        relative_path: relative_path.to_path_buf(),
+        module_path: module_path.to_vec(),
+        facts: SourceFacts::default(),
+    };
+    collector.visit_file(file);
+    collector.facts
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct SourceFacts {
+    modules: Vec<ModuleDeclaration>,
+    uses: Vec<UseImport>,
+    functions: Vec<FunctionInfo>,
+}
+
+struct SourceCollector<'a> {
+    text: &'a str,
+    relative_path: Utf8PathBuf,
+    module_path: Vec<String>,
+    facts: SourceFacts,
+}
+
+impl<'ast> Visit<'ast> for SourceCollector<'_> {
+    fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
+        let span = function.span();
+        let block_span = function.block.span();
+        let start = span_start(span).line.max(1);
+        let end = span_end(block_span).line.max(start);
+        let body = line_range(self.text, start, end);
+        let signature = line_range(self.text, start, start)
+            .split('{')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+
+        self.facts.functions.push(FunctionInfo {
+            name: function.sig.ident.to_string(),
+            module_path: self.module_path.clone(),
+            is_async: function.sig.asyncness.is_some(),
+            start_line: start,
+            end_line: end,
+            body,
+            signature,
+            is_handler: false,
+        });
+    }
+
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        let is_public = matches!(item.vis, Visibility::Public(_));
+        let start = span_start(item.span());
+        let span = SourceSpan::new(
+            self.relative_path.clone(),
+            start.line.max(1),
+            start.column + 1,
+        );
+        collect_use_tree(
+            &item.tree,
+            &mut Vec::new(),
+            &self.module_path,
+            is_public,
+            span,
+            &mut self.facts.uses,
+        );
+    }
+
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        let mut module_path = self.module_path.clone();
+        module_path.push(module.ident.to_string());
+        let start = span_start(module.span());
+        self.facts.modules.push(ModuleDeclaration {
+            name: module.ident.to_string(),
+            module_path: module_path.clone(),
+            kind: if module.content.is_some() {
+                ModuleKind::Inline
+            } else {
+                ModuleKind::FileBacked
+            },
+            span: SourceSpan::new(
+                self.relative_path.clone(),
+                start.line.max(1),
+                start.column + 1,
+            ),
+        });
+
+        let Some((_, items)) = &module.content else {
+            return;
+        };
+
+        self.module_path.push(module.ident.to_string());
+        for item in items {
+            self.visit_item(item);
+        }
+        self.module_path.pop();
+    }
+}
+
+fn collect_use_tree(
+    tree: &UseTree,
+    prefix: &mut Vec<String>,
+    module_path: &[String],
+    is_public: bool,
+    span: SourceSpan,
+    uses: &mut Vec<UseImport>,
+) {
+    match tree {
+        UseTree::Path(path) => {
+            prefix.push(path.ident.to_string());
+            collect_use_tree(&path.tree, prefix, module_path, is_public, span, uses);
+            prefix.pop();
+        }
+        UseTree::Name(name) => {
+            let mut target = prefix.clone();
+            target.push(name.ident.to_string());
+            uses.push(UseImport {
+                module_path: module_path.to_vec(),
+                alias: name.ident.to_string(),
+                target,
+                is_public,
+                is_glob: false,
+                span,
+            });
+        }
+        UseTree::Rename(rename) => {
+            let mut target = prefix.clone();
+            target.push(rename.ident.to_string());
+            uses.push(UseImport {
+                module_path: module_path.to_vec(),
+                alias: rename.rename.to_string(),
+                target,
+                is_public,
+                is_glob: false,
+                span,
+            });
+        }
+        UseTree::Glob(_) => {
+            uses.push(UseImport {
+                module_path: module_path.to_vec(),
+                alias: "*".to_string(),
+                target: prefix.clone(),
+                is_public,
+                is_glob: true,
+                span,
+            });
+        }
+        UseTree::Group(group) => {
+            for tree in &group.items {
+                collect_use_tree(tree, prefix, module_path, is_public, span.clone(), uses);
+            }
+        }
+    }
+}
+
+fn file_module_path(relative_path: &Utf8Path) -> Vec<String> {
+    let Some(source_path) = relative_path.as_str().strip_prefix("src/") else {
+        return Vec::new();
+    };
+    if matches!(source_path, "lib.rs" | "main.rs") {
+        return Vec::new();
+    }
+
+    let mut segments = source_path.split('/').collect::<Vec<_>>();
+    if segments.last() == Some(&"mod.rs") {
+        segments.pop();
+    } else {
+        let Some(last) = segments.last_mut() else {
+            return Vec::new();
+        };
+        let Some(stem) = last.strip_suffix(".rs") else {
+            return Vec::new();
+        };
+        *last = stem;
+    }
+
+    segments
+        .into_iter()
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn span_start(span: Span) -> proc_macro2::LineColumn {
+    span.start()
+}
+
+fn span_end(span: Span) -> proc_macro2::LineColumn {
+    span.end()
+}
+
+fn line_range(text: &str, start: usize, end: usize) -> String {
+    text.lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let line_number = index + 1;
+            (line_number >= start && line_number <= end).then_some(line)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
