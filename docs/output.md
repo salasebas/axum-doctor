@@ -3,6 +3,12 @@
 `cargo axum-doctor check --format json` emits a versioned JSON report built from
 explicit public DTOs in `report_schema`.
 
+`[output].format` and `AXUM_DOCTOR_FORMAT` use the same formats as `--format`;
+the CLI flag has the highest precedence. Human output honors
+`[output].show_confidence` and `[output].show_rule_docs`. These controls do not
+change JSON or SARIF output. `[output].color` is parsed and reserved for future
+terminal color handling.
+
 ## Compatibility
 
 - `version` is the JSON schema version, not the crate version.

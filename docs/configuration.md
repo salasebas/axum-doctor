@@ -59,6 +59,18 @@ Profiles currently tune default exit strictness:
 - `internal-api`: production-like internal API
 - `saas`: production-like SaaS API
 
+Precedence is defaults, config file, environment, then CLI flags. `profile`
+selects the profile, and `fail_on` is derived from that profile only when no
+explicit gate is set in the config file or `AXUM_DOCTOR_FAIL_ON`. For example,
+`profile = "ci"` defaults to `fail_on = "warn"`, but `profile = "ci"` with
+`fail_on = "error"` keeps the explicit error threshold. `--profile` can change
+the effective profile, but it does not erase an explicit config or environment
+failure gate because there is no separate CLI `fail_on` flag.
+
+`max_warnings` is an optional numeric exit gate. When set, the check exits
+non-zero only when the number of warning diagnostics is greater than the
+configured value. Exactly the configured number of warnings is allowed.
+
 ## Path Resolution
 
 Relative `--config` paths are resolved from the current process directory before

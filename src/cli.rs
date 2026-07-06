@@ -9,9 +9,9 @@ use crate::baseline::{
 };
 use crate::config::{default_config_toml, DoctorConfig};
 use crate::model::{OutputFormat, Profile};
-use crate::output::{render_report, render_rule_catalog_sarif};
+use crate::output::{render_report_with_output_config, render_rule_catalog_sarif};
 use crate::rules::built_in_rules;
-use crate::runner::{build_project_snapshot, run, run_without_baseline, CheckOptions};
+use crate::runner::{build_project_snapshot, run_with_config, run_without_baseline, CheckOptions};
 use crate::workspace::{discover_workspace, DiscoverOptions};
 use crate::{DoctorError, DoctorResult};
 
@@ -259,8 +259,8 @@ fn run_command(cli: Cli) -> DoctorResult<ExitCode> {
 fn run_check(args: CheckArgs) -> DoctorResult<ExitCode> {
     let format = args.format.map(OutputFormat::from);
     let options = check_options_from_scan_args(args.scan, format, args.baseline);
-    let report = run(&options)?;
-    let rendered = render_report(&report, format.unwrap_or(OutputFormat::Human))?;
+    let run = run_with_config(&options)?;
+    let rendered = render_report_with_output_config(&run.report, &run.config.output)?;
     if let Some(output) = args.output {
         fs::write(&output, format!("{rendered}\n")).map_err(|source| DoctorError::Io {
             message: format!("failed to write output `{output}`"),
@@ -270,10 +270,19 @@ fn run_check(args: CheckArgs) -> DoctorResult<ExitCode> {
         println!("{rendered}");
     }
 
-    if report.has_failures(report.fail_on) {
+    if run.report.has_failures(run.report.fail_on)
+        || exceeds_max_warnings(run.report.summary.warn, run.config.max_warnings)
+    {
         Ok(ExitCode::from(1))
     } else {
         Ok(ExitCode::SUCCESS)
+    }
+}
+
+fn exceeds_max_warnings(warnings: usize, max_warnings: Option<usize>) -> bool {
+    match max_warnings {
+        Some(max_warnings) => warnings > max_warnings,
+        None => false,
     }
 }
 
