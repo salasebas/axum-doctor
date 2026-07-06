@@ -1,15 +1,17 @@
 use std::fs;
 use std::process::ExitCode;
 
-use camino::Utf8PathBuf;
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use camino::{Utf8Path, Utf8PathBuf};
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 
-use crate::baseline::write_baseline;
+use crate::baseline::{
+    compare_baseline, prune_baseline, read_baseline, write_baseline, write_baseline_file,
+};
 use crate::config::{default_config_toml, DoctorConfig};
 use crate::model::{OutputFormat, Profile};
 use crate::output::{render_report, render_rule_catalog_sarif};
 use crate::rules::built_in_rules;
-use crate::runner::{build_project_snapshot, run, CheckOptions};
+use crate::runner::{build_project_snapshot, run, run_without_baseline, CheckOptions};
 use crate::workspace::{discover_workspace, DiscoverOptions};
 use crate::{DoctorError, DoctorResult};
 
@@ -117,15 +119,46 @@ struct RulesArgs {
 }
 
 #[derive(Debug, Args)]
+#[command(group(
+    ArgGroup::new("operation")
+        .required(true)
+        .multiple(false)
+        .args(["write", "check", "prune"])
+))]
 struct BaselineArgs {
     /// Write a baseline from the current findings.
     #[arg(long)]
     write: bool,
+    /// Check whether the baseline has stale entries.
+    #[arg(long)]
+    check: bool,
+    /// Remove stale entries from the baseline.
+    #[arg(long)]
+    prune: bool,
     /// Path to baseline JSON.
     #[arg(long, default_value = "axum-doctor-baseline.json")]
     output: Utf8PathBuf,
     #[command(flatten)]
-    check: ScanArgs,
+    scan: ScanArgs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BaselineOperation {
+    Write,
+    Check,
+    Prune,
+}
+
+impl BaselineArgs {
+    fn operation(&self) -> BaselineOperation {
+        if self.write {
+            BaselineOperation::Write
+        } else if self.check {
+            BaselineOperation::Check
+        } else {
+            BaselineOperation::Prune
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -377,25 +410,82 @@ fn run_rules(args: RulesArgs) -> DoctorResult<ExitCode> {
 }
 
 fn run_baseline(args: BaselineArgs) -> DoctorResult<ExitCode> {
-    if !args.write {
-        return Err(DoctorError::Cli {
-            message: "baseline currently requires --write".to_string(),
-        });
+    match args.operation() {
+        BaselineOperation::Write => {
+            let check_options = check_options_from_scan_args(args.scan, None, None);
+            let report = run_without_baseline(&check_options)?;
+            let output = resolve_baseline_path(&args.output, &report.workspace_root);
+            write_baseline(&output, &report.diagnostics)?;
+            println!(
+                "wrote {} with {} findings",
+                output,
+                report.diagnostics.len()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        BaselineOperation::Check => run_baseline_check(args.scan, args.output),
+        BaselineOperation::Prune => run_baseline_prune(args.scan, args.output),
     }
-    let check_options = check_options_from_scan_args(args.check, None, None);
-    let report = run(&check_options)?;
-    let output = if args.output.is_absolute() {
-        args.output
+}
+
+fn run_baseline_check(scan: ScanArgs, output: Utf8PathBuf) -> DoctorResult<ExitCode> {
+    let check_options = check_options_from_scan_args(scan, None, None);
+    let output = resolve_baseline_path_from_options(&output, &check_options)?;
+    let baseline = read_baseline(&output)?;
+    let report = run_without_baseline(&check_options)?;
+    let comparison = compare_baseline(&baseline, &report.diagnostics);
+    let stale = comparison.stale_items.len();
+    if stale == 0 {
+        println!(
+            "baseline {} is fresh ({} entries checked)",
+            output,
+            baseline.items.len()
+        );
+        Ok(ExitCode::SUCCESS)
     } else {
-        report.workspace_root.join(&args.output)
-    };
-    write_baseline(&output, &report.diagnostics)?;
-    println!(
-        "wrote {} with {} findings",
-        output,
-        report.diagnostics.len()
-    );
+        println!("baseline {output} has {stale} stale entries");
+        Ok(ExitCode::from(1))
+    }
+}
+
+fn run_baseline_prune(scan: ScanArgs, output: Utf8PathBuf) -> DoctorResult<ExitCode> {
+    let check_options = check_options_from_scan_args(scan, None, None);
+    let output = resolve_baseline_path_from_options(&output, &check_options)?;
+    let baseline = read_baseline(&output)?;
+    let report = run_without_baseline(&check_options)?;
+    let (pruned, removed) = prune_baseline(&baseline, &report.diagnostics);
+    if removed > 0 {
+        write_baseline_file(&output, &pruned)?;
+    }
+    println!("removed {removed} stale baseline entries from {output}");
     Ok(ExitCode::SUCCESS)
+}
+
+fn resolve_baseline_path(path: &Utf8Path, workspace_root: &Utf8Path) -> Utf8PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        workspace_root.join(path)
+    }
+}
+
+fn resolve_baseline_path_from_options(
+    path: &Utf8Path,
+    options: &CheckOptions,
+) -> DoctorResult<Utf8PathBuf> {
+    if path.is_absolute() {
+        return Ok(path.to_path_buf());
+    }
+
+    let discover_options = DiscoverOptions {
+        manifest_path: options.manifest_path.clone(),
+        package: options.package.clone(),
+        workspace: options.workspace,
+        all: options.all,
+        exclude: options.exclude.clone(),
+    };
+    let (workspace, _) = discover_workspace(&discover_options)?;
+    Ok(workspace.root.join(path))
 }
 
 fn run_inspect(args: InspectArgs) -> DoctorResult<ExitCode> {

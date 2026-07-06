@@ -42,6 +42,7 @@ pub struct JsonSummary {
     pub info: usize,
     pub suppressed: usize,
     pub baseline_ignored: usize,
+    pub baseline_stale: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -108,6 +109,7 @@ impl From<&Summary> for JsonSummary {
             info: summary.info,
             suppressed: summary.suppressed,
             baseline_ignored: summary.baseline_ignored,
+            baseline_stale: summary.baseline_stale,
         }
     }
 }
@@ -197,10 +199,12 @@ mod tests {
         let mut report = DoctorReport::new("/workspace", Profile::Prod, FailOn::Error, Vec::new());
         report.summary.suppressed = 2;
         report.summary.baseline_ignored = 3;
+        report.summary.baseline_stale = 4;
 
         let value: Value = serde_json::to_value(JsonReport::from(&report))?;
         assert_eq!(value["summary"]["suppressed"].as_u64(), Some(2));
         assert_eq!(value["summary"]["baseline_ignored"].as_u64(), Some(3));
+        assert_eq!(value["summary"]["baseline_stale"].as_u64(), Some(4));
         Ok(())
     }
 

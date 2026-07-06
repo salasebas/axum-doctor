@@ -6,19 +6,49 @@ Create a baseline for an existing project:
 cargo axum-doctor baseline --write
 ```
 
+Use `--output` to choose the baseline file used by any baseline operation:
+
+```bash
+cargo axum-doctor baseline --write --output config/baselines/current.json
+```
+
 Run with a baseline:
 
 ```bash
 cargo axum-doctor check --baseline axum-doctor-baseline.json
 ```
 
-Relative `--baseline` paths resolve from the workspace root. When a baseline is
-enabled in `axum-doctor.toml`, `[baseline].file` resolves from that config file's
-directory. A requested baseline file that does not exist is reported as an error
-instead of being ignored.
+Check whether a baseline contains stale entries:
+
+```bash
+cargo axum-doctor baseline --check --output axum-doctor-baseline.json
+```
+
+`baseline --check` exits `0` when every baseline entry still matches a current
+diagnostic fingerprint. It exits `1` when stale entries exist. Current
+unbaselined diagnostics do not make `baseline --check` fail.
+
+Prune stale entries:
+
+```bash
+cargo axum-doctor baseline --prune --output axum-doctor-baseline.json
+```
+
+`baseline --prune` removes entries whose fingerprints no longer match current
+diagnostics. Matching entries are kept as-is, including their `reason` values.
+
+Relative `--baseline` paths for `check` resolve from the workspace root. When a
+baseline is enabled in `axum-doctor.toml`, `[baseline].file` resolves from that
+config file's directory. Relative `baseline --output` paths also resolve from the
+workspace root. A requested baseline file that does not exist is reported as an
+error instead of being ignored.
 
 Baseline entries are matched by stable diagnostic fingerprint. Findings in the
 baseline do not affect the exit code; new findings still do.
+
+Run summaries include `baseline_ignored`, the number of current diagnostics
+hidden by the baseline, and `baseline_stale`, the number of baseline entries
+that did not match current diagnostics.
 
 The baseline format is JSON:
 
