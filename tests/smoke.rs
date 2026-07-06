@@ -298,6 +298,195 @@ fn max_warnings_exact_count_passes() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn fail_on_cli_overrides_env_and_allows_findings() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("cli_smoke_axum_findings")?;
+    let manifest = fixture.path().join("Cargo.toml");
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--format")
+        .arg("json")
+        .arg("--fail-on")
+        .arg("off")
+        .env("AXUM_DOCTOR_FAIL_ON", "critical")
+        .output()?;
+
+    assert!(
+        output.status.success(),
+        "--fail-on off should allow findings: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value = parse_json_stdout(output)?;
+    assert_eq!(value["fail_on"].as_str(), Some("off"));
+    assert_json_diagnostic_id(&value, "AXD3005")?;
+    Ok(())
+}
+
+#[test]
+fn max_warnings_cli_overrides_config_budget() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("permissive_cors")?;
+    let manifest = fixture.path().join("Cargo.toml");
+    fs::write(
+        fixture.path().join("axum-doctor.toml"),
+        one_warning_max_warnings_config(1),
+    )?;
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--max-warnings")
+        .arg("0")
+        .env_remove("AXUM_DOCTOR_FORMAT")
+        .output()?;
+
+    assert_eq!(output.status.code(), Some(1));
+    let value = parse_json_stdout(output)?;
+    assert_eq!(value["summary"]["warn"].as_u64(), Some(1));
+    assert_eq!(value["summary"]["error"].as_u64(), Some(0));
+    Ok(())
+}
+
+#[test]
+fn include_low_confidence_cli_changes_exit_code() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("permissive_cors")?;
+    let manifest = fixture.path().join("Cargo.toml");
+    fs::write(
+        fixture.path().join("axum-doctor.toml"),
+        one_low_confidence_warning_config(),
+    )?;
+
+    let hidden = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .env_remove("AXUM_DOCTOR_INCLUDE_LOW_CONFIDENCE")
+        .output()?;
+    assert!(
+        hidden.status.success(),
+        "low-confidence finding should be filtered by default: {}",
+        String::from_utf8_lossy(&hidden.stderr)
+    );
+    let hidden_value = parse_json_stdout(hidden)?;
+    assert_eq!(hidden_value["summary"]["warn"].as_u64(), Some(0));
+
+    let included = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--include-low-confidence")
+        .env_remove("AXUM_DOCTOR_INCLUDE_LOW_CONFIDENCE")
+        .output()?;
+    assert_eq!(included.status.code(), Some(1));
+    let included_value = parse_json_stdout(included)?;
+    assert_eq!(included_value["summary"]["warn"].as_u64(), Some(1));
+    assert_eq!(
+        included_value["diagnostics"][0]["confidence"].as_str(),
+        Some("low")
+    );
+    Ok(())
+}
+
+#[test]
+fn show_suppressions_cli_surfaces_hidden_diagnostics() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("suppressed_hardcoded_secret")?;
+    let manifest = fixture.path().join("Cargo.toml");
+
+    let hidden = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--format")
+        .arg("json")
+        .output()?;
+    assert!(
+        hidden.status.success(),
+        "suppressed diagnostic should not fail by default: {}",
+        String::from_utf8_lossy(&hidden.stderr)
+    );
+    let hidden_value = parse_json_stdout(hidden)?;
+    assert_eq!(hidden_value["summary"]["suppressed"].as_u64(), Some(1));
+    assert_eq!(
+        hidden_value["diagnostics"].as_array().map(Vec::len),
+        Some(0)
+    );
+
+    let shown = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--format")
+        .arg("json")
+        .arg("--show-suppressions")
+        .output()?;
+    assert_eq!(shown.status.code(), Some(1));
+    let shown_value = parse_json_stdout(shown)?;
+    assert_eq!(shown_value["summary"]["suppressed"].as_u64(), Some(1));
+    assert_json_diagnostic_id(&shown_value, "AXD7003")?;
+    Ok(())
+}
+
+#[test]
+fn github_annotations_are_side_channel() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("permissive_cors")?;
+    let manifest = fixture.path().join("Cargo.toml");
+    fs::write(
+        fixture.path().join("axum-doctor.toml"),
+        one_warning_max_warnings_config(1),
+    )?;
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--github-annotations")
+        .env_remove("AXUM_DOCTOR_FORMAT")
+        .output()?;
+
+    assert!(
+        output.status.success(),
+        "one warning within budget should pass: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout)?;
+    let value: serde_json::Value = serde_json::from_str(&stdout)?;
+    assert_json_diagnostic_id(&value, "AXD3005")?;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(stderr.contains("::warning "));
+    assert!(stderr.contains("AXD3005"));
+    Ok(())
+}
+
+#[test]
+fn verbose_human_output_prints_stable_labels() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("minimal_ok")?;
+    let manifest = fixture.path().join("Cargo.toml");
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--verbose")
+        .output()?;
+
+    assert!(
+        output.status.success(),
+        "minimal fixture should pass: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(stdout.contains("verbose:"));
+    assert!(stdout.contains("scan time:"));
+    assert!(stdout.contains("packages selected:"));
+    assert!(stdout.contains("source files scanned:"));
+    assert!(stdout.contains("routes detected:"));
+    assert!(stdout.contains("diagnostics emitted:"));
+    Ok(())
+}
+
+#[test]
 fn check_rejects_removed_deep_flag() -> Result<(), Box<dyn std::error::Error>> {
     let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
         .arg("check")
@@ -1373,6 +1562,30 @@ AXD3005 = "warn"
 AXD4001 = "off"
 "#
     )
+}
+
+fn one_low_confidence_warning_config() -> &'static str {
+    r#"version = 1
+profile = "prod"
+fail_on = "warn"
+
+[output]
+format = "json"
+
+[rules]
+AXD0005 = "off"
+AXD2001 = "off"
+AXD2007 = "off"
+AXD3001 = "off"
+AXD3002 = "off"
+AXD3003 = "off"
+AXD3004 = "off"
+AXD4001 = "off"
+
+[rules.AXD3005]
+severity = "warn"
+confidence = "low"
+"#
 }
 
 fn copy_fixture(name: &str) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {

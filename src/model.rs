@@ -454,6 +454,14 @@ impl Summary {
     }
 }
 
+/// Basic scan counters used by human verbose output.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunStats {
+    pub packages_selected: usize,
+    pub source_files_scanned: usize,
+    pub routes_detected: usize,
+}
+
 /// Diagnostics collected during a doctor run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorReport {

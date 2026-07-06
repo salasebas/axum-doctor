@@ -9,6 +9,30 @@ the CLI flag has the highest precedence. Human output honors
 change JSON or SARIF output. `[output].color` is parsed and reserved for future
 terminal color handling.
 
+Human output ends with a structured summary section:
+
+```txt
+summary:
+  critical: 0
+  error: 1
+  warning: 0
+  info: 0
+```
+
+When suppressions or baselines hide findings, a `filtered` section is shown with
+suppressed, baseline ignored, and stale baseline counts. Stale baseline counts
+also include a `baseline --prune` hint. `--verbose` appends human-only scan
+labels such as `scan time`, `packages selected`, `source files scanned`,
+`routes detected`, and diagnostic filter counts. Tests assert labels, not exact
+durations.
+
+`--github-annotations` emits GitHub Actions workflow commands to stderr as an
+additional side channel. It does not replace normal human, JSON, or SARIF output;
+use `--quiet` to suppress normal stdout output when only annotations are needed.
+Annotation records are deduplicated by diagnostic fingerprint, map `critical`
+and `error` to `::error`, `warn` to `::warning`, and `info` to `::notice`, and
+escape `%`, carriage return, line feed, comma, and colon.
+
 ## Compatibility
 
 - `version` is the JSON schema version, not the crate version.
