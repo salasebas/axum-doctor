@@ -633,6 +633,7 @@ impl DependencyIndex {
         self.versions.get(crate_name)
     }
 
+    #[cfg(feature = "unstable-api")]
     #[must_use]
     pub fn contains(&self, crate_name: &str) -> bool {
         self.versions.contains_key(crate_name)
@@ -678,6 +679,7 @@ pub struct SourceFile {
 }
 
 impl SourceFile {
+    #[cfg(feature = "unstable-api")]
     #[must_use]
     pub fn line_text(&self, line: usize) -> Option<&str> {
         self.text.lines().nth(line.saturating_sub(1))

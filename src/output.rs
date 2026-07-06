@@ -10,6 +10,7 @@ use crate::rules::built_in_rules;
 use crate::{DoctorError, DoctorResult};
 
 /// Render a report in the requested format.
+#[cfg(any(test, feature = "unstable-api"))]
 pub fn render_report(report: &DoctorReport, format: OutputFormat) -> DoctorResult<String> {
     let output = OutputConfig {
         format,

@@ -33,6 +33,7 @@ exclude = ["fixtures/*"]
 
 [features]
 default = []
+unstable-api = []
 
 [dependencies]
 camino = { version = "1.2.4", features = ["serde1"] }

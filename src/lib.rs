@@ -22,20 +22,20 @@ mod runner;
 use std::fmt::{self, Display, Formatter};
 
 pub use api::{
-    public_api_symbols, run_check, run_editor_check, AppType, BaselineConfig, Category,
+    public_api_symbols, run_check, run_cli, run_editor_check, AppType, BaselineConfig, Category,
     ColorChoice, Confidence, ConfigOrigin, DetectConfig, Diagnostic, DiagnosticBuilder,
     DoctorConfig, Evidence, FailOn, FileOverlay, JsonDiagnostic, JsonDiffMetadata, JsonReport,
     JsonScanMode, JsonSummary, JsonTool, OutputConfig, OutputFormat, PathsConfig, Profile,
     ProjectConfig, RuleConfig, RuleSeverity, RuntimeKind, ScanCacheKey, ScanOptions, ScanReport,
     Severity, SourcePosition, SourceRange, SourceSpan, Summary, SuppressionConfig, ToolInfo,
 };
-#[doc(hidden)]
-pub use cli::run_cli;
 
 /// Unstable implementation details exposed for temporary tooling and tests.
 ///
 /// These symbols are not part of the stable facade and may change before
-/// `0.1.0` without a compatibility guarantee.
+/// `0.1.0` without a compatibility guarantee. They are available only when the
+/// non-default `unstable-api` feature is enabled.
+#[cfg(feature = "unstable-api")]
 #[doc(hidden)]
 pub mod unstable {
     pub use crate::model::{
