@@ -22,12 +22,12 @@ mod runner;
 use std::fmt::{self, Display, Formatter};
 
 pub use api::{
-    public_api_symbols, run_check, AppType, BaselineConfig, Category, ColorChoice, Confidence,
-    ConfigOrigin, DetectConfig, Diagnostic, DiagnosticBuilder, DoctorConfig, Evidence, FailOn,
-    FileOverlay, JsonDiagnostic, JsonDiffMetadata, JsonReport, JsonScanMode, JsonSummary, JsonTool,
-    OutputConfig, OutputFormat, PathsConfig, Profile, ProjectConfig, RuleConfig, RuleSeverity,
-    RuntimeKind, ScanCacheKey, ScanOptions, ScanReport, Severity, SourcePosition, SourceRange,
-    SourceSpan, Summary, SuppressionConfig, ToolInfo,
+    public_api_symbols, run_check, run_editor_check, AppType, BaselineConfig, Category,
+    ColorChoice, Confidence, ConfigOrigin, DetectConfig, Diagnostic, DiagnosticBuilder,
+    DoctorConfig, Evidence, FailOn, FileOverlay, JsonDiagnostic, JsonDiffMetadata, JsonReport,
+    JsonScanMode, JsonSummary, JsonTool, OutputConfig, OutputFormat, PathsConfig, Profile,
+    ProjectConfig, RuleConfig, RuleSeverity, RuntimeKind, ScanCacheKey, ScanOptions, ScanReport,
+    Severity, SourcePosition, SourceRange, SourceSpan, Summary, SuppressionConfig, ToolInfo,
 };
 #[doc(hidden)]
 pub use cli::run_cli;

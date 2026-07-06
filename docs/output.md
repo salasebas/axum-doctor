@@ -38,6 +38,15 @@ squiggles.
 
 For normal check runs, `mode` is `check` and `diff` is `null`.
 
+Editor integrations call the library `run_editor_check` entry point with
+`FileOverlay` values for unsaved buffers. Editor JSON reports use
+`mode = "editor"` and keep `diff = null`; they otherwise use the same
+diagnostic fields, fingerprints, summaries, and range contract as normal check
+reports. Current editor ranges are best-effort static ranges. Diagnostics with
+only a compatibility `span` still serialize a point-like `range`; diagnostics
+with known source facts can emit wider ranges, for example the
+`allow_credentials(true)` token for AXD3006.
+
 Introduced-only reports are emitted by:
 
 ```bash

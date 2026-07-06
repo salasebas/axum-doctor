@@ -25,6 +25,23 @@ pub fn run_check(options: &ScanOptions) -> DoctorResult<ScanReport> {
     crate::runner::run(options)
 }
 
+/// Runs the scanner for editor integrations with in-memory file overlays.
+///
+/// This uses the same scanner, route index, rule registry, and diagnostic
+/// pipeline as [`run_check`]. The returned report is marked as editor mode.
+pub fn run_editor_check(
+    options: &ScanOptions,
+    overlays: Vec<FileOverlay>,
+) -> DoctorResult<ScanReport> {
+    let mut editor_options = options.clone();
+    editor_options.overlays = overlays;
+    editor_options.introduced_only = false;
+    editor_options.base_report = None;
+    editor_options.changed_files.clear();
+    editor_options.changed_ranges.clear();
+    crate::runner::run_editor(&editor_options)
+}
+
 /// Stable public symbols that should be reviewed before releases.
 pub const PUBLIC_API_SYMBOLS: &[&str] = &[
     "api",
@@ -33,6 +50,7 @@ pub const PUBLIC_API_SYMBOLS: &[&str] = &[
     "ScanOptions",
     "ScanReport",
     "run_check",
+    "run_editor_check",
     "FileOverlay",
     "SourceRange",
     "SourcePosition",
@@ -82,6 +100,7 @@ mod tests {
     fn public_api_symbol_list_includes_facade_entry_points() {
         let symbols = public_api_symbols();
         assert!(symbols.contains(&"run_check"));
+        assert!(symbols.contains(&"run_editor_check"));
         assert!(symbols.contains(&"ScanOptions"));
         assert!(symbols.contains(&"ScanReport"));
         assert!(symbols.contains(&"JsonReport"));

@@ -538,6 +538,11 @@ impl DoctorReport {
         self.diff = Some(diff);
     }
 
+    pub(crate) fn mark_editor(&mut self) {
+        self.mode = ReportMode::Editor;
+        self.diff = None;
+    }
+
     pub(crate) const fn mode(&self) -> ReportMode {
         self.mode
     }

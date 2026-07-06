@@ -1,7 +1,7 @@
 use crate::model::Diagnostic;
 use crate::rule::{RuleContext, RuleMetadata};
 
-use super::helpers::{base, find_lines, first_pattern_span, missing_package_pattern};
+use super::helpers::{base, find_lines, first_pattern_range, missing_package_pattern};
 
 pub(super) fn check_missing_trace_layer(
     context: &RuleContext<'_>,
@@ -112,7 +112,7 @@ pub(super) fn check_cors_credentials_wildcard(
         .map(|file| {
             base(metadata)
                 .package(file.package.clone())
-                .span(first_pattern_span(file, "allow_credentials(true)"))
+                .range(first_pattern_range(file, "allow_credentials(true)"))
                 .message("CORS credentials are enabled with a wildcard/permissive origin policy.")
                 .evidence("source", "allow_credentials(true) with wildcard origin")
                 .help("Browsers reject many wildcard+credentials combinations; configure exact origins when credentials are needed.")

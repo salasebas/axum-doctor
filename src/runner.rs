@@ -52,6 +52,13 @@ pub fn run(options: &CheckOptions) -> DoctorResult<DoctorReport> {
     Ok(run_with_config(options)?.report)
 }
 
+/// Runs diagnostics for editor integrations using the same scanner and rules as `check`.
+pub fn run_editor(options: &CheckOptions) -> DoctorResult<DoctorReport> {
+    let mut report = run(options)?;
+    report.mark_editor();
+    Ok(report)
+}
+
 pub(crate) fn run_without_baseline(options: &CheckOptions) -> DoctorResult<DoctorReport> {
     Ok(run_with_baseline_application(options, BaselineApplication::Disabled)?.report)
 }

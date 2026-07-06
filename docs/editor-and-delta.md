@@ -12,8 +12,18 @@ introduced-only CI:
 
 ## Editor Mode
 
-The first editor integration should call the library core with overlays. A
-minimal LSP can be added after that API is exercised by tests:
+The first editor integration is the library function `run_editor_check`. It
+accepts normal scan options plus `FileOverlay` values for unsaved buffers,
+copies those overlays into `CheckOptions.overlays`, and then uses the same
+workspace discovery, source index, route index, rule registry, and diagnostic
+pipeline as `run_check`.
+
+Editor reports set JSON `mode = "editor"` and keep `diff = null`. The entry
+point is intentionally report-oriented rather than LSP-oriented: callers can
+convert the returned report through `JsonReport` and publish diagnostics in the
+editor protocol they already own.
+
+A minimal LSP can be added after the report API remains thin and tested:
 
 - `initialize`,
 - `textDocument/didOpen`,
@@ -22,7 +32,13 @@ minimal LSP can be added after that API is exercised by tests:
 - workspace config reload.
 
 Shelling out to `cargo axum-doctor` is acceptable only as a transitional MVP.
-Long-term editor integrations should use the same library core or the LSP.
+Long-term editor integrations should use the same library core or a thin LSP
+adapter over that core.
+
+Editor mode has the same current limitations as the static scanner: it does not
+expand macros, run rust-analyzer, execute build scripts, or run application
+code. Overlays are parsed as Rust source when possible; parse failures produce
+the same degraded source facts as normal scans.
 
 ## Introduced-Only CI
 
@@ -60,7 +76,7 @@ base report file.
 
 ## Non-Goals
 
-- No rust-analyzer plugin dependency for the first implementation.
+- No rust-analyzer plugin dependency for the first editor report API.
 - No macro expansion in editor mode.
 - No background execution of user code.
 - No separate diagnostic engine for editor, LSP, or introduced-only mode.

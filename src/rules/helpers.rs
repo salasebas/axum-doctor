@@ -1,6 +1,6 @@
 use crate::model::{
     Confidence, Diagnostic, DiagnosticBuilder, FunctionInfo, PackageInfo, ProjectSnapshot,
-    RouteInfo, SourceFile, SourceSpan,
+    RouteInfo, SourceFile, SourceRange,
 };
 use crate::rule::{RuleContext, RuleMetadata};
 
@@ -167,13 +167,21 @@ fn secret_name_candidate(candidate: &str) -> bool {
         .any(|needle| lower.contains(needle))
 }
 
-pub(super) fn first_pattern_span(file: &SourceFile, pattern: &str) -> SourceSpan {
+pub(super) fn first_pattern_range(file: &SourceFile, pattern: &str) -> SourceRange {
     for (index, line) in file.text.lines().enumerate() {
         if let Some(column) = line.find(pattern) {
-            return file.span_at(index + 1, column + 1);
+            let start_column = column + 1;
+            return SourceRange::new(
+                file.relative_path.clone(),
+                index + 1,
+                start_column,
+                index + 1,
+                start_column + pattern.len(),
+                Some(pattern.to_string()),
+            );
         }
     }
-    file.span_at(1, 1)
+    file.span_at(1, 1).point_range(Some(pattern.to_string()))
 }
 
 pub(super) fn handler_has_auth_marker(context: &RuleContext<'_>, route: &RouteInfo) -> bool {
