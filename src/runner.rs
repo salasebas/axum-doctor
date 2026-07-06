@@ -1,14 +1,19 @@
-use camino::Utf8PathBuf;
+use std::collections::BTreeSet;
+use std::fs;
+
+use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::cache::{stable_hash, ROUTE_MODULE_GRAPH_VERSION};
 use crate::config::DoctorConfig;
 use crate::diagnostic_pipeline::{
-    process_diagnostics, BaselineData, DiagnosticPipelineInput, ScanContext,
+    apply_introduced_only, process_diagnostics, BaselineData, DiagnosticPipelineInput,
+    IntroducedOnlyComparison, ScanContext,
 };
 use crate::model::{
     DependencyIndex, DoctorReport, FailOn, FileCacheKey, FileOverlay, OutputFormat, Profile,
-    ProjectSnapshot, ScanCacheKey, SourceIndex, WorkspaceInfo,
+    ProjectSnapshot, ScanCacheKey, SourceIndex, SourceRange, WorkspaceInfo, OUTPUT_SCHEMA_VERSION,
 };
+use crate::report_schema::JsonReport;
 use crate::route_index::build_route_index;
 use crate::rule::RuleContext;
 use crate::rules::built_in_rules;
@@ -35,6 +40,10 @@ pub struct CheckOptions {
     pub show_suppressions: Option<bool>,
     pub baseline: Option<Utf8PathBuf>,
     pub overlays: Vec<FileOverlay>,
+    pub introduced_only: bool,
+    pub base_report: Option<Utf8PathBuf>,
+    pub changed_files: Vec<Utf8PathBuf>,
+    pub changed_ranges: Vec<SourceRange>,
 }
 
 /// Internal check result that preserves resolved configuration for CLI rendering.
@@ -114,11 +123,66 @@ fn run_with_baseline_application(
     );
     report.tool.version = VERSION.to_string();
     report.summary = processed.summary;
+    let report = maybe_apply_introduced_only(report, options, &config)?;
     Ok(CheckRun {
         report,
         config,
         stats,
     })
+}
+
+fn maybe_apply_introduced_only(
+    report: DoctorReport,
+    options: &CheckOptions,
+    config: &DoctorConfig,
+) -> DoctorResult<DoctorReport> {
+    if !options.introduced_only {
+        return Ok(report);
+    }
+
+    let Some(base_report_path) = options.base_report.as_deref() else {
+        return Err(DoctorError::Cli {
+            message: "--introduced-only requires --base-report".to_string(),
+        });
+    };
+    let base_report_path = config.resolve_cli_path(base_report_path);
+    let base_report = read_base_json_report(&base_report_path)?;
+    let base_fingerprints = base_report
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.fingerprint.clone())
+        .collect::<BTreeSet<_>>();
+    let comparison = IntroducedOnlyComparison {
+        base_fingerprints,
+        base_diagnostic_count: base_report.diagnostics.len(),
+        base: Some(base_report_path.to_string()),
+        head: None,
+        changed_files: options.changed_files.clone(),
+        changed_ranges: options.changed_ranges.clone(),
+    };
+    Ok(apply_introduced_only(report, comparison))
+}
+
+fn read_base_json_report(path: &Utf8Path) -> DoctorResult<JsonReport> {
+    let text = fs::read_to_string(path).map_err(|source| DoctorError::Io {
+        message: format!("failed to read base report `{path}`"),
+        source: source.to_string(),
+    })?;
+    let report =
+        serde_json::from_str::<JsonReport>(&text).map_err(|source| DoctorError::Config {
+            message: format!("failed to parse base report `{path}`"),
+            source: Some(source.to_string()),
+        })?;
+    if report.version != OUTPUT_SCHEMA_VERSION {
+        return Err(DoctorError::Config {
+            message: format!(
+                "base report `{path}` uses unsupported JSON schema version `{}`",
+                report.version
+            ),
+            source: None,
+        });
+    }
+    Ok(report)
 }
 
 /// Build the static project snapshot used by rules and inspect commands.

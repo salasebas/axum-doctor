@@ -72,6 +72,12 @@ pub struct CheckArgs {
     /// Baseline JSON file.
     #[arg(long)]
     baseline: Option<Utf8PathBuf>,
+    /// Show only diagnostics absent from a base JSON report.
+    #[arg(long, requires = "base_report")]
+    introduced_only: bool,
+    /// Base JSON report for introduced-only comparison.
+    #[arg(long, requires = "introduced_only")]
+    base_report: Option<Utf8PathBuf>,
     /// Emit GitHub Actions workflow command annotations to stderr.
     #[arg(long)]
     github_annotations: bool,
@@ -320,6 +326,8 @@ fn run_check(args: CheckArgs) -> DoctorResult<ExitCode> {
     options.max_warnings = args.max_warnings;
     options.include_low_confidence = args.include_low_confidence.then_some(true);
     options.show_suppressions = args.show_suppressions.then_some(true);
+    options.introduced_only = args.introduced_only;
+    options.base_report = args.base_report;
     let run = run_with_config(&options)?;
     let render_options = RenderOptions {
         verbose: (args.verbose && run.config.output.format == OutputFormat::Human).then_some(
@@ -802,6 +810,10 @@ fn check_options_from_scan_args(
         show_suppressions: None,
         baseline,
         overlays: Vec::new(),
+        introduced_only: false,
+        base_report: None,
+        changed_files: Vec::new(),
+        changed_ranges: Vec::new(),
     }
 }
 

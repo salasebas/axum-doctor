@@ -175,6 +175,16 @@ pub enum OutputFormat {
     Sarif,
 }
 
+/// Report mode used by machine-readable output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ReportMode {
+    #[default]
+    Check,
+    Editor,
+    IntroducedOnly,
+}
+
 /// Source location for a diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceSpan {
@@ -462,6 +472,20 @@ pub struct RunStats {
     pub routes_detected: usize,
 }
 
+/// Diff metadata attached to introduced-only reports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct DiffMetadata {
+    pub base: Option<String>,
+    pub head: Option<String>,
+    pub changed_files: Vec<Utf8PathBuf>,
+    pub changed_ranges: Vec<SourceRange>,
+    pub base_diagnostic_count: usize,
+    pub current_diagnostic_count: usize,
+    pub introduced_diagnostic_count: usize,
+    pub unchanged_diagnostic_count: usize,
+    pub scoped_out_diagnostic_count: usize,
+}
+
 /// Diagnostics collected during a doctor run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorReport {
@@ -472,6 +496,8 @@ pub struct DoctorReport {
     pub fail_on: FailOn,
     pub summary: Summary,
     pub diagnostics: Vec<Diagnostic>,
+    mode: ReportMode,
+    diff: Option<DiffMetadata>,
 }
 
 impl DoctorReport {
@@ -494,6 +520,8 @@ impl DoctorReport {
             fail_on,
             summary,
             diagnostics,
+            mode: ReportMode::Check,
+            diff: None,
         }
     }
 
@@ -502,6 +530,28 @@ impl DoctorReport {
         self.diagnostics
             .iter()
             .any(|diagnostic| diagnostic.severity.fails_threshold(fail_on))
+    }
+
+    pub(crate) fn replace_diagnostics(&mut self, diagnostics: Vec<Diagnostic>) {
+        let mut summary = Summary::from_diagnostics(&diagnostics);
+        summary.suppressed = self.summary.suppressed;
+        summary.baseline_ignored = self.summary.baseline_ignored;
+        summary.baseline_stale = self.summary.baseline_stale;
+        self.diagnostics = diagnostics;
+        self.summary = summary;
+    }
+
+    pub(crate) fn mark_introduced_only(&mut self, diff: DiffMetadata) {
+        self.mode = ReportMode::IntroducedOnly;
+        self.diff = Some(diff);
+    }
+
+    pub(crate) const fn mode(&self) -> ReportMode {
+        self.mode
+    }
+
+    pub(crate) fn diff(&self) -> Option<&DiffMetadata> {
+        self.diff.as_ref()
     }
 }
 

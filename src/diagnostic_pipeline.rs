@@ -5,8 +5,9 @@ use camino::{Utf8Path, Utf8PathBuf};
 use crate::baseline::{compare_baseline, read_baseline};
 use crate::config::DoctorConfig;
 use crate::model::{
-    BaselineItem, Category, Confidence, Diagnostic, Evidence, ProjectSnapshot, RouteInfo, Severity,
-    SourceFile, SourceSpan, Summary, Suppression,
+    BaselineItem, Category, Confidence, Diagnostic, DiffMetadata, DoctorReport, Evidence,
+    ProjectSnapshot, RouteInfo, Severity, SourceFile, SourceRange, SourceSpan, Summary,
+    Suppression,
 };
 use crate::rule::{RuleExecutionMode, RuleMetadata, RuleMetadataSpec};
 use crate::DoctorResult;
@@ -37,6 +38,16 @@ pub(crate) struct ProcessedDiagnostics {
 
 pub(crate) fn pipeline_diagnostic_metadata() -> Vec<RuleMetadata> {
     vec![unused_suppression_metadata()]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct IntroducedOnlyComparison {
+    pub base_fingerprints: BTreeSet<String>,
+    pub base_diagnostic_count: usize,
+    pub base: Option<String>,
+    pub head: Option<String>,
+    pub changed_files: Vec<Utf8PathBuf>,
+    pub changed_ranges: Vec<SourceRange>,
 }
 
 pub(crate) fn process_diagnostics(
@@ -79,6 +90,58 @@ pub(crate) fn process_diagnostics(
     })
 }
 
+pub(crate) fn apply_introduced_only(
+    mut report: DoctorReport,
+    comparison: IntroducedOnlyComparison,
+) -> DoctorReport {
+    let current_diagnostic_count = report.diagnostics.len();
+    let has_changed_scope =
+        !comparison.changed_files.is_empty() || !comparison.changed_ranges.is_empty();
+    let mut unchanged_diagnostic_count = 0;
+    let mut scoped_out_diagnostic_count = 0;
+    let mut introduced = Vec::new();
+
+    for diagnostic in &report.diagnostics {
+        if comparison
+            .base_fingerprints
+            .contains(diagnostic.fingerprint.as_str())
+        {
+            unchanged_diagnostic_count += 1;
+            continue;
+        }
+
+        if has_changed_scope
+            && !diagnostic_has_route_identity(diagnostic)
+            && !diagnostic_matches_changed_scope(
+                diagnostic,
+                &comparison.changed_files,
+                &comparison.changed_ranges,
+                &report.workspace_root,
+            )
+        {
+            scoped_out_diagnostic_count += 1;
+            continue;
+        }
+
+        introduced.push(diagnostic.clone());
+    }
+
+    let introduced_diagnostic_count = introduced.len();
+    report.replace_diagnostics(introduced);
+    report.mark_introduced_only(DiffMetadata {
+        base: comparison.base,
+        head: comparison.head,
+        changed_files: comparison.changed_files,
+        changed_ranges: comparison.changed_ranges,
+        base_diagnostic_count: comparison.base_diagnostic_count,
+        current_diagnostic_count,
+        introduced_diagnostic_count,
+        unchanged_diagnostic_count,
+        scoped_out_diagnostic_count,
+    });
+    report
+}
+
 fn sort_diagnostics(diagnostics: &mut [Diagnostic]) {
     diagnostics.sort_by(|left, right| {
         diagnostic_file(left)
@@ -104,6 +167,89 @@ fn diagnostic_line(diagnostic: &Diagnostic) -> usize {
 
 fn diagnostic_column(diagnostic: &Diagnostic) -> usize {
     diagnostic.span.as_ref().map_or(0, |span| span.column)
+}
+
+fn diagnostic_has_route_identity(diagnostic: &Diagnostic) -> bool {
+    diagnostic
+        .fingerprint
+        .split(':')
+        .any(|part| part.starts_with("route-"))
+}
+
+fn diagnostic_matches_changed_scope(
+    diagnostic: &Diagnostic,
+    changed_files: &[Utf8PathBuf],
+    changed_ranges: &[SourceRange],
+    workspace_root: &Utf8Path,
+) -> bool {
+    diagnostic_matches_changed_file(diagnostic, changed_files, workspace_root)
+        || diagnostic_matches_changed_range(diagnostic, changed_ranges, workspace_root)
+}
+
+fn diagnostic_matches_changed_file(
+    diagnostic: &Diagnostic,
+    changed_files: &[Utf8PathBuf],
+    workspace_root: &Utf8Path,
+) -> bool {
+    let Some(file) = diagnostic_file_for_scope(diagnostic) else {
+        return false;
+    };
+    let diagnostic_file = normalized_scope_path(file, workspace_root);
+    changed_files
+        .iter()
+        .any(|changed_file| normalized_scope_path(changed_file, workspace_root) == diagnostic_file)
+}
+
+fn diagnostic_matches_changed_range(
+    diagnostic: &Diagnostic,
+    changed_ranges: &[SourceRange],
+    workspace_root: &Utf8Path,
+) -> bool {
+    let Some(range) = diagnostic_range_for_scope(diagnostic) else {
+        return false;
+    };
+    let diagnostic_file = normalized_scope_path(&range.file, workspace_root);
+    changed_ranges.iter().any(|changed_range| {
+        normalized_scope_path(&changed_range.file, workspace_root) == diagnostic_file
+            && lines_overlap(
+                range.start.line,
+                range.end.line,
+                changed_range.start.line,
+                changed_range.end.line,
+            )
+    })
+}
+
+fn diagnostic_file_for_scope(diagnostic: &Diagnostic) -> Option<&Utf8Path> {
+    diagnostic
+        .range
+        .as_ref()
+        .map(|range| range.file.as_path())
+        .or_else(|| diagnostic.span.as_ref().map(|span| span.file.as_path()))
+}
+
+fn diagnostic_range_for_scope(diagnostic: &Diagnostic) -> Option<SourceRange> {
+    diagnostic
+        .range
+        .clone()
+        .or_else(|| diagnostic.span.as_ref().map(|span| span.point_range(None)))
+}
+
+fn lines_overlap(left_start: usize, left_end: usize, right_start: usize, right_end: usize) -> bool {
+    left_start <= right_end && right_start <= left_end
+}
+
+fn normalized_scope_path(path: &Utf8Path, workspace_root: &Utf8Path) -> String {
+    let relative = if path.is_absolute() {
+        path.strip_prefix(workspace_root).unwrap_or(path)
+    } else {
+        path
+    };
+    relative
+        .as_str()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .to_string()
 }
 
 fn reset_suppressions(suppressions: &mut [Suppression]) {
@@ -500,4 +646,101 @@ fn trim_separator_runs(value: &str, separator: char) -> String {
         }
     }
     output.trim_matches(separator).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{FailOn, Profile, ReportMode};
+
+    #[test]
+    fn introduced_only_uses_fingerprint_as_primary_identity(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let unchanged = diagnostic("AXDTEST", "src/main.rs", 4, "same-fingerprint");
+        let introduced = diagnostic("AXDTEST", "src/lib.rs", 8, "new-fingerprint");
+        let report = report(vec![unchanged, introduced]);
+
+        let report = apply_introduced_only(
+            report,
+            comparison(["same-fingerprint"], Vec::new(), Vec::new()),
+        );
+
+        assert_eq!(report.mode(), ReportMode::IntroducedOnly);
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].fingerprint, "new-fingerprint");
+        let diff = report.diff().ok_or("diff metadata should be present")?;
+        assert_eq!(diff.base_diagnostic_count, 1);
+        assert_eq!(diff.current_diagnostic_count, 2);
+        assert_eq!(diff.unchanged_diagnostic_count, 1);
+        assert_eq!(diff.introduced_diagnostic_count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn introduced_only_changed_ranges_are_secondary_and_do_not_hide_new_route_identity(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let in_changed_range = diagnostic("AXDTEST", "src/main.rs", 12, "new-in-range");
+        let outside_changed_range = diagnostic("AXDTEST", "src/main.rs", 40, "new-out-of-range");
+        let route_outside_changed_range = diagnostic(
+            "AXD3005",
+            "src/routes.rs",
+            80,
+            "AXD3005:app:src/routes.rs:route-get-/new:missing-route-middleware",
+        );
+        let report = report(vec![
+            in_changed_range,
+            outside_changed_range,
+            route_outside_changed_range,
+        ]);
+
+        let report = apply_introduced_only(
+            report,
+            comparison(
+                [],
+                Vec::new(),
+                vec![SourceRange::new("src/main.rs", 10, 1, 20, 1, None)],
+            ),
+        );
+
+        let fingerprints = report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.fingerprint.as_str())
+            .collect::<BTreeSet<_>>();
+        assert!(fingerprints.contains("new-in-range"));
+        assert!(fingerprints
+            .contains("AXD3005:app:src/routes.rs:route-get-/new:missing-route-middleware"));
+        assert!(!fingerprints.contains("new-out-of-range"));
+        let diff = report.diff().ok_or("diff metadata should be present")?;
+        assert_eq!(diff.scoped_out_diagnostic_count, 1);
+        assert_eq!(diff.introduced_diagnostic_count, 2);
+        Ok(())
+    }
+
+    fn diagnostic(id: &str, file: &str, line: usize, fingerprint: &str) -> Diagnostic {
+        Diagnostic::builder(id, "Example diagnostic", Category::Project, Severity::Warn)
+            .span(SourceSpan::new(file, line, 1))
+            .message("Example message")
+            .fingerprint(fingerprint)
+            .build()
+    }
+
+    fn report(diagnostics: Vec<Diagnostic>) -> DoctorReport {
+        DoctorReport::new("/workspace", Profile::Prod, FailOn::Error, diagnostics)
+    }
+
+    fn comparison<const N: usize>(
+        base_fingerprints: [&str; N],
+        changed_files: Vec<Utf8PathBuf>,
+        changed_ranges: Vec<SourceRange>,
+    ) -> IntroducedOnlyComparison {
+        IntroducedOnlyComparison {
+            base_fingerprints: base_fingerprints.into_iter().map(str::to_string).collect(),
+            base_diagnostic_count: N,
+            base: Some("base-report.json".to_string()),
+            head: None,
+            changed_files,
+            changed_ranges,
+        }
+    }
 }

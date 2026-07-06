@@ -205,6 +205,7 @@ fn cli_json_reports_axum_findings() -> Result<(), Box<dyn std::error::Error>> {
     let stdout = String::from_utf8(output.stdout)?;
     let value: serde_json::Value = serde_json::from_str(&stdout)?;
     assert_eq!(value["mode"].as_str(), Some("check"));
+    assert!(value["diff"].is_null());
     let diagnostics = value["diagnostics"]
         .as_array()
         .ok_or("diagnostics should be an array")?;
@@ -216,6 +217,65 @@ fn cli_json_reports_axum_findings() -> Result<(), Box<dyn std::error::Error>> {
         assert!(diagnostic["severity"].as_str().is_some());
         assert!(diagnostic["message"].as_str().is_some());
     }
+    Ok(())
+}
+
+#[test]
+fn introduced_only_cli_reports_fingerprints_missing_from_base_report(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("minimal_ok")?;
+    let manifest = fixture.path().join("Cargo.toml");
+    let base_report = fixture.path().join("base-report.json");
+
+    let base_output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--format")
+        .arg("json")
+        .output()?;
+    assert!(
+        base_output.status.success(),
+        "base report command failed: {}",
+        String::from_utf8_lossy(&base_output.stderr)
+    );
+    fs::write(&base_report, &base_output.stdout)?;
+
+    let source = fixture.path().join("src/main.rs");
+    let text = fs::read_to_string(&source)?
+        .replace(
+            "use axum::{routing::get, Router};",
+            "use axum::{routing::get, Router};\nuse tower_http::cors::CorsLayer;",
+        )
+        .replace(
+            ".fallback(not_found);",
+            ".fallback(not_found)\n        .layer(CorsLayer::permissive());",
+        );
+    fs::write(&source, text)?;
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--format")
+        .arg("json")
+        .arg("--introduced-only")
+        .arg("--base-report")
+        .arg("base-report.json")
+        .output()?;
+
+    assert!(!output.status.success());
+    let value = parse_json_stdout(output)?;
+    assert_eq!(value["mode"].as_str(), Some("introduced-only"));
+    assert!(value["diff"].is_object());
+    assert!(value["diff"]["base"]
+        .as_str()
+        .is_some_and(|base| base.ends_with("base-report.json")));
+    assert_eq!(
+        value["diff"]["introduced_diagnostic_count"].as_u64(),
+        Some(1)
+    );
+    assert_json_diagnostic_id(&value, "AXD3005")?;
     Ok(())
 }
 
