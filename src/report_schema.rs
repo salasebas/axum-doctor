@@ -1,13 +1,13 @@
 use camino::Utf8PathBuf;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    Category, Confidence, Diagnostic, DoctorReport, Evidence, FailOn, Profile, Severity,
-    SourceRange, SourceSpan, Summary, ToolInfo, OUTPUT_SCHEMA_VERSION,
+    Category, Confidence, Diagnostic, DiffMetadata, DoctorReport, Evidence, FailOn, Profile,
+    ReportMode, Severity, SourceRange, SourceSpan, Summary, ToolInfo, OUTPUT_SCHEMA_VERSION,
 };
 
 /// Public JSON report contract for `--format json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JsonReport {
     pub version: String,
     pub mode: JsonScanMode,
@@ -16,11 +16,12 @@ pub struct JsonReport {
     pub profile: Profile,
     pub fail_on: FailOn,
     pub summary: JsonSummary,
+    #[serde(default)]
     pub diff: Option<JsonDiffMetadata>,
     pub diagnostics: Vec<JsonDiagnostic>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum JsonScanMode {
     Check,
@@ -28,13 +29,13 @@ pub enum JsonScanMode {
     IntroducedOnly,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JsonTool {
     pub name: String,
     pub version: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JsonSummary {
     pub critical: usize,
     pub error: usize,
@@ -45,14 +46,29 @@ pub struct JsonSummary {
     pub baseline_stale: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JsonDiffMetadata {
+    #[serde(default)]
     pub base: Option<String>,
+    #[serde(default)]
     pub head: Option<String>,
+    #[serde(default)]
     pub changed_files: Vec<Utf8PathBuf>,
+    #[serde(default)]
+    pub changed_ranges: Vec<SourceRange>,
+    #[serde(default)]
+    pub base_diagnostic_count: usize,
+    #[serde(default)]
+    pub current_diagnostic_count: usize,
+    #[serde(default)]
+    pub introduced_diagnostic_count: usize,
+    #[serde(default)]
+    pub unchanged_diagnostic_count: usize,
+    #[serde(default)]
+    pub scoped_out_diagnostic_count: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JsonDiagnostic {
     pub id: String,
     pub severity: Severity,
@@ -75,18 +91,28 @@ impl From<&DoctorReport> for JsonReport {
     fn from(report: &DoctorReport) -> Self {
         Self {
             version: OUTPUT_SCHEMA_VERSION.to_string(),
-            mode: JsonScanMode::Check,
+            mode: JsonScanMode::from(report.mode()),
             tool: JsonTool::from(&report.tool),
             workspace_root: report.workspace_root.clone(),
             profile: report.profile,
             fail_on: report.fail_on,
             summary: JsonSummary::from(&report.summary),
-            diff: None,
+            diff: report.diff().map(JsonDiffMetadata::from),
             diagnostics: report
                 .diagnostics
                 .iter()
                 .map(JsonDiagnostic::from)
                 .collect(),
+        }
+    }
+}
+
+impl From<ReportMode> for JsonScanMode {
+    fn from(mode: ReportMode) -> Self {
+        match mode {
+            ReportMode::Check => Self::Check,
+            ReportMode::Editor => Self::Editor,
+            ReportMode::IntroducedOnly => Self::IntroducedOnly,
         }
     }
 }
@@ -110,6 +136,22 @@ impl From<&Summary> for JsonSummary {
             suppressed: summary.suppressed,
             baseline_ignored: summary.baseline_ignored,
             baseline_stale: summary.baseline_stale,
+        }
+    }
+}
+
+impl From<&DiffMetadata> for JsonDiffMetadata {
+    fn from(diff: &DiffMetadata) -> Self {
+        Self {
+            base: diff.base.clone(),
+            head: diff.head.clone(),
+            changed_files: diff.changed_files.clone(),
+            changed_ranges: diff.changed_ranges.clone(),
+            base_diagnostic_count: diff.base_diagnostic_count,
+            current_diagnostic_count: diff.current_diagnostic_count,
+            introduced_diagnostic_count: diff.introduced_diagnostic_count,
+            unchanged_diagnostic_count: diff.unchanged_diagnostic_count,
+            scoped_out_diagnostic_count: diff.scoped_out_diagnostic_count,
         }
     }
 }
@@ -141,7 +183,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::model::{Diagnostic, OutputFormat};
+    use crate::model::{Diagnostic, DiffMetadata, OutputFormat};
 
     #[test]
     fn empty_report_has_stable_shape() -> Result<(), Box<dyn std::error::Error>> {
@@ -205,6 +247,50 @@ mod tests {
         assert_eq!(value["summary"]["suppressed"].as_u64(), Some(2));
         assert_eq!(value["summary"]["baseline_ignored"].as_u64(), Some(3));
         assert_eq!(value["summary"]["baseline_stale"].as_u64(), Some(4));
+        Ok(())
+    }
+
+    #[test]
+    fn introduced_only_report_populates_diff() -> Result<(), Box<dyn std::error::Error>> {
+        let diagnostic = Diagnostic::builder(
+            "AXDTEST",
+            "Example diagnostic",
+            Category::Project,
+            Severity::Warn,
+        )
+        .message("Example message")
+        .fingerprint("new-fingerprint")
+        .build();
+        let mut report =
+            DoctorReport::new("/workspace", Profile::Ci, FailOn::Warn, vec![diagnostic]);
+        report.mark_introduced_only(DiffMetadata {
+            base: Some("base-report.json".to_string()),
+            head: None,
+            changed_files: vec![Utf8PathBuf::from("src/main.rs")],
+            changed_ranges: vec![SourceRange::new("src/main.rs", 3, 1, 7, 1, None)],
+            base_diagnostic_count: 4,
+            current_diagnostic_count: 5,
+            introduced_diagnostic_count: 1,
+            unchanged_diagnostic_count: 4,
+            scoped_out_diagnostic_count: 0,
+        });
+
+        let value: Value = serde_json::to_value(JsonReport::from(&report))?;
+
+        assert_eq!(value["mode"].as_str(), Some("introduced-only"));
+        assert_eq!(value["diff"]["base"].as_str(), Some("base-report.json"));
+        assert_eq!(
+            value["diff"]["changed_files"][0].as_str(),
+            Some("src/main.rs")
+        );
+        assert_eq!(
+            value["diff"]["introduced_diagnostic_count"].as_u64(),
+            Some(1)
+        );
+        assert_eq!(
+            value["diagnostics"][0]["fingerprint"].as_str(),
+            Some("new-fingerprint")
+        );
         Ok(())
     }
 

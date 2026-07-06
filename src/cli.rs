@@ -56,6 +56,12 @@ pub struct CheckArgs {
     /// Baseline JSON file.
     #[arg(long)]
     baseline: Option<Utf8PathBuf>,
+    /// Show only diagnostics absent from a base JSON report.
+    #[arg(long, requires = "base_report")]
+    introduced_only: bool,
+    /// Base JSON report for introduced-only comparison.
+    #[arg(long, requires = "introduced_only")]
+    base_report: Option<Utf8PathBuf>,
     /// Write rendered output to a file.
     #[arg(long)]
     output: Option<Utf8PathBuf>,
@@ -258,7 +264,9 @@ fn run_command(cli: Cli) -> DoctorResult<ExitCode> {
 
 fn run_check(args: CheckArgs) -> DoctorResult<ExitCode> {
     let format = args.format.map(OutputFormat::from);
-    let options = check_options_from_scan_args(args.scan, format, args.baseline);
+    let mut options = check_options_from_scan_args(args.scan, format, args.baseline);
+    options.introduced_only = args.introduced_only;
+    options.base_report = args.base_report;
     let run = run_with_config(&options)?;
     let rendered = render_report_with_output_config(&run.report, &run.config.output)?;
     if let Some(output) = args.output {
@@ -675,6 +683,10 @@ fn check_options_from_scan_args(
         format,
         baseline,
         overlays: Vec::new(),
+        introduced_only: false,
+        base_report: None,
+        changed_files: Vec::new(),
+        changed_ranges: Vec::new(),
     }
 }
 

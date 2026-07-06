@@ -6,6 +6,20 @@ Recommended CI command:
 cargo axum-doctor check --profile ci --format json
 ```
 
+To fail only on diagnostics introduced since a saved base report, provide a
+local v1 JSON report from an earlier `check --format json` run:
+
+```bash
+cargo axum-doctor check --profile ci --format json \
+  --introduced-only --base-report axum-doctor-base.json
+```
+
+Introduced-only mode compares diagnostics by stable fingerprint first. Optional
+API-supplied changed-file or changed-range filters are secondary and do not hide
+route diagnostics whose route identity is new. The tool reads the local base
+report file; it does not fetch remote refs or execute project code to compute a
+diff.
+
 For GitHub Code Scanning, emit SARIF:
 
 ```bash
@@ -44,3 +58,5 @@ jobs:
 ```
 
 `check` is static by default and only accepts flags that affect the static scan.
+Introduced-only CI uses the same scanner APIs as `check`; the only additional
+input is the local base JSON report.

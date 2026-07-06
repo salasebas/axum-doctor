@@ -36,9 +36,31 @@ location used by existing consumers. `range` adds start/end positions and the
 source fact that produced the location so editors can draw deterministic
 squiggles.
 
-`diff` is currently `null` for normal check runs. It is reserved for future
-introduced-only reports that compare base and head diagnostics by stable
-fingerprint.
+For normal check runs, `mode` is `check` and `diff` is `null`.
+
+Introduced-only reports are emitted by:
+
+```bash
+cargo axum-doctor check --introduced-only --base-report base-report.json --format json
+```
+
+Introduced-only JSON uses `mode = "introduced-only"` and fills `diff` with:
+
+- `base`: the resolved local base report path,
+- `head`: reserved for future local head metadata and currently `null`,
+- `changed_files`: optional API-supplied secondary changed-file filters,
+- `changed_ranges`: optional API-supplied secondary changed-range filters,
+- `base_diagnostic_count`: diagnostics read from the base report,
+- `current_diagnostic_count`: diagnostics found before introduced-only filtering,
+- `introduced_diagnostic_count`: diagnostics emitted after filtering,
+- `unchanged_diagnostic_count`: current diagnostics with fingerprints already in
+  the base report,
+- `scoped_out_diagnostic_count`: fingerprint-new non-route diagnostics removed
+  by optional changed-file/range filters.
+
+The primary comparison key is each diagnostic `fingerprint`. Changed files and
+ranges are secondary filters only; they do not hide route diagnostics whose
+stable fingerprint contains a new route identity.
 
 SARIF output follows the SARIF 2.1.0 format and uses the same processed
 diagnostic stream and rule metadata as JSON output.
