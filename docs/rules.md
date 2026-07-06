@@ -47,3 +47,16 @@ enabled = true
 severity = "warn"
 confidence = "medium"
 ```
+
+## Rule ID Allocation
+
+Rule IDs are automation keys. Before assigning a new ID, check
+`src/rules/registry.rs` and `docs/rules/` in the target branch.
+
+`AXD0007` is assigned to `Unused suppression`, which reports inline suppression
+directives that did not match any diagnostic in the current run. Do not reuse it
+for config-file validation or other future project checks.
+
+Future config-file validation diagnostics should allocate from an unassigned
+config-range ID, with `AXD7004+` reserved as the current direction unless a
+later registry/docs check chooses a more specific non-colliding ID.
