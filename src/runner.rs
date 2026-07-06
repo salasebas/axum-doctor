@@ -31,13 +31,20 @@ pub struct CheckOptions {
     pub overlays: Vec<FileOverlay>,
 }
 
+/// Internal check result that preserves resolved configuration for CLI rendering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CheckRun {
+    pub report: DoctorReport,
+    pub config: DoctorConfig,
+}
+
 /// Runs the currently registered diagnostics.
 pub fn run(options: &CheckOptions) -> DoctorResult<DoctorReport> {
-    run_with_baseline_application(options, BaselineApplication::Configured)
+    Ok(run_with_config(options)?.report)
 }
 
 pub(crate) fn run_without_baseline(options: &CheckOptions) -> DoctorResult<DoctorReport> {
-    run_with_baseline_application(options, BaselineApplication::Disabled)
+    Ok(run_with_baseline_application(options, BaselineApplication::Disabled)?.report)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,10 +53,15 @@ enum BaselineApplication {
     Disabled,
 }
 
+/// Runs diagnostics and returns the resolved config used for the scan.
+pub(crate) fn run_with_config(options: &CheckOptions) -> DoctorResult<CheckRun> {
+    run_with_baseline_application(options, BaselineApplication::Configured)
+}
+
 fn run_with_baseline_application(
     options: &CheckOptions,
     baseline_application: BaselineApplication,
-) -> DoctorResult<DoctorReport> {
+) -> DoctorResult<CheckRun> {
     let (mut snapshot, config) = build_project_snapshot(options)?;
     let registry = built_in_rules();
     let context = RuleContext {
@@ -90,7 +102,7 @@ fn run_with_baseline_application(
     );
     report.tool.version = VERSION.to_string();
     report.summary = processed.summary;
-    Ok(report)
+    Ok(CheckRun { report, config })
 }
 
 /// Build the static project snapshot used by rules and inspect commands.

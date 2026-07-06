@@ -59,24 +59,25 @@ impl DoctorConfig {
         format: Option<OutputFormat>,
     ) -> DoctorResult<Self> {
         let workspace_root = absolute_path(workspace_root, "workspace root")?;
+        let mut fail_on_explicit = false;
         let mut config = Self {
             origin: ConfigOrigin::workspace(&workspace_root),
             ..Self::default()
         };
         if let Some(path) = find_config_path(&workspace_root, explicit_config)? {
             let file_config = read_config_file(&path)?;
-            config.merge(file_config);
+            fail_on_explicit = file_config.fail_on_explicit;
+            config.merge(file_config.config);
             config.origin = ConfigOrigin::config_file(&workspace_root, &path);
         }
-        config.apply_env_overrides();
+        config.apply_env_overrides(&mut fail_on_explicit);
         if let Some(profile) = profile {
             config.profile = profile;
-            config.fail_on = FailOn::for_profile(profile);
         }
         if let Some(format) = format {
             config.output.format = format;
         }
-        config.apply_profile_defaults();
+        config.apply_profile_defaults(fail_on_explicit);
         Ok(config)
     }
 
@@ -107,19 +108,19 @@ impl DoctorConfig {
         self.resolve_workspace_path(path)
     }
 
-    fn apply_env_overrides(&mut self) {
+    fn apply_env_overrides(&mut self, fail_on_explicit: &mut bool) {
         if let Some(profile) = std::env::var("AXUM_DOCTOR_PROFILE")
             .ok()
             .and_then(|value| parse_profile(&value))
         {
             self.profile = profile;
-            self.fail_on = FailOn::for_profile(profile);
         }
         if let Some(fail_on) = std::env::var("AXUM_DOCTOR_FAIL_ON")
             .ok()
             .and_then(|value| parse_fail_on(&value))
         {
             self.fail_on = fail_on;
+            *fail_on_explicit = true;
         }
         if let Some(format) = std::env::var("AXUM_DOCTOR_FORMAT")
             .ok()
@@ -148,12 +149,9 @@ impl DoctorConfig {
         self.rules.extend(other.rules);
     }
 
-    fn apply_profile_defaults(&mut self) {
-        if self.profile == Profile::Ci && self.fail_on == FailOn::Error {
-            self.fail_on = FailOn::Warn;
-        }
-        if self.profile == Profile::Dev {
-            self.fail_on = FailOn::Error;
+    fn apply_profile_defaults(&mut self, fail_on_explicit: bool) {
+        if !fail_on_explicit {
+            self.fail_on = FailOn::for_profile(self.profile);
         }
     }
 
@@ -480,6 +478,16 @@ impl RuleSeverity {
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct ExplicitFailOn {
+    fail_on: Option<FailOn>,
+}
+
+struct ConfigFile {
+    config: DoctorConfig,
+    fail_on_explicit: bool,
+}
+
 fn find_config_path(
     workspace_root: &Utf8Path,
     explicit_config: Option<&Utf8Path>,
@@ -494,14 +502,23 @@ fn find_config_path(
         .find(|path| path.exists()))
 }
 
-fn read_config_file(path: &Utf8Path) -> DoctorResult<DoctorConfig> {
+fn read_config_file(path: &Utf8Path) -> DoctorResult<ConfigFile> {
     let text = fs::read_to_string(path).map_err(|source| DoctorError::Config {
         message: format!("failed to read config `{path}`"),
         source: Some(source.to_string()),
     })?;
-    toml::from_str(&text).map_err(|source| DoctorError::Config {
+    let explicit =
+        toml::from_str::<ExplicitFailOn>(&text).map_err(|source| DoctorError::Config {
+            message: format!("failed to parse config `{path}`"),
+            source: Some(source.to_string()),
+        })?;
+    let config = toml::from_str(&text).map_err(|source| DoctorError::Config {
         message: format!("failed to parse config `{path}`"),
         source: Some(source.to_string()),
+    })?;
+    Ok(ConfigFile {
+        config,
+        fail_on_explicit: explicit.fail_on.is_some(),
     })
 }
 

@@ -89,6 +89,215 @@ fn cli_json_reports_axum_findings() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn output_format_uses_config_when_cli_format_absent() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("cli_smoke_axum_findings")?;
+    let manifest = fixture.path().join("Cargo.toml");
+    fs::write(
+        fixture.path().join("axum-doctor.toml"),
+        r#"version = 1
+
+[output]
+format = "json"
+"#,
+    )?;
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .env_remove("AXUM_DOCTOR_FORMAT")
+        .output()?;
+
+    assert!(!output.status.success());
+    let value = parse_json_stdout(output)?;
+    assert_json_diagnostic_id(&value, "AXD3005")?;
+    Ok(())
+}
+
+#[test]
+fn output_format_uses_env_when_cli_format_absent() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("cli_smoke_axum_findings")?;
+    let manifest = fixture.path().join("Cargo.toml");
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .env("AXUM_DOCTOR_FORMAT", "json")
+        .output()?;
+
+    assert!(!output.status.success());
+    let value = parse_json_stdout(output)?;
+    assert_json_diagnostic_id(&value, "AXD3005")?;
+    Ok(())
+}
+
+#[test]
+fn output_format_cli_human_overrides_config_and_env_json() -> Result<(), Box<dyn std::error::Error>>
+{
+    let fixture = copy_fixture("cli_smoke_axum_findings")?;
+    let manifest = fixture.path().join("Cargo.toml");
+    fs::write(
+        fixture.path().join("axum-doctor.toml"),
+        r#"version = 1
+
+[output]
+format = "json"
+"#,
+    )?;
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--format")
+        .arg("human")
+        .env("AXUM_DOCTOR_FORMAT", "json")
+        .output()?;
+
+    assert!(!output.status.success());
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(stdout.starts_with("axum-doctor "));
+    assert!(serde_json::from_str::<serde_json::Value>(&stdout).is_err());
+    Ok(())
+}
+
+#[test]
+fn fail_on_ci_profile_defaults_to_warn_when_not_explicit() -> Result<(), Box<dyn std::error::Error>>
+{
+    let fixture = copy_fixture("cli_smoke_axum_findings")?;
+    let manifest = fixture.path().join("Cargo.toml");
+    fs::write(
+        fixture.path().join("axum-doctor.toml"),
+        r#"version = 1
+profile = "ci"
+
+[output]
+format = "json"
+"#,
+    )?;
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .env_remove("AXUM_DOCTOR_PROFILE")
+        .env_remove("AXUM_DOCTOR_FAIL_ON")
+        .env_remove("AXUM_DOCTOR_FORMAT")
+        .output()?;
+
+    assert!(!output.status.success());
+    let value = parse_json_stdout(output)?;
+    assert_eq!(value["profile"].as_str(), Some("ci"));
+    assert_eq!(value["fail_on"].as_str(), Some("warn"));
+    Ok(())
+}
+
+#[test]
+fn fail_on_explicit_config_survives_ci_profile_default() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("cli_smoke_axum_findings")?;
+    let manifest = fixture.path().join("Cargo.toml");
+    fs::write(
+        fixture.path().join("axum-doctor.toml"),
+        r#"version = 1
+profile = "ci"
+fail_on = "error"
+
+[output]
+format = "json"
+"#,
+    )?;
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .env_remove("AXUM_DOCTOR_PROFILE")
+        .env_remove("AXUM_DOCTOR_FAIL_ON")
+        .env_remove("AXUM_DOCTOR_FORMAT")
+        .output()?;
+
+    assert!(!output.status.success());
+    let value = parse_json_stdout(output)?;
+    assert_eq!(value["profile"].as_str(), Some("ci"));
+    assert_eq!(value["fail_on"].as_str(), Some("error"));
+    Ok(())
+}
+
+#[test]
+fn fail_on_env_survives_ci_profile_default() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("cli_smoke_axum_findings")?;
+    let manifest = fixture.path().join("Cargo.toml");
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .env("AXUM_DOCTOR_PROFILE", "ci")
+        .env("AXUM_DOCTOR_FAIL_ON", "error")
+        .env("AXUM_DOCTOR_FORMAT", "json")
+        .output()?;
+
+    assert!(!output.status.success());
+    let value = parse_json_stdout(output)?;
+    assert_eq!(value["profile"].as_str(), Some("ci"));
+    assert_eq!(value["fail_on"].as_str(), Some("error"));
+    Ok(())
+}
+
+#[test]
+fn max_warnings_zero_fails_on_one_warning() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("permissive_cors")?;
+    let manifest = fixture.path().join("Cargo.toml");
+    fs::write(
+        fixture.path().join("axum-doctor.toml"),
+        one_warning_max_warnings_config(0),
+    )?;
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .env_remove("AXUM_DOCTOR_FORMAT")
+        .output()?;
+
+    assert!(!output.status.success());
+    let value = parse_json_stdout(output)?;
+    assert_eq!(value["summary"]["warn"].as_u64(), Some(1));
+    assert_eq!(value["summary"]["error"].as_u64(), Some(0));
+    assert_eq!(value["fail_on"].as_str(), Some("error"));
+    Ok(())
+}
+
+#[test]
+fn max_warnings_exact_count_passes() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("permissive_cors")?;
+    let manifest = fixture.path().join("Cargo.toml");
+    fs::write(
+        fixture.path().join("axum-doctor.toml"),
+        one_warning_max_warnings_config(1),
+    )?;
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .env_remove("AXUM_DOCTOR_FORMAT")
+        .output()?;
+
+    assert!(
+        output.status.success(),
+        "max_warnings exact count should pass: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value = parse_json_stdout(output)?;
+    assert_eq!(value["summary"]["warn"].as_u64(), Some(1));
+    assert_eq!(value["summary"]["error"].as_u64(), Some(0));
+    assert_eq!(value["fail_on"].as_str(), Some("error"));
+    Ok(())
+}
+
+#[test]
 fn check_rejects_removed_deep_flag() -> Result<(), Box<dyn std::error::Error>> {
     let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
         .arg("check")
@@ -1124,6 +1333,46 @@ fn parse_json_stdout(
     }
     let stdout = String::from_utf8(output.stdout)?;
     Ok(serde_json::from_str(&stdout)?)
+}
+
+fn assert_json_diagnostic_id(
+    value: &serde_json::Value,
+    expected_id: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let diagnostics = value["diagnostics"]
+        .as_array()
+        .ok_or("diagnostics should be an array")?;
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.get("id").and_then(serde_json::Value::as_str) == Some(expected_id)
+        }),
+        "missing diagnostic id {expected_id}"
+    );
+    Ok(())
+}
+
+fn one_warning_max_warnings_config(max_warnings: usize) -> String {
+    format!(
+        r#"version = 1
+profile = "prod"
+fail_on = "error"
+max_warnings = {max_warnings}
+
+[output]
+format = "json"
+
+[rules]
+AXD0005 = "off"
+AXD2001 = "off"
+AXD2007 = "off"
+AXD3001 = "off"
+AXD3002 = "off"
+AXD3003 = "off"
+AXD3004 = "off"
+AXD3005 = "warn"
+AXD4001 = "off"
+"#
+    )
 }
 
 fn copy_fixture(name: &str) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
