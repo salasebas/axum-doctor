@@ -35,6 +35,10 @@ AXD1003 = "warn"
 AXD9001 = "error"
 ```
 
+Configured rule IDs are validated against the built-in registry. Unknown IDs
+fail as configuration errors instead of using AXD0007, which remains the unused
+suppression rule.
+
 Detailed rule overrides are also supported:
 
 ```toml

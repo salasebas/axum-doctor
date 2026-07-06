@@ -41,6 +41,136 @@ AXD3005 = "off"
 }
 
 #[test]
+fn config_rejects_unsupported_version_with_path() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("minimal_ok")?;
+    let manifest = fixture.path().join("Cargo.toml");
+    let config = fixture.path().join("bad-version.toml");
+    fs::write(&config, "version = 2\n")?;
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--config")
+        .arg(&config)
+        .output()?;
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(stderr.contains("unsupported config version `2`"));
+    assert!(stderr.contains("bad-version.toml"));
+    Ok(())
+}
+
+#[test]
+fn config_rejects_unknown_top_level_field_without_raw_toml(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("minimal_ok")?;
+    let manifest = fixture.path().join("Cargo.toml");
+    let config = fixture.path().join("bad-field.toml");
+    fs::write(
+        &config,
+        r#"version = 1
+mystery_token = "SHOULD_NOT_RENDER"
+"#,
+    )?;
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--config")
+        .arg(&config)
+        .output()?;
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(stderr.contains("mystery_token"));
+    assert!(stderr.contains("bad-field.toml"));
+    assert!(!stderr.contains("SHOULD_NOT_RENDER"));
+    Ok(())
+}
+
+#[test]
+fn config_rejects_unknown_rule_id_without_axd0007() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("minimal_ok")?;
+    let manifest = fixture.path().join("Cargo.toml");
+    let config = fixture.path().join("bad-rule.toml");
+    fs::write(
+        &config,
+        r#"version = 1
+
+[rules]
+AXD9999 = "warn"
+"#,
+    )?;
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--config")
+        .arg(&config)
+        .output()?;
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(stderr.contains("unknown rule id `AXD9999`"));
+    assert!(stderr.contains("bad-rule.toml"));
+    assert!(!stderr.contains("AXD0007"));
+    Ok(())
+}
+
+#[test]
+fn config_rejects_reserved_sections() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("minimal_ok")?;
+    let manifest = fixture.path().join("Cargo.toml");
+    let extensions_config = fixture.path().join("reserved-extensions.toml");
+    fs::write(
+        &extensions_config,
+        r#"version = 1
+
+[extensions]
+secret = "SHOULD_NOT_RENDER"
+"#,
+    )?;
+
+    let extensions_output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--config")
+        .arg(&extensions_config)
+        .output()?;
+    assert_eq!(extensions_output.status.code(), Some(2));
+    let extensions_stderr = String::from_utf8(extensions_output.stderr)?;
+    assert!(extensions_stderr.contains("reserved config section `[extensions]`"));
+    assert!(!extensions_stderr.contains("SHOULD_NOT_RENDER"));
+
+    let packages_config = fixture.path().join("package-overrides.toml");
+    fs::write(
+        &packages_config,
+        r#"version = 1
+
+[packages.api]
+profile = "ci"
+"#,
+    )?;
+
+    let packages_output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("check")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--config")
+        .arg(&packages_config)
+        .output()?;
+    assert_eq!(packages_output.status.code(), Some(2));
+    let packages_stderr = String::from_utf8(packages_output.stderr)?;
+    assert!(packages_stderr.contains("package override config section `[packages]`"));
+    Ok(())
+}
+
+#[test]
 fn reports_no_axum_workspace() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("no_axum")?;
     let report = run_check(&ScanOptions {
@@ -345,6 +475,64 @@ fn inspect_public_api_lists_facade_symbols() -> Result<(), Box<dyn std::error::E
     assert!(!stdout.contains("SourceIndex"));
     assert!(!stdout.contains("build_project_snapshot"));
     assert!(!stdout.contains("route_index"));
+    Ok(())
+}
+
+#[test]
+fn inspect_config_prints_effective_config() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("permissive_cors")?;
+    let manifest = fixture.path().join("Cargo.toml");
+    let config = fixture.path().join("axum-doctor.toml");
+    fs::write(
+        &config,
+        r#"version = 1
+profile = "prod"
+include_low_confidence = true
+max_warnings = 3
+
+[paths]
+include = ["src/main.rs"]
+exclude = ["target/**", "generated/**"]
+
+[baseline]
+enabled = true
+file = "config/baseline.json"
+
+[rules.AXD3005]
+enabled = false
+severity = "off"
+confidence = "low"
+"#,
+    )?;
+
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("inspect")
+        .arg("config")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--profile")
+        .arg("ci")
+        .output()?;
+
+    assert!(
+        output.status.success(),
+        "inspect config failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(stdout.contains(&format!("origin: {}", config.display())));
+    assert!(stdout.contains("profile: ci"));
+    assert!(stdout.contains("fail_on: warn"));
+    assert!(stdout.contains("include_low_confidence: true"));
+    assert!(stdout.contains("max_warnings: 3"));
+    assert!(stdout.contains("paths.include: [src/main.rs]"));
+    assert!(stdout.contains("paths.exclude: [target/**, generated/**]"));
+    assert!(stdout.contains("baseline.enabled: true"));
+    assert!(stdout.contains(&format!(
+        "baseline.file: {}",
+        fixture.path().join("config/baseline.json").display()
+    )));
+    assert!(stdout.contains("AXD3005: enabled=false severity=off confidence=low"));
     Ok(())
 }
 
