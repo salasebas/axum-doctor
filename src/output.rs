@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use serde_json::json;
 
+use crate::config::OutputConfig;
 use crate::model::{DoctorReport, OutputFormat, Severity};
 use crate::report_schema::JsonReport;
 use crate::rule::RuleMetadata;
@@ -10,8 +11,20 @@ use crate::{DoctorError, DoctorResult};
 
 /// Render a report in the requested format.
 pub fn render_report(report: &DoctorReport, format: OutputFormat) -> DoctorResult<String> {
-    match format {
-        OutputFormat::Human => Ok(render_human(report)),
+    let output = OutputConfig {
+        format,
+        ..OutputConfig::default()
+    };
+    render_report_with_output_config(report, &output)
+}
+
+/// Render a report using resolved output configuration.
+pub(crate) fn render_report_with_output_config(
+    report: &DoctorReport,
+    output: &OutputConfig,
+) -> DoctorResult<String> {
+    match output.format {
+        OutputFormat::Human => Ok(render_human(report, output)),
         OutputFormat::Json => {
             serde_json::to_string_pretty(&JsonReport::from(report)).map_err(|source| {
                 DoctorError::Internal {
@@ -57,7 +70,7 @@ pub fn render_rule_catalog_sarif<'a>(
     })
 }
 
-fn render_human(report: &DoctorReport) -> String {
+fn render_human(report: &DoctorReport, output_config: &OutputConfig) -> String {
     let mut output = String::new();
     output.push_str(&format!("axum-doctor {}\n", report.tool.version));
     output.push_str(&format!("workspace: {}\n", report.workspace_root));
@@ -88,7 +101,9 @@ fn render_human(report: &DoctorReport) -> String {
             ));
         }
         output.push_str(&format!("   = {}\n", diagnostic.message));
-        output.push_str(&format!("   = confidence: {:?}\n", diagnostic.confidence));
+        if output_config.show_confidence {
+            output.push_str(&format!("   = confidence: {:?}\n", diagnostic.confidence));
+        }
         for evidence in &diagnostic.evidence {
             output.push_str(&format!(
                 "   = evidence({}): {}\n",
@@ -100,6 +115,11 @@ fn render_human(report: &DoctorReport) -> String {
         }
         if let Some(fix) = &diagnostic.suggested_fix {
             output.push_str(&format!("   = suggested fix: {fix}\n"));
+        }
+        if let Some(docs_url) = &diagnostic.docs_url {
+            if output_config.show_rule_docs {
+                output.push_str(&format!("   = docs: {docs_url}\n"));
+            }
         }
         output.push('\n');
     }
@@ -213,5 +233,60 @@ fn sarif_level(severity: Severity) -> &'static str {
         Severity::Info => "note",
         Severity::Warn => "warning",
         Severity::Error | Severity::Critical => "error",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ColorChoice;
+    use crate::model::{Category, Confidence, Diagnostic, FailOn, Profile};
+
+    #[test]
+    fn render_human_hides_confidence_when_configured() -> Result<(), Box<dyn std::error::Error>> {
+        let report = report_with_documented_diagnostic();
+        let output = OutputConfig {
+            format: OutputFormat::Human,
+            color: ColorChoice::Auto,
+            show_confidence: false,
+            show_rule_docs: true,
+        };
+
+        let rendered = render_report_with_output_config(&report, &output)?;
+
+        assert!(!rendered.contains("confidence:"));
+        assert!(rendered.contains("docs: https://example.test/rules/AXDTEST"));
+        Ok(())
+    }
+
+    #[test]
+    fn render_human_hides_rule_docs_when_configured() -> Result<(), Box<dyn std::error::Error>> {
+        let report = report_with_documented_diagnostic();
+        let output = OutputConfig {
+            format: OutputFormat::Human,
+            color: ColorChoice::Auto,
+            show_confidence: true,
+            show_rule_docs: false,
+        };
+
+        let rendered = render_report_with_output_config(&report, &output)?;
+
+        assert!(rendered.contains("confidence: Medium"));
+        assert!(!rendered.contains("docs: https://example.test/rules/AXDTEST"));
+        Ok(())
+    }
+
+    fn report_with_documented_diagnostic() -> DoctorReport {
+        let diagnostic = Diagnostic::builder(
+            "AXDTEST",
+            "Example diagnostic",
+            Category::Project,
+            Severity::Warn,
+        )
+        .confidence(Confidence::Medium)
+        .message("Example message")
+        .docs_url("https://example.test/rules/AXDTEST")
+        .build();
+        DoctorReport::new("/workspace", Profile::Prod, FailOn::Error, vec![diagnostic])
     }
 }

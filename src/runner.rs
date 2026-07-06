@@ -31,8 +31,20 @@ pub struct CheckOptions {
     pub overlays: Vec<FileOverlay>,
 }
 
+/// Internal check result that preserves resolved configuration for CLI rendering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CheckRun {
+    pub report: DoctorReport,
+    pub config: DoctorConfig,
+}
+
 /// Runs the currently registered diagnostics.
 pub fn run(options: &CheckOptions) -> DoctorResult<DoctorReport> {
+    Ok(run_with_config(options)?.report)
+}
+
+/// Runs diagnostics and returns the resolved config used for the scan.
+pub(crate) fn run_with_config(options: &CheckOptions) -> DoctorResult<CheckRun> {
     let (mut snapshot, config) = build_project_snapshot(options)?;
     let registry = built_in_rules();
     let context = RuleContext {
@@ -68,7 +80,7 @@ pub fn run(options: &CheckOptions) -> DoctorResult<DoctorReport> {
     );
     report.tool.version = VERSION.to_string();
     report.summary = processed.summary;
-    Ok(report)
+    Ok(CheckRun { report, config })
 }
 
 /// Build the static project snapshot used by rules and inspect commands.
