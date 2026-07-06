@@ -7,8 +7,8 @@ use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use crate::baseline::{
     compare_baseline, prune_baseline, read_baseline, write_baseline, write_baseline_file,
 };
-use crate::config::{default_config_toml, DoctorConfig};
-use crate::model::{OutputFormat, Profile};
+use crate::config::{default_config_toml, DoctorConfig, RuleConfig, RuleSeverity};
+use crate::model::{Confidence, FailOn, OutputFormat, Profile};
 use crate::output::{render_report_with_output_config, render_rule_catalog_sarif};
 use crate::rules::built_in_rules;
 use crate::runner::{build_project_snapshot, run_with_config, run_without_baseline, CheckOptions};
@@ -169,6 +169,8 @@ struct InspectArgs {
 
 #[derive(Debug, Subcommand)]
 enum InspectCommand {
+    /// Show resolved effective configuration.
+    Config(ScanArgs),
     /// Show inferred Axum routes.
     Routes(ScanArgs),
     /// Show Rust modules and imports used by static resolution.
@@ -499,10 +501,53 @@ fn resolve_baseline_path_from_options(
 
 fn run_inspect(args: InspectArgs) -> DoctorResult<ExitCode> {
     match args.command {
+        InspectCommand::Config(check) => inspect_config(check),
         InspectCommand::Routes(check) => inspect_routes(check),
         InspectCommand::Modules(check) => inspect_modules(check),
         InspectCommand::Deps(check) => inspect_deps(check),
         InspectCommand::PublicApi => inspect_public_api(),
+    }
+}
+
+fn inspect_config(args: ScanArgs) -> DoctorResult<ExitCode> {
+    let discover_options = discover_options_from_scan_args(&args);
+    let (workspace, _) = discover_workspace(&discover_options)?;
+    let config = DoctorConfig::load(
+        &workspace.root,
+        args.config.as_deref(),
+        args.profile.map(Profile::from),
+        None,
+    )?;
+    print_config(&config);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn print_config(config: &DoctorConfig) {
+    match &config.origin.config_file {
+        Some(path) => println!("origin: {path}"),
+        None => println!("origin: workspace defaults"),
+    }
+    println!("workspace_root: {}", config.origin.workspace_root);
+    println!("config_dir: {}", config.origin.config_dir);
+    println!("profile: {}", config.profile.as_str());
+    println!("fail_on: {}", format_fail_on(config.fail_on));
+    println!("respect_gitignore: {}", config.respect_gitignore);
+    println!("include_low_confidence: {}", config.include_low_confidence);
+    println!("max_warnings: {}", format_max_warnings(config.max_warnings));
+    println!("paths.include: {}", format_list(&config.paths.include));
+    println!("paths.exclude: {}", format_list(&config.paths.exclude));
+    println!("baseline.enabled: {}", config.baseline.enabled);
+    println!(
+        "baseline.file: {}",
+        config.resolve_config_path(&config.baseline.file)
+    );
+    if config.rules.is_empty() {
+        println!("rules: []");
+    } else {
+        println!("rules:");
+        for (rule_id, rule) in &config.rules {
+            println!("  {rule_id}: {}", format_rule_config(rule));
+        }
     }
 }
 
@@ -675,6 +720,81 @@ fn check_options_from_scan_args(
         format,
         baseline,
         overlays: Vec::new(),
+    }
+}
+
+fn discover_options_from_scan_args(args: &ScanArgs) -> DiscoverOptions {
+    DiscoverOptions {
+        manifest_path: args.manifest_path.clone(),
+        package: args.package.clone(),
+        workspace: args.workspace,
+        all: args.all,
+        exclude: args.exclude.clone(),
+    }
+}
+
+fn format_max_warnings(value: Option<usize>) -> String {
+    match value {
+        Some(value) => value.to_string(),
+        None => "unlimited".to_string(),
+    }
+}
+
+fn format_rule_config(rule: &RuleConfig) -> String {
+    format!(
+        "enabled={} severity={} confidence={}",
+        format_optional_bool(rule.enabled),
+        format_optional_rule_severity(rule.severity),
+        format_optional_confidence(rule.confidence)
+    )
+}
+
+fn format_optional_bool(value: Option<bool>) -> String {
+    match value {
+        Some(value) => value.to_string(),
+        None => "default".to_string(),
+    }
+}
+
+fn format_optional_rule_severity(value: Option<RuleSeverity>) -> String {
+    match value {
+        Some(value) => format_rule_severity(value).to_string(),
+        None => "default".to_string(),
+    }
+}
+
+fn format_optional_confidence(value: Option<Confidence>) -> String {
+    match value {
+        Some(value) => format_confidence(value).to_string(),
+        None => "default".to_string(),
+    }
+}
+
+fn format_rule_severity(value: RuleSeverity) -> &'static str {
+    match value {
+        RuleSeverity::Off => "off",
+        RuleSeverity::Info => "info",
+        RuleSeverity::Warn => "warn",
+        RuleSeverity::Error => "error",
+        RuleSeverity::Critical => "critical",
+    }
+}
+
+fn format_confidence(value: Confidence) -> &'static str {
+    match value {
+        Confidence::Low => "low",
+        Confidence::Medium => "medium",
+        Confidence::High => "high",
+    }
+}
+
+fn format_fail_on(value: FailOn) -> &'static str {
+    match value {
+        FailOn::Off => "off",
+        FailOn::Info => "info",
+        FailOn::Warn => "warn",
+        FailOn::Error => "error",
+        FailOn::Critical => "critical",
     }
 }
 

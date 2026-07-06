@@ -5,6 +5,8 @@ use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::model::{Confidence, FailOn, OutputFormat, Profile, Severity};
+use crate::rule::RuleRegistry;
+use crate::rules::built_in_rules;
 use crate::{DoctorError, DoctorResult};
 
 /// User configuration for a doctor run.
@@ -60,6 +62,7 @@ impl DoctorConfig {
     ) -> DoctorResult<Self> {
         let workspace_root = absolute_path(workspace_root, "workspace root")?;
         let mut fail_on_explicit = false;
+        let mut raw_config = None;
         let mut config = Self {
             origin: ConfigOrigin::workspace(&workspace_root),
             ..Self::default()
@@ -69,6 +72,7 @@ impl DoctorConfig {
             fail_on_explicit = file_config.fail_on_explicit;
             config.merge(file_config.config);
             config.origin = ConfigOrigin::config_file(&workspace_root, &path);
+            raw_config = Some((path, file_config.raw));
         }
         config.apply_env_overrides(&mut fail_on_explicit);
         if let Some(profile) = profile {
@@ -78,6 +82,7 @@ impl DoctorConfig {
             config.output.format = format;
         }
         config.apply_profile_defaults(fail_on_explicit);
+        validate_config(&config, raw_config.as_ref())?;
         Ok(config)
     }
 
@@ -486,6 +491,7 @@ struct ExplicitFailOn {
 struct ConfigFile {
     config: DoctorConfig,
     fail_on_explicit: bool,
+    raw: toml::Table,
 }
 
 fn find_config_path(
@@ -507,6 +513,10 @@ fn read_config_file(path: &Utf8Path) -> DoctorResult<ConfigFile> {
         message: format!("failed to read config `{path}`"),
         source: Some(source.to_string()),
     })?;
+    let raw = toml::from_str(&text).map_err(|source| DoctorError::Config {
+        message: format!("failed to parse config `{path}`"),
+        source: Some(source.to_string()),
+    })?;
     let explicit =
         toml::from_str::<ExplicitFailOn>(&text).map_err(|source| DoctorError::Config {
             message: format!("failed to parse config `{path}`"),
@@ -519,7 +529,177 @@ fn read_config_file(path: &Utf8Path) -> DoctorResult<ConfigFile> {
     Ok(ConfigFile {
         config,
         fail_on_explicit: explicit.fail_on.is_some(),
+        raw,
     })
+}
+
+const TOP_LEVEL_FIELDS: &[&str] = &[
+    "version",
+    "profile",
+    "fail_on",
+    "respect_gitignore",
+    "include_low_confidence",
+    "max_warnings",
+    "project",
+    "paths",
+    "detect",
+    "output",
+    "baseline",
+    "suppression",
+    "rules",
+];
+const PROJECT_FIELDS: &[&str] = &[
+    "app_type",
+    "runtime",
+    "behind_proxy",
+    "uses_browser_clients",
+];
+const PATHS_FIELDS: &[&str] = &["include", "exclude"];
+const DETECT_FIELDS: &[&str] = &[
+    "axum_app_roots",
+    "state_types",
+    "auth_extractors",
+    "auth_middleware",
+    "public_paths",
+    "health_paths",
+    "readiness_paths",
+    "metrics_paths",
+];
+const OUTPUT_FIELDS: &[&str] = &["format", "color", "show_confidence", "show_rule_docs"];
+const BASELINE_FIELDS: &[&str] = &["file", "enabled"];
+const SUPPRESSION_FIELDS: &[&str] = &["require_reason", "show_suppressions"];
+const RULE_FIELDS: &[&str] = &["enabled", "severity", "confidence"];
+
+fn validate_config(
+    config: &DoctorConfig,
+    raw_config: Option<&(Utf8PathBuf, toml::Table)>,
+) -> DoctorResult<()> {
+    let origin = config
+        .origin
+        .config_file
+        .as_deref()
+        .unwrap_or(&config.origin.workspace_root);
+    if config.version != 1 {
+        return Err(config_error(format!(
+            "unsupported config version `{}` in `{origin}`; supported version is `1`",
+            config.version
+        )));
+    }
+
+    let registry = built_in_rules();
+    if let Some((path, table)) = raw_config {
+        validate_raw_config(path, table, &registry)?;
+    }
+    for rule_id in config.rules.keys() {
+        validate_rule_id(origin, rule_id, &registry)?;
+    }
+    Ok(())
+}
+
+fn validate_raw_config(
+    path: &Utf8Path,
+    table: &toml::Table,
+    registry: &RuleRegistry,
+) -> DoctorResult<()> {
+    validate_top_level_fields(path, table)?;
+    validate_nested_table(path, table, "project", PROJECT_FIELDS)?;
+    validate_nested_table(path, table, "paths", PATHS_FIELDS)?;
+    validate_nested_table(path, table, "detect", DETECT_FIELDS)?;
+    validate_nested_table(path, table, "output", OUTPUT_FIELDS)?;
+    validate_nested_table(path, table, "baseline", BASELINE_FIELDS)?;
+    validate_nested_table(path, table, "suppression", SUPPRESSION_FIELDS)?;
+    validate_rules(path, table, registry)?;
+    Ok(())
+}
+
+fn validate_top_level_fields(path: &Utf8Path, table: &toml::Table) -> DoctorResult<()> {
+    for key in table.keys() {
+        match key.as_str() {
+            "deep" => {
+                return Err(config_error(format!(
+                    "deprecated config field `deep` in `{path}` is not supported; remove it"
+                )));
+            }
+            "extensions" => {
+                return Err(config_error(format!(
+                    "reserved config section `[extensions]` in `{path}` is not supported yet"
+                )));
+            }
+            "package" | "packages" => {
+                return Err(config_error(format!(
+                    "package override config section `[{key}]` in `{path}` is not supported yet"
+                )));
+            }
+            _ if !TOP_LEVEL_FIELDS.contains(&key.as_str()) => {
+                return Err(config_error(format!(
+                    "unknown config field `{key}` in `{path}`"
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn validate_nested_table(
+    path: &Utf8Path,
+    root: &toml::Table,
+    section: &str,
+    known_fields: &[&str],
+) -> DoctorResult<()> {
+    if let Some(table) = root.get(section).and_then(toml::Value::as_table) {
+        validate_known_table_fields(path, section, table, known_fields)?;
+    }
+    Ok(())
+}
+
+fn validate_rules(
+    path: &Utf8Path,
+    root: &toml::Table,
+    registry: &RuleRegistry,
+) -> DoctorResult<()> {
+    let Some(rules) = root.get("rules").and_then(toml::Value::as_table) else {
+        return Ok(());
+    };
+    for (rule_id, value) in rules {
+        validate_rule_id(path, rule_id, registry)?;
+        if let Some(table) = value.as_table() {
+            validate_known_table_fields(path, &format!("rules.{rule_id}"), table, RULE_FIELDS)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_known_table_fields(
+    path: &Utf8Path,
+    prefix: &str,
+    table: &toml::Table,
+    known_fields: &[&str],
+) -> DoctorResult<()> {
+    for key in table.keys() {
+        if !known_fields.contains(&key.as_str()) {
+            return Err(config_error(format!(
+                "unknown config field `{prefix}.{key}` in `{path}`"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_rule_id(path: &Utf8Path, rule_id: &str, registry: &RuleRegistry) -> DoctorResult<()> {
+    if registry.find(rule_id).is_some() {
+        return Ok(());
+    }
+    Err(config_error(format!(
+        "unknown rule id `{rule_id}` in config `{path}`; run `cargo axum-doctor rules` to list supported rules"
+    )))
+}
+
+fn config_error(message: String) -> DoctorError {
+    DoctorError::Config {
+        message,
+        source: None,
+    }
 }
 
 fn parse_profile(value: &str) -> Option<Profile> {
@@ -598,4 +778,111 @@ uses_browser_clients = false
 "#,
         profile.as_str()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    #[test]
+    fn config_validation_rejects_unsupported_version() -> Result<(), Box<dyn std::error::Error>> {
+        let message = config_error_message("version = 2\n")?;
+
+        assert!(message.contains("unsupported config version `2`"));
+        assert!(message.contains("supported version is `1`"));
+        Ok(())
+    }
+
+    #[test]
+    fn config_validation_rejects_unknown_top_level_field() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let message = config_error_message(
+            r#"version = 1
+mystery_token = "SHOULD_NOT_RENDER"
+"#,
+        )?;
+
+        assert!(message.contains("mystery_token"));
+        assert!(!message.contains("SHOULD_NOT_RENDER"));
+        Ok(())
+    }
+
+    #[test]
+    fn config_validation_rejects_unknown_nested_field() -> Result<(), Box<dyn std::error::Error>> {
+        let message = config_error_message(
+            r#"version = 1
+
+[output]
+formatter = "json"
+"#,
+        )?;
+
+        assert!(message.contains("output.formatter"));
+        Ok(())
+    }
+
+    #[test]
+    fn config_validation_rejects_unknown_rule_id() -> Result<(), Box<dyn std::error::Error>> {
+        let message = config_error_message(
+            r#"version = 1
+
+[rules]
+AXD9999 = "warn"
+"#,
+        )?;
+
+        assert!(message.contains("unknown rule id `AXD9999`"));
+        assert!(!message.contains("AXD0007"));
+        Ok(())
+    }
+
+    #[test]
+    fn config_validation_rejects_reserved_sections() -> Result<(), Box<dyn std::error::Error>> {
+        let extensions = config_error_message(
+            r#"version = 1
+
+[extensions]
+secret = "SHOULD_NOT_RENDER"
+"#,
+        )?;
+        assert!(extensions.contains("reserved config section `[extensions]`"));
+        assert!(!extensions.contains("SHOULD_NOT_RENDER"));
+
+        let packages = config_error_message(
+            r#"version = 1
+
+[packages.api]
+profile = "ci"
+"#,
+        )?;
+        assert!(packages.contains("package override config section `[packages]`"));
+        Ok(())
+    }
+
+    fn config_error_message(text: &str) -> Result<String, Box<dyn std::error::Error>> {
+        let result = load_config(text)?;
+        match result {
+            Ok(_) => Err(std::io::Error::other("config should fail validation").into()),
+            Err(error) => {
+                assert_eq!(error.exit_code(), 2);
+                Ok(error.to_string())
+            }
+        }
+    }
+
+    fn load_config(
+        text: &str,
+    ) -> Result<Result<DoctorConfig, DoctorError>, Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        fs::write(directory.path().join("axum-doctor.toml"), text)?;
+        let workspace_root = utf8_path(directory.path().to_path_buf())?;
+        Ok(DoctorConfig::load(&workspace_root, None, None, None))
+    }
+
+    fn utf8_path(path: PathBuf) -> Result<Utf8PathBuf, Box<dyn std::error::Error>> {
+        Utf8PathBuf::from_path_buf(path)
+            .map_err(|path| format!("path is not UTF-8: {}", path.display()).into())
+    }
 }

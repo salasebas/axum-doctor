@@ -71,6 +71,40 @@ failure gate because there is no separate CLI `fail_on` flag.
 non-zero only when the number of warning diagnostics is greater than the
 configured value. Exactly the configured number of warnings is allowed.
 
+## Validation
+
+Config files are validated before source scanning starts. Unsupported schema
+versions, unknown top-level fields, unknown nested section fields, and unknown
+rule IDs fail as configuration errors with exit code 2. Error messages include
+the config path and the specific field or rule ID, but they do not print the
+full TOML source.
+
+Only `version = 1` is supported. Missing fields use documented defaults, but
+typoed fields are rejected instead of being ignored.
+
+`[extensions]` is reserved for future integrations and is rejected for now.
+Package override tables such as `[packages.<name>]` are also rejected until
+package-specific semantics are implemented.
+
+Rule IDs under `[rules]` and `[rules.<id>]` must match a built-in rule listed by
+`cargo axum-doctor rules`. Unknown rule IDs are config errors; they are not
+reported as AXD0007, which is reserved for unused suppression metadata.
+
+## Inspecting Effective Config
+
+Use `inspect config` to print the resolved effective config without raw source
+text:
+
+```bash
+cargo axum-doctor inspect config
+cargo axum-doctor inspect config --manifest-path crates/api/Cargo.toml
+cargo axum-doctor inspect config --config ./ci/axum-doctor.toml --profile ci
+```
+
+The output includes the origin path, workspace and config roots, effective
+profile, failure threshold, low-confidence setting, warning cap, path filters,
+resolved baseline path, and rule override values.
+
 ## Path Resolution
 
 Relative `--config` paths are resolved from the current process directory before
