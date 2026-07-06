@@ -1,5 +1,6 @@
 use std::fs;
 use std::process::ExitCode;
+use std::time::Instant;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
@@ -9,7 +10,10 @@ use crate::baseline::{
 };
 use crate::config::{default_config_toml, DoctorConfig, RuleConfig, RuleSeverity};
 use crate::model::{Confidence, FailOn, OutputFormat, Profile};
-use crate::output::{render_report_with_output_config, render_rule_catalog_sarif};
+use crate::output::{
+    render_github_annotations, render_report_with_runtime_options, render_rule_catalog_sarif,
+    RenderOptions, VerboseMetrics,
+};
 use crate::rules::built_in_rules;
 use crate::runner::{build_project_snapshot, run_with_config, run_without_baseline, CheckOptions};
 use crate::workspace::{discover_workspace, DiscoverOptions};
@@ -53,9 +57,30 @@ pub struct CheckArgs {
     /// Output format.
     #[arg(long, value_enum)]
     format: Option<FormatArg>,
+    /// Exit threshold for diagnostics.
+    #[arg(long, value_enum)]
+    fail_on: Option<FailOnArg>,
+    /// Allow up to this many warning diagnostics before failing.
+    #[arg(long)]
+    max_warnings: Option<usize>,
+    /// Include low-confidence diagnostics.
+    #[arg(long)]
+    include_low_confidence: bool,
+    /// Show diagnostics that match inline suppressions.
+    #[arg(long)]
+    show_suppressions: bool,
     /// Baseline JSON file.
     #[arg(long)]
     baseline: Option<Utf8PathBuf>,
+    /// Emit GitHub Actions workflow command annotations to stderr.
+    #[arg(long)]
+    github_annotations: bool,
+    /// Suppress normal stdout report output.
+    #[arg(long)]
+    quiet: bool,
+    /// Print human-only timing and scan counters.
+    #[arg(short, long)]
+    verbose: bool,
     /// Write rendered output to a file.
     #[arg(long)]
     output: Option<Utf8PathBuf>,
@@ -205,6 +230,27 @@ impl From<FormatArg> for OutputFormat {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
+enum FailOnArg {
+    Off,
+    Info,
+    Warn,
+    Error,
+    Critical,
+}
+
+impl From<FailOnArg> for FailOn {
+    fn from(value: FailOnArg) -> Self {
+        match value {
+            FailOnArg::Off => Self::Off,
+            FailOnArg::Info => Self::Info,
+            FailOnArg::Warn => Self::Warn,
+            FailOnArg::Error => Self::Error,
+            FailOnArg::Critical => Self::Critical,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
 enum ProfileArg {
     Dev,
     Ci,
@@ -266,16 +312,37 @@ fn run_command(cli: Cli) -> DoctorResult<ExitCode> {
 }
 
 fn run_check(args: CheckArgs) -> DoctorResult<ExitCode> {
+    let started = Instant::now();
+    let fail_on = args.fail_on.map(FailOn::from);
     let format = args.format.map(OutputFormat::from);
-    let options = check_options_from_scan_args(args.scan, format, args.baseline);
+    let mut options = check_options_from_scan_args(args.scan, format, args.baseline);
+    options.fail_on = fail_on;
+    options.max_warnings = args.max_warnings;
+    options.include_low_confidence = args.include_low_confidence.then_some(true);
+    options.show_suppressions = args.show_suppressions.then_some(true);
     let run = run_with_config(&options)?;
-    let rendered = render_report_with_output_config(&run.report, &run.config.output)?;
+    let render_options = RenderOptions {
+        verbose: (args.verbose && run.config.output.format == OutputFormat::Human).then_some(
+            VerboseMetrics {
+                stats: run.stats,
+                elapsed: started.elapsed(),
+            },
+        ),
+    };
+    let rendered =
+        render_report_with_runtime_options(&run.report, &run.config.output, render_options)?;
+    if args.github_annotations {
+        let annotations = render_github_annotations(&run.report);
+        if !annotations.is_empty() {
+            eprintln!("{annotations}");
+        }
+    }
     if let Some(output) = args.output {
         fs::write(&output, format!("{rendered}\n")).map_err(|source| DoctorError::Io {
             message: format!("failed to write output `{output}`"),
             source: source.to_string(),
         })?;
-    } else {
+    } else if !args.quiet {
         println!("{rendered}");
     }
 
@@ -501,8 +568,8 @@ fn resolve_baseline_path_from_options(
         workspace: options.workspace,
         all: options.all,
         exclude: options.exclude.clone(),
-        locked: false,
-        offline: false,
+        locked: options.locked,
+        offline: options.offline,
     };
     let (workspace, _) = discover_workspace(&discover_options)?;
     Ok(workspace.root.join(path))
@@ -729,6 +796,10 @@ fn check_options_from_scan_args(
         config_path: args.config,
         profile: args.profile.map(Profile::from),
         format,
+        fail_on: None,
+        max_warnings: None,
+        include_low_confidence: None,
+        show_suppressions: None,
         baseline,
         overlays: Vec::new(),
     }
@@ -839,7 +910,7 @@ jobs:
       - name: Run axum-doctor
         id: axum-doctor
         continue-on-error: true
-        run: cargo axum-doctor check --profile ci --format sarif --output axum-doctor.sarif
+        run: cargo axum-doctor check --profile ci --format sarif --output axum-doctor.sarif --github-annotations
       - name: Upload SARIF
         if: always() && hashFiles('axum-doctor.sarif') != ''
         uses: github/codeql-action/upload-sarif@v3

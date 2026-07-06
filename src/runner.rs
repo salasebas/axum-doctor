@@ -6,7 +6,7 @@ use crate::diagnostic_pipeline::{
     process_diagnostics, BaselineData, DiagnosticPipelineInput, ScanContext,
 };
 use crate::model::{
-    DependencyIndex, DoctorReport, FileCacheKey, FileOverlay, OutputFormat, Profile,
+    DependencyIndex, DoctorReport, FailOn, FileCacheKey, FileOverlay, OutputFormat, Profile,
     ProjectSnapshot, ScanCacheKey, SourceIndex, WorkspaceInfo,
 };
 use crate::route_index::build_route_index;
@@ -29,6 +29,10 @@ pub struct CheckOptions {
     pub config_path: Option<Utf8PathBuf>,
     pub profile: Option<Profile>,
     pub format: Option<OutputFormat>,
+    pub fail_on: Option<FailOn>,
+    pub max_warnings: Option<usize>,
+    pub include_low_confidence: Option<bool>,
+    pub show_suppressions: Option<bool>,
     pub baseline: Option<Utf8PathBuf>,
     pub overlays: Vec<FileOverlay>,
 }
@@ -38,6 +42,7 @@ pub struct CheckOptions {
 pub(crate) struct CheckRun {
     pub report: DoctorReport,
     pub config: DoctorConfig,
+    pub stats: crate::model::RunStats,
 }
 
 /// Runs the currently registered diagnostics.
@@ -84,6 +89,11 @@ fn run_with_baseline_application(
         BaselineApplication::Disabled => None,
     };
     let workspace_root = snapshot.workspace.root.clone();
+    let stats = crate::model::RunStats {
+        packages_selected: snapshot.workspace.selected_packages.len(),
+        source_files_scanned: snapshot.source_index.files.len(),
+        routes_detected: snapshot.route_index.routes.len(),
+    };
     let processed = process_diagnostics(DiagnosticPipelineInput {
         raw_diagnostics,
         project: &mut snapshot,
@@ -104,7 +114,11 @@ fn run_with_baseline_application(
     );
     report.tool.version = VERSION.to_string();
     report.summary = processed.summary;
-    Ok(CheckRun { report, config })
+    Ok(CheckRun {
+        report,
+        config,
+        stats,
+    })
 }
 
 /// Build the static project snapshot used by rules and inspect commands.
@@ -121,12 +135,13 @@ pub fn build_project_snapshot(
         offline: options.offline,
     };
     let (workspace, dependencies) = discover_workspace(&discover_options)?;
-    let config = DoctorConfig::load(
+    let mut config = DoctorConfig::load(
         &workspace.root,
         options.config_path.as_deref(),
         options.profile,
         options.format,
     )?;
+    apply_check_option_overrides(&mut config, options);
     let selected_packages = workspace.selected().collect::<Vec<_>>();
     let mut source_index =
         build_source_index_with_overlays(&selected_packages, &config, &options.overlays)?;
@@ -140,6 +155,21 @@ pub fn build_project_snapshot(
         cache_key,
     };
     Ok((snapshot, config))
+}
+
+fn apply_check_option_overrides(config: &mut DoctorConfig, options: &CheckOptions) {
+    if let Some(fail_on) = options.fail_on {
+        config.fail_on = fail_on;
+    }
+    if let Some(max_warnings) = options.max_warnings {
+        config.max_warnings = Some(max_warnings);
+    }
+    if let Some(include_low_confidence) = options.include_low_confidence {
+        config.include_low_confidence = include_low_confidence;
+    }
+    if let Some(show_suppressions) = options.show_suppressions {
+        config.suppression.show_suppressions = show_suppressions;
+    }
 }
 
 fn build_cache_key(

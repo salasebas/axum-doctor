@@ -61,15 +61,16 @@ Profiles currently tune default exit strictness:
 
 Precedence is defaults, config file, environment, then CLI flags. `profile`
 selects the profile, and `fail_on` is derived from that profile only when no
-explicit gate is set in the config file or `AXUM_DOCTOR_FAIL_ON`. For example,
-`profile = "ci"` defaults to `fail_on = "warn"`, but `profile = "ci"` with
-`fail_on = "error"` keeps the explicit error threshold. `--profile` can change
-the effective profile, but it does not erase an explicit config or environment
-failure gate because there is no separate CLI `fail_on` flag.
+explicit gate is set in the config file, `AXUM_DOCTOR_FAIL_ON`, or `--fail-on`.
+For example, `profile = "ci"` defaults to `fail_on = "warn"`, but
+`profile = "ci"` with `fail_on = "error"` keeps the explicit error threshold.
+`--profile` can change the effective profile, but it does not erase an explicit
+config or environment failure gate unless `--fail-on` is also supplied.
 
 `max_warnings` is an optional numeric exit gate. When set, the check exits
 non-zero only when the number of warning diagnostics is greater than the
-configured value. Exactly the configured number of warnings is allowed.
+configured value. Exactly the configured number of warnings is allowed. The
+`--max-warnings` CLI flag overrides the configured value for one run.
 
 ## Validation
 

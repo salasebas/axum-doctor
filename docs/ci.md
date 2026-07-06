@@ -6,11 +6,34 @@ Recommended CI command:
 cargo axum-doctor check --profile ci --format json
 ```
 
+To fail on warnings but allow a fixed warning budget:
+
+```bash
+cargo axum-doctor check --profile ci --fail-on warn --max-warnings 3 --format json
+```
+
+To opt into low-confidence diagnostics in CI:
+
+```bash
+cargo axum-doctor check --profile ci --include-low-confidence --format json
+```
+
+To emit inline GitHub Actions annotations without changing machine-readable
+stdout:
+
+```bash
+cargo axum-doctor check --profile ci --format json --github-annotations
+```
+
 For GitHub Code Scanning, emit SARIF:
 
 ```bash
 cargo axum-doctor check --profile ci --format sarif --output axum-doctor.sarif
 ```
+
+SARIF upload remains the recommended GitHub Code Scanning integration because it
+preserves the richer rule metadata and stable fingerprints. GitHub annotations
+are a lightweight inline review aid.
 
 Example GitHub Actions job:
 
@@ -34,7 +57,7 @@ jobs:
       - run: cargo install axum-doctor --locked
       - id: axum-doctor
         continue-on-error: true
-        run: cargo axum-doctor check --profile ci --format sarif --output axum-doctor.sarif
+        run: cargo axum-doctor check --profile ci --format sarif --output axum-doctor.sarif --github-annotations
       - if: always() && hashFiles('axum-doctor.sarif') != ''
         uses: github/codeql-action/upload-sarif@v3
         with:

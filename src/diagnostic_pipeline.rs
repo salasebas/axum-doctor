@@ -54,6 +54,7 @@ pub(crate) fn process_diagnostics(
         diagnostics,
         &mut input.project.source_index.suppressions,
         input.config.suppression.require_reason,
+        input.config.suppression.show_suppressions,
     );
 
     let unused_suppression_diagnostics = unused_suppression_diagnostics(
@@ -172,6 +173,7 @@ fn apply_suppressions(
     diagnostics: Vec<Diagnostic>,
     suppressions: &mut [Suppression],
     require_reason: bool,
+    show_suppressions: bool,
 ) -> (Vec<Diagnostic>, usize) {
     let mut visible = Vec::new();
     let mut suppressed = 0;
@@ -182,6 +184,9 @@ fn apply_suppressions(
         }) {
             suppression.used = true;
             suppressed += 1;
+            if show_suppressions {
+                visible.push(diagnostic);
+            }
         } else {
             visible.push(diagnostic);
         }

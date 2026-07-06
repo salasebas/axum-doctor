@@ -34,6 +34,10 @@ cargo axum-doctor check
 cargo axum-doctor check --format json
 cargo axum-doctor check --format sarif
 cargo axum-doctor check --profile prod
+cargo axum-doctor check --fail-on warn --max-warnings 0
+cargo axum-doctor check --include-low-confidence
+cargo axum-doctor check --github-annotations
+cargo axum-doctor check --verbose
 cargo axum-doctor check --manifest-path ./Cargo.toml
 cargo axum-doctor check --package api
 cargo axum-doctor check --locked
@@ -63,6 +67,8 @@ Implemented foundations:
 - Inline suppressions
 - Baseline filtering and `baseline --write`
 - Human, JSON, and SARIF output
+- CI-oriented exit gates, warning budgets, GitHub annotations, and verbose
+  human scan counters
 - 30+ built-in MVP rules
 
 ## Trust and Privacy
@@ -91,6 +97,12 @@ error[AXD3005] Permissive CORS in production
    = confidence: High
    = evidence(source): .layer(CorsLayer::permissive())
    = help: Configure explicit allowed origins, methods and headers for browser-facing APIs.
+
+summary:
+  critical: 0
+  error: 1
+  warning: 0
+  info: 0
 ```
 
 ## Configuration
