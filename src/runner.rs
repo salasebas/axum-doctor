@@ -24,6 +24,8 @@ pub struct CheckOptions {
     pub workspace: bool,
     pub all: bool,
     pub exclude: Vec<String>,
+    pub locked: bool,
+    pub offline: bool,
     pub config_path: Option<Utf8PathBuf>,
     pub profile: Option<Profile>,
     pub format: Option<OutputFormat>,
@@ -115,6 +117,8 @@ pub fn build_project_snapshot(
         workspace: options.workspace,
         all: options.all,
         exclude: options.exclude.clone(),
+        locked: options.locked,
+        offline: options.offline,
     };
     let (workspace, dependencies) = discover_workspace(&discover_options)?;
     let config = DoctorConfig::load(

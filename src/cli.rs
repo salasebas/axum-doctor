@@ -78,6 +78,12 @@ struct ScanArgs {
     /// Exclude a workspace package.
     #[arg(long)]
     exclude: Vec<String>,
+    /// Pass --locked to cargo metadata so Cargo.lock must stay unchanged.
+    #[arg(long)]
+    locked: bool,
+    /// Pass --offline to cargo metadata so Cargo cannot access the network.
+    #[arg(long)]
+    offline: bool,
     /// Path to axum-doctor.toml.
     #[arg(long)]
     config: Option<Utf8PathBuf>,
@@ -252,6 +258,7 @@ fn run_command(cli: Cli) -> DoctorResult<ExitCode> {
         Some(Command::Inspect(args)) => run_inspect(args),
         Some(Command::Ci(mut args)) => {
             args.scan.profile = Some(ProfileArg::Ci);
+            args.scan.locked = true;
             run_check(args)
         }
         None => run_check(cli.default_check),
@@ -494,6 +501,8 @@ fn resolve_baseline_path_from_options(
         workspace: options.workspace,
         all: options.all,
         exclude: options.exclude.clone(),
+        locked: false,
+        offline: false,
     };
     let (workspace, _) = discover_workspace(&discover_options)?;
     Ok(workspace.root.join(path))
@@ -715,6 +724,8 @@ fn check_options_from_scan_args(
         workspace: args.workspace,
         all: args.all,
         exclude: args.exclude,
+        locked: args.locked,
+        offline: args.offline,
         config_path: args.config,
         profile: args.profile.map(Profile::from),
         format,
@@ -730,6 +741,8 @@ fn discover_options_from_scan_args(args: &ScanArgs) -> DiscoverOptions {
         workspace: args.workspace,
         all: args.all,
         exclude: args.exclude.clone(),
+        locked: args.locked,
+        offline: args.offline,
     }
 }
 
@@ -840,7 +853,7 @@ jobs:
 
 #[cfg(test)]
 mod tests {
-    use super::github_action_template;
+    use super::{check_options_from_scan_args, github_action_template, ProfileArg, ScanArgs};
 
     #[test]
     fn github_action_uploads_sarif_even_when_findings_fail_gate() {
@@ -849,5 +862,27 @@ mod tests {
         assert!(workflow.contains("continue-on-error: true"));
         assert!(workflow.contains("if: always() && hashFiles('axum-doctor.sarif') != ''"));
         assert!(workflow.contains("if: steps.axum-doctor.outcome == 'failure'"));
+    }
+
+    #[test]
+    fn metadata_flags_are_copied_from_scan_args() {
+        let options = check_options_from_scan_args(
+            ScanArgs {
+                manifest_path: None,
+                package: None,
+                workspace: false,
+                all: false,
+                exclude: Vec::new(),
+                locked: true,
+                offline: true,
+                config: None,
+                profile: Some(ProfileArg::Ci),
+            },
+            None,
+            None,
+        );
+
+        assert!(options.locked);
+        assert!(options.offline);
     }
 }

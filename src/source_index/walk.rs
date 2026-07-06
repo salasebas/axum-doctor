@@ -9,7 +9,7 @@ use crate::path_filter::PathFilter;
 use crate::{DoctorError, DoctorResult};
 
 use super::facts::read_source_file;
-use super::overlay::package_overlays;
+use super::overlay::{package_overlays, SourceBoundary};
 use super::suppressions::parse_suppressions;
 
 pub(super) fn scan_package(
@@ -23,7 +23,8 @@ pub(super) fn scan_package(
         &config.paths.include,
         &config.paths.exclude,
     )?;
-    let package_overlays = package_overlays(package, overlays);
+    let boundary = SourceBoundary::new(filter_root(package, config), &package.package_root)?;
+    let package_overlays = package_overlays(package, overlays, &boundary)?;
     let mut seen_paths = BTreeSet::new();
     let mut builder = WalkBuilder::new(&package.package_root);
     builder
@@ -49,6 +50,10 @@ pub(super) fn scan_package(
         };
 
         if !path.is_file() || path.extension() != Some("rs") || !filter.should_scan(&path) {
+            continue;
+        }
+
+        if !boundary.source_path_is_inside_workspace(&path)? {
             continue;
         }
 

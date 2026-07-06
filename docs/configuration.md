@@ -129,3 +129,22 @@ Baseline CLI file overrides are workspace-relative when they are not absolute.
 For example, `--baseline axum-doctor-baseline.json` resolves to
 `<workspace_root>/axum-doctor-baseline.json` even when the command is run from a
 subdirectory.
+
+## Cargo Metadata Policy
+
+`axum-doctor` discovers packages and dependency versions by running
+`cargo metadata`. The scanner does not run project code, build scripts,
+`cargo check`, or `cargo clippy`, but Cargo metadata may still use configured
+registries unless constrained.
+
+Scan commands accept:
+
+- `--locked`: pass `--locked` to `cargo metadata` so `Cargo.lock` must not be
+  changed.
+- `--offline`: pass `--offline` to `cargo metadata` so Cargo cannot access the
+  network.
+
+Normal `check` invocations do not force either flag because early projects and
+fresh local clones often need Cargo's default resolver behavior. The `ci`
+subcommand enables `--locked` by default. Use `--offline` in CI only after the
+Cargo cache is populated.
