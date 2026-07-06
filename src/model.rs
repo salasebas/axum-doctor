@@ -584,7 +584,7 @@ impl DependencyIndex {
 }
 
 /// Rust source index.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SourceIndex {
     pub files: Vec<SourceFile>,
     pub suppressions: Vec<Suppression>,
@@ -605,7 +605,7 @@ impl SourceIndex {
 }
 
 /// One source file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceFile {
     pub package: String,
     pub path: Utf8PathBuf,
@@ -958,7 +958,7 @@ pub enum UnresolvedRouteReferenceKind {
 }
 
 /// Full project snapshot for rules.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectSnapshot {
     pub workspace: WorkspaceInfo,
     pub dependencies: DependencyIndex,

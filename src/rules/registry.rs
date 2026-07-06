@@ -477,6 +477,7 @@ fn rule_remediation(id: &str) -> &'static str {
 
 /// Default config overrides for development.
 #[must_use]
+#[allow(dead_code)]
 pub fn dev_rule_overrides() -> BTreeMap<String, RuleConfig> {
     let mut rules = BTreeMap::new();
     rules.insert(

@@ -3,13 +3,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use assert_cmd::cargo::CommandCargoExt;
-use axum_doctor::config::{DoctorConfig, RuleSeverity};
-use axum_doctor::model::UnresolvedRouteReferenceKind;
-use axum_doctor::output::render_report;
-use axum_doctor::route_index::canonicalize_route;
+use axum_doctor::unstable::{
+    build_project_snapshot, render_report, HttpMethod, ModuleKind, ProjectSnapshot, RouteInfo,
+    UnresolvedRouteReferenceKind,
+};
 use axum_doctor::{
-    build_project_snapshot, run, version, CheckOptions, Confidence, FailOn, FileOverlay,
-    HttpMethod, ModuleKind, OutputFormat, Profile, ProjectSnapshot, RouteInfo,
+    run_check, version, Confidence, DoctorConfig, FailOn, FileOverlay, OutputFormat, Profile,
+    RuleSeverity, ScanOptions,
 };
 use camino::Utf8PathBuf;
 
@@ -18,13 +18,6 @@ const HARD_CODED_SECRET_SENTINEL: &str = "AXUM_DOCTOR_TEST_SENTINEL_DO_NOT_USE";
 #[test]
 fn exposes_package_version() {
     assert_eq!(version(), "0.0.1");
-}
-
-#[test]
-fn canonicalizes_axum_routes() {
-    assert_eq!(canonicalize_route("/users/{id}"), "/users/{}");
-    assert_eq!(canonicalize_route("/users/:user_id"), "/users/{}");
-    assert_eq!(canonicalize_route("/files/*path"), "/files/{*}");
 }
 
 #[test]
@@ -50,11 +43,11 @@ AXD3005 = "off"
 #[test]
 fn reports_no_axum_workspace() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("no_axum")?;
-    let report = run(&CheckOptions {
+    let report = run_check(&ScanOptions {
         manifest_path: Some(path(fixture.path().join("Cargo.toml"))?),
         format: Some(OutputFormat::Json),
         profile: Some(Profile::Prod),
-        ..CheckOptions::default()
+        ..ScanOptions::default()
     })?;
 
     assert!(report
@@ -139,6 +132,10 @@ fn inspect_public_api_lists_facade_symbols() -> Result<(), Box<dyn std::error::E
     assert!(stdout.contains("run_check"));
     assert!(stdout.contains("ScanOptions"));
     assert!(stdout.contains("JsonReport"));
+    assert!(!stdout.contains("SourceFile"));
+    assert!(!stdout.contains("SourceIndex"));
+    assert!(!stdout.contains("build_project_snapshot"));
+    assert!(!stdout.contains("route_index"));
     Ok(())
 }
 
@@ -192,11 +189,11 @@ fn ast_route_extraction_resolves_handlers_and_ignores_text(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("ast_route_extraction")?;
     let manifest = path(fixture.path().join("Cargo.toml"))?;
-    let (snapshot, _) = build_project_snapshot(&CheckOptions {
+    let (snapshot, _) = build_project_snapshot(&ScanOptions {
         manifest_path: Some(manifest.clone()),
         format: Some(OutputFormat::Json),
         profile: Some(Profile::Prod),
-        ..CheckOptions::default()
+        ..ScanOptions::default()
     })?;
 
     assert_eq!(snapshot.route_index.routes.len(), 7);
@@ -278,11 +275,11 @@ fn module_index_resolves_imports_reexports_and_duplicate_handlers(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("module_resolution")?;
     let manifest = path(fixture.path().join("Cargo.toml"))?;
-    let (snapshot, _) = build_project_snapshot(&CheckOptions {
+    let (snapshot, _) = build_project_snapshot(&ScanOptions {
         manifest_path: Some(manifest.clone()),
         format: Some(OutputFormat::Json),
         profile: Some(Profile::Prod),
-        ..CheckOptions::default()
+        ..ScanOptions::default()
     })?;
 
     assert_eq!(snapshot.route_index.routes.len(), 5);
@@ -393,7 +390,7 @@ fn scanner_accepts_in_memory_file_overlays() -> Result<(), Box<dyn std::error::E
     let source = fs::read_to_string(fixture.path().join("src/main.rs"))?;
     let overlaid_source = source.replace("/detail", "/profile");
 
-    let (snapshot, _) = build_project_snapshot(&CheckOptions {
+    let (snapshot, _) = build_project_snapshot(&ScanOptions {
         manifest_path: Some(manifest),
         format: Some(OutputFormat::Json),
         profile: Some(Profile::Prod),
@@ -402,7 +399,7 @@ fn scanner_accepts_in_memory_file_overlays() -> Result<(), Box<dyn std::error::E
             overlaid_source,
             "editor-42",
         )],
-        ..CheckOptions::default()
+        ..ScanOptions::default()
     })?;
 
     find_route(&snapshot, HttpMethod::Get, "/profile")?;
@@ -439,11 +436,11 @@ fn route_topology_tracks_nested_merged_layers_fallback_state_and_unresolved(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("route_topology")?;
     let manifest = path(fixture.path().join("Cargo.toml"))?;
-    let (snapshot, _) = build_project_snapshot(&CheckOptions {
+    let (snapshot, _) = build_project_snapshot(&ScanOptions {
         manifest_path: Some(manifest.clone()),
         format: Some(OutputFormat::Json),
         profile: Some(Profile::Prod),
-        ..CheckOptions::default()
+        ..ScanOptions::default()
     })?;
 
     assert_eq!(snapshot.route_index.routes.len(), 4);
@@ -574,11 +571,11 @@ fn baseline_matches_after_line_movement_with_symbol_anchor(
     let fixture = copy_fixture("permissive_cors")?;
     let manifest = path(fixture.path().join("Cargo.toml"))?;
 
-    let initial_report = run(&CheckOptions {
+    let initial_report = run_check(&ScanOptions {
         manifest_path: Some(manifest.clone()),
         format: Some(OutputFormat::Json),
         profile: Some(Profile::Prod),
-        ..CheckOptions::default()
+        ..ScanOptions::default()
     })?;
     let fingerprint = initial_report
         .diagnostics
@@ -609,12 +606,12 @@ fn baseline_matches_after_line_movement_with_symbol_anchor(
         }))?,
     )?;
 
-    let report = run(&CheckOptions {
+    let report = run_check(&ScanOptions {
         manifest_path: Some(manifest),
         format: Some(OutputFormat::Json),
         profile: Some(Profile::Prod),
         baseline: Some(Utf8PathBuf::from("axum-doctor-baseline.json")),
-        ..CheckOptions::default()
+        ..ScanOptions::default()
     })?;
 
     assert!(!report
@@ -638,12 +635,12 @@ AXD3005 = "warn"
 "#,
     )?;
 
-    let report = run(&CheckOptions {
+    let report = run_check(&ScanOptions {
         manifest_path: Some(path(fixture.path().join("Cargo.toml"))?),
         config_path: Some(path(config)?),
         format: Some(OutputFormat::Json),
         profile: Some(Profile::Prod),
-        ..CheckOptions::default()
+        ..ScanOptions::default()
     })?;
     let diagnostic = report
         .diagnostics
@@ -668,12 +665,12 @@ confidence = "low"
 "#,
     )?;
 
-    let report = run(&CheckOptions {
+    let report = run_check(&ScanOptions {
         manifest_path: Some(path(fixture.path().join("Cargo.toml"))?),
         config_path: Some(path(config.clone())?),
         format: Some(OutputFormat::Json),
         profile: Some(Profile::Prod),
-        ..CheckOptions::default()
+        ..ScanOptions::default()
     })?;
     assert!(!report
         .diagnostics
@@ -689,12 +686,12 @@ include_low_confidence = true
 confidence = "low"
 "#,
     )?;
-    let report = run(&CheckOptions {
+    let report = run_check(&ScanOptions {
         manifest_path: Some(path(fixture.path().join("Cargo.toml"))?),
         config_path: Some(path(config)?),
         format: Some(OutputFormat::Json),
         profile: Some(Profile::Prod),
-        ..CheckOptions::default()
+        ..ScanOptions::default()
     })?;
     let diagnostic = report
         .diagnostics
@@ -720,12 +717,12 @@ file = "baselines/missing.json"
 "#,
     )?;
 
-    let result = run(&CheckOptions {
+    let result = run_check(&ScanOptions {
         manifest_path: Some(path(fixture.path().join("Cargo.toml"))?),
         config_path: Some(path(config)?),
         format: Some(OutputFormat::Json),
         profile: Some(Profile::Prod),
-        ..CheckOptions::default()
+        ..ScanOptions::default()
     });
     let error = match result {
         Ok(_) => {
@@ -743,11 +740,11 @@ file = "baselines/missing.json"
 #[test]
 fn hardcoded_secret_literal_is_not_rendered() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("hardcoded_secret")?;
-    let report = run(&CheckOptions {
+    let report = run_check(&ScanOptions {
         manifest_path: Some(path(fixture.path().join("Cargo.toml"))?),
         format: Some(OutputFormat::Json),
         profile: Some(Profile::Prod),
-        ..CheckOptions::default()
+        ..ScanOptions::default()
     })?;
 
     let secret_diagnostic = report
@@ -788,12 +785,12 @@ fn hardcoded_secret_literal_is_not_rendered() -> Result<(), Box<dyn std::error::
 fn resolved_axum_versions_use_cargo_graph() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("resolved_axum_versions")?;
     let manifest = path(fixture.path().join("Cargo.toml"))?;
-    let (snapshot, _) = build_project_snapshot(&CheckOptions {
+    let (snapshot, _) = build_project_snapshot(&ScanOptions {
         manifest_path: Some(manifest.clone()),
         workspace: true,
         format: Some(OutputFormat::Json),
         profile: Some(Profile::Prod),
-        ..CheckOptions::default()
+        ..ScanOptions::default()
     })?;
 
     assert_eq!(

@@ -6,6 +6,7 @@ use crate::model::{
 const DOCS_REPOSITORY_ROOT: &str = "https://github.com/salasebas/axum-doctor/blob/main";
 
 /// Documentation location for a rule.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleDocs {
     /// Built-in rule documentation at `docs/rules/<RULE_ID>.md`.
@@ -45,11 +46,13 @@ impl RuleExecutionMode {
     }
 
     #[must_use]
+    #[allow(dead_code)]
     pub const fn permits_raw_source_scan(self) -> bool {
         matches!(self, Self::SourceFileScan | Self::HandlerBody)
     }
 }
 
+#[allow(dead_code)]
 impl RuleDocs {
     #[must_use]
     pub const fn built_in() -> Self {
@@ -99,6 +102,7 @@ pub struct RuleMetadata {
 impl RuleMetadata {
     /// Returns the local docs path for this rule when documentation is local.
     #[must_use]
+    #[allow(dead_code)]
     pub const fn docs_path(&self) -> Option<&'static str> {
         match self.docs {
             RuleDocs::BuiltIn => None,

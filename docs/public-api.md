@@ -1,6 +1,7 @@
 # Public Rust API
 
-The stable library entry point is the `api` facade:
+The stable library entry point is the crate-root facade, mirrored by the
+`api` module:
 
 - `ScanOptions`
 - `ScanReport`
@@ -11,12 +12,12 @@ The stable library entry point is the `api` facade:
 - `ScanCacheKey`
 - `DoctorConfig`
 - `DoctorError`
-- JSON report DTOs from `report_schema`, including `JsonDiffMetadata`
+- JSON report DTOs such as `JsonReport` and `JsonDiffMetadata`
 - diagnostic value types such as `Diagnostic`, `Severity`, and `SourceSpan`
 
-Internal scanner modules remain public for compatibility during the `0.0.x`
-phase, but they are hidden from generated docs and should not be treated as a
-stable integration surface.
+Internal scanner modules are private. A hidden `unstable` module exists only
+for temporary maintainer tooling and tests; it is not part of the compatibility
+promise.
 
 Review the facade before releases:
 
@@ -25,5 +26,6 @@ cargo axum-doctor inspect public-api
 ```
 
 Before `1.0`, breaking Rust API changes are allowed when they are documented in
-release notes. JSON output compatibility is governed separately by
-`docs/output.md`.
+release notes. The facade and JSON report DTOs should still be reviewed before
+every release so downstream tools have a deliberate entry point. JSON output
+compatibility is governed separately by `docs/output.md`.

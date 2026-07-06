@@ -10,7 +10,7 @@ mod registry;
 mod routing;
 mod runtime;
 
-pub use registry::{built_in_rules, dev_rule_overrides};
+pub use registry::built_in_rules;
 
 #[cfg(test)]
 mod tests {

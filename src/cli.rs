@@ -9,8 +9,9 @@ use crate::config::{default_config_toml, DoctorConfig};
 use crate::model::{OutputFormat, Profile};
 use crate::output::{render_report, render_rule_catalog_sarif};
 use crate::rules::built_in_rules;
+use crate::runner::{build_project_snapshot, run, CheckOptions};
 use crate::workspace::{discover_workspace, DiscoverOptions};
-use crate::{build_project_snapshot, run, CheckOptions, DoctorError, DoctorResult};
+use crate::{DoctorError, DoctorResult};
 
 /// Axum production-readiness checker.
 #[derive(Debug, Parser)]
@@ -579,6 +580,7 @@ fn check_options_from_scan_args(
 }
 
 /// Load config for tests and future subcommands.
+#[allow(dead_code)]
 pub fn load_config_for_workspace(root: &camino::Utf8Path) -> DoctorResult<DoctorConfig> {
     DoctorConfig::load(root, None, None, None)
 }

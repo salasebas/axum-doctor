@@ -2,47 +2,49 @@
 #![forbid(unsafe_code)]
 
 pub mod api;
-#[doc(hidden)]
-pub mod baseline;
+mod baseline;
 mod cache;
-#[doc(hidden)]
-pub mod cli;
-#[doc(hidden)]
-pub mod config;
+mod cli;
+mod config;
 mod diagnostic_pipeline;
-#[doc(hidden)]
-pub mod model;
-#[doc(hidden)]
-pub mod output;
-pub mod report_schema;
-#[doc(hidden)]
-pub mod route_index;
-#[doc(hidden)]
-pub mod rule;
-#[doc(hidden)]
-pub mod rules;
-#[doc(hidden)]
-pub mod source_index;
-#[doc(hidden)]
-pub mod workspace;
+mod model;
+mod output;
+mod report_schema;
+mod route_index;
+mod rule;
+mod rules;
+mod source_index;
+mod workspace;
 
 mod path_filter;
 mod runner;
 
 use std::fmt::{self, Display, Formatter};
 
-pub use api::{public_api_symbols, run_check, ScanOptions, ScanReport};
-pub use model::{
-    Baseline, BaselineItem, Category, Confidence, DependencyIndex, Diagnostic, DoctorReport,
-    Evidence, FailOn, FileCacheKey, FileOverlay, FunctionInfo, HttpMethod, ModuleDeclaration,
-    ModuleKind, OutputFormat, PackageInfo, Profile, ProjectSnapshot, RouteIndex, RouteInfo,
-    ScanCacheKey, Severity, SourceFile, SourceIndex, SourcePosition, SourceRange, SourceSpan,
-    Summary, Suppression, UseImport, WorkspaceInfo,
+pub use api::{
+    public_api_symbols, run_check, AppType, BaselineConfig, Category, ColorChoice, Confidence,
+    ConfigOrigin, DetectConfig, Diagnostic, DiagnosticBuilder, DoctorConfig, Evidence, FailOn,
+    FileOverlay, JsonDiagnostic, JsonDiffMetadata, JsonReport, JsonScanMode, JsonSummary, JsonTool,
+    OutputConfig, OutputFormat, PathsConfig, Profile, ProjectConfig, RuleConfig, RuleSeverity,
+    RuntimeKind, ScanCacheKey, ScanOptions, ScanReport, Severity, SourcePosition, SourceRange,
+    SourceSpan, Summary, SuppressionConfig, ToolInfo,
 };
-pub use report_schema::{
-    JsonDiagnostic, JsonDiffMetadata, JsonReport, JsonScanMode, JsonSummary, JsonTool,
-};
-pub use runner::{build_project_snapshot, run, CheckOptions};
+#[doc(hidden)]
+pub use cli::run_cli;
+
+/// Unstable implementation details exposed for temporary tooling and tests.
+///
+/// These symbols are not part of the stable facade and may change before
+/// `0.1.0` without a compatibility guarantee.
+#[doc(hidden)]
+pub mod unstable {
+    pub use crate::model::{
+        HttpMethod, ModuleKind, ProjectSnapshot, RouteInfo, UnresolvedRouteReferenceKind,
+    };
+    pub use crate::output::render_report;
+    pub use crate::route_index::canonicalize_route;
+    pub use crate::runner::build_project_snapshot;
+}
 
 /// The current `axum-doctor` package version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

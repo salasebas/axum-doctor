@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use axum_doctor::{run, CheckOptions, Diagnostic, OutputFormat, Profile, Severity, Summary};
+use axum_doctor::{run_check, Diagnostic, OutputFormat, Profile, ScanOptions, Severity, Summary};
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::Deserialize;
 
@@ -58,11 +58,11 @@ fn run_fixture_case(case: &Path) -> Result<(), Box<dyn std::error::Error>> {
     copy_dir(case, &runtime_case)?;
 
     let fixture_root = utf8_path(&runtime_case)?;
-    let report = run(&CheckOptions {
+    let report = run_check(&ScanOptions {
         manifest_path: Some(fixture_root.join("Cargo.toml")),
         format: Some(OutputFormat::Json),
         profile: Some(Profile::Prod),
-        ..CheckOptions::default()
+        ..ScanOptions::default()
     })?;
 
     assert_diagnostics(name, &fixture_root, &expectations, &report.diagnostics)?;

@@ -1,9 +1,13 @@
 //! Public library facade for downstream tools.
 
-pub use crate::config::DoctorConfig;
+pub use crate::config::{
+    AppType, BaselineConfig, ColorChoice, ConfigOrigin, DetectConfig, DoctorConfig, OutputConfig,
+    PathsConfig, ProjectConfig, RuleConfig, RuleSeverity, RuntimeKind, SuppressionConfig,
+};
 pub use crate::model::{
-    Category, Confidence, Diagnostic, Evidence, FailOn, FileOverlay, OutputFormat, Profile,
-    ScanCacheKey, Severity, SourcePosition, SourceRange, SourceSpan, Summary,
+    Category, Confidence, Diagnostic, DiagnosticBuilder, Evidence, FailOn, FileOverlay,
+    OutputFormat, Profile, ScanCacheKey, Severity, SourcePosition, SourceRange, SourceSpan,
+    Summary, ToolInfo,
 };
 pub use crate::report_schema::{
     JsonDiagnostic, JsonDiffMetadata, JsonReport, JsonScanMode, JsonSummary, JsonTool,
@@ -23,6 +27,7 @@ pub fn run_check(options: &ScanOptions) -> DoctorResult<ScanReport> {
 
 /// Stable public symbols that should be reviewed before releases.
 pub const PUBLIC_API_SYMBOLS: &[&str] = &[
+    "api",
     "DoctorConfig",
     "DoctorError",
     "ScanOptions",
@@ -48,6 +53,20 @@ pub const PUBLIC_API_SYMBOLS: &[&str] = &[
     "SourceSpan",
     "Evidence",
     "Summary",
+    "ToolInfo",
+    "DiagnosticBuilder",
+    "ProjectConfig",
+    "AppType",
+    "RuntimeKind",
+    "PathsConfig",
+    "DetectConfig",
+    "OutputConfig",
+    "ColorChoice",
+    "BaselineConfig",
+    "SuppressionConfig",
+    "RuleConfig",
+    "RuleSeverity",
+    "ConfigOrigin",
 ];
 
 #[must_use]
@@ -67,5 +86,9 @@ mod tests {
         assert!(symbols.contains(&"ScanReport"));
         assert!(symbols.contains(&"JsonReport"));
         assert!(symbols.contains(&"DoctorError"));
+        assert!(!symbols.contains(&"SourceFile"));
+        assert!(!symbols.contains(&"SourceIndex"));
+        assert!(!symbols.contains(&"build_project_snapshot"));
+        assert!(!symbols.contains(&"route_index"));
     }
 }

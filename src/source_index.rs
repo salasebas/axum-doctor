@@ -18,6 +18,7 @@ use crate::path_filter::PathFilter;
 use crate::{DoctorError, DoctorResult};
 
 /// Build a source index for selected packages.
+#[allow(dead_code)]
 pub fn build_source_index(
     packages: &[&PackageInfo],
     config: &DoctorConfig,
