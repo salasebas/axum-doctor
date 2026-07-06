@@ -432,6 +432,128 @@ fn scanner_accepts_in_memory_file_overlays() -> Result<(), Box<dyn std::error::E
 }
 
 #[test]
+fn scanner_ignores_absolute_overlays_outside_package_root() -> Result<(), Box<dyn std::error::Error>>
+{
+    let workspace = tempfile::tempdir()?;
+    write_basic_workspace(workspace.path())?;
+    let outside = tempfile::tempdir()?;
+    let manifest = path(workspace.path().join("Cargo.toml"))?;
+
+    let (snapshot, _) = build_project_snapshot(&ScanOptions {
+        manifest_path: Some(manifest),
+        workspace: true,
+        format: Some(OutputFormat::Json),
+        profile: Some(Profile::Prod),
+        overlays: vec![FileOverlay::new(
+            path(outside.path().join("outside.rs"))?,
+            "pub fn outside_overlay_marker() {}",
+            "editor-outside",
+        )],
+        ..ScanOptions::default()
+    })?;
+
+    assert!(!snapshot.source_index.files.iter().any(|file| {
+        file.overlay_version.as_deref() == Some("editor-outside")
+            || file.text.contains("outside_overlay_marker")
+    }));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn scanner_skips_rust_symlink_targets_outside_workspace() -> Result<(), Box<dyn std::error::Error>>
+{
+    let workspace = tempfile::tempdir()?;
+    write_basic_workspace(workspace.path())?;
+    let outside = tempfile::tempdir()?;
+    let outside_source = outside.path().join("outside.rs");
+    fs::write(&outside_source, "pub fn outside_secret_marker() {}\n")?;
+    std::os::unix::fs::symlink(
+        &outside_source,
+        workspace.path().join("src/outside_link.rs"),
+    )?;
+
+    let (snapshot, _) = build_project_snapshot(&ScanOptions {
+        manifest_path: Some(path(workspace.path().join("Cargo.toml"))?),
+        workspace: true,
+        format: Some(OutputFormat::Json),
+        profile: Some(Profile::Prod),
+        ..ScanOptions::default()
+    })?;
+
+    assert!(snapshot
+        .source_index
+        .files
+        .iter()
+        .any(|file| file.relative_path.as_str() == "src/main.rs"));
+    assert!(!snapshot.source_index.files.iter().any(|file| {
+        file.relative_path.as_str() == "src/outside_link.rs"
+            || file.text.contains("outside_secret_marker")
+    }));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn scanner_reads_symlink_targets_inside_workspace() -> Result<(), Box<dyn std::error::Error>> {
+    let workspace = tempfile::tempdir()?;
+    write_basic_workspace(workspace.path())?;
+    let inside_source = workspace.path().join("src/inside.rs");
+    fs::write(&inside_source, "pub fn inside_workspace_marker() {}\n")?;
+    std::os::unix::fs::symlink(&inside_source, workspace.path().join("src/inside_link.rs"))?;
+
+    let (snapshot, _) = build_project_snapshot(&ScanOptions {
+        manifest_path: Some(path(workspace.path().join("Cargo.toml"))?),
+        workspace: true,
+        format: Some(OutputFormat::Json),
+        profile: Some(Profile::Prod),
+        ..ScanOptions::default()
+    })?;
+
+    let linked_file = snapshot
+        .source_index
+        .files
+        .iter()
+        .find(|file| file.relative_path.as_str() == "src/inside_link.rs")
+        .ok_or("inside-workspace symlink was not scanned")?;
+    assert!(linked_file.text.contains("inside_workspace_marker"));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn scanner_ignores_overlay_for_symlink_escape() -> Result<(), Box<dyn std::error::Error>> {
+    let workspace = tempfile::tempdir()?;
+    write_basic_workspace(workspace.path())?;
+    let outside = tempfile::tempdir()?;
+    let outside_source = outside.path().join("outside.rs");
+    fs::write(&outside_source, "pub fn outside_overlay_target() {}\n")?;
+    let link_path = workspace.path().join("src/overlay_link.rs");
+    std::os::unix::fs::symlink(&outside_source, &link_path)?;
+
+    let (snapshot, _) = build_project_snapshot(&ScanOptions {
+        manifest_path: Some(path(workspace.path().join("Cargo.toml"))?),
+        workspace: true,
+        format: Some(OutputFormat::Json),
+        profile: Some(Profile::Prod),
+        overlays: vec![FileOverlay::new(
+            path(link_path)?,
+            "pub fn overlay_escape_marker() {}",
+            "editor-escape",
+        )],
+        ..ScanOptions::default()
+    })?;
+
+    assert!(!snapshot.source_index.files.iter().any(|file| {
+        file.relative_path.as_str() == "src/overlay_link.rs"
+            || file.overlay_version.as_deref() == Some("editor-escape")
+            || file.text.contains("overlay_escape_marker")
+            || file.text.contains("outside_overlay_target")
+    }));
+    Ok(())
+}
+
+#[test]
 fn route_topology_tracks_nested_merged_layers_fallback_state_and_unresolved(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("route_topology")?;
@@ -916,6 +1038,20 @@ fn copy_dir(source: &Path, destination: &Path) -> Result<(), Box<dyn std::error:
             fs::copy(&source_path, &destination_path)?;
         }
     }
+    Ok(())
+}
+
+fn write_basic_workspace(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    fs::write(
+        root.join("Cargo.toml"),
+        r#"[package]
+name = "boundary-fixture"
+version = "0.1.0"
+edition = "2021"
+"#,
+    )?;
+    fs::create_dir_all(root.join("src"))?;
+    fs::write(root.join("src/main.rs"), "fn main() {}\n")?;
     Ok(())
 }
 

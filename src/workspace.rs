@@ -15,13 +15,15 @@ pub struct DiscoverOptions {
     pub workspace: bool,
     pub all: bool,
     pub exclude: Vec<String>,
+    pub locked: bool,
+    pub offline: bool,
 }
 
 /// Discover the workspace and dependency graph.
 pub fn discover_workspace(
     options: &DiscoverOptions,
 ) -> DoctorResult<(WorkspaceInfo, DependencyIndex)> {
-    let metadata = cargo_metadata(options.manifest_path.as_deref())?;
+    let metadata = cargo_metadata(options)?;
     let workspace_root = metadata.workspace_root.clone();
     let manifest_path = workspace_root.join("Cargo.toml");
     let workspace_member_ids: BTreeSet<_> = metadata.workspace_members.iter().cloned().collect();
@@ -52,15 +54,36 @@ pub fn discover_workspace(
     ))
 }
 
-fn cargo_metadata(manifest_path: Option<&Utf8Path>) -> DoctorResult<Metadata> {
+fn cargo_metadata(options: &DiscoverOptions) -> DoctorResult<Metadata> {
+    metadata_command(options)
+        .exec()
+        .map_err(|source| DoctorError::Discovery {
+            message: "failed to read Cargo metadata".to_string(),
+            source: Some(source.to_string()),
+        })
+}
+
+fn metadata_command(options: &DiscoverOptions) -> MetadataCommand {
     let mut command = MetadataCommand::new();
-    if let Some(path) = manifest_path {
+    if let Some(path) = options.manifest_path.as_deref() {
         command.manifest_path(path);
     }
-    command.exec().map_err(|source| DoctorError::Discovery {
-        message: "failed to read Cargo metadata".to_string(),
-        source: Some(source.to_string()),
-    })
+    let cargo_options = metadata_cargo_options(options);
+    if !cargo_options.is_empty() {
+        command.other_options(cargo_options);
+    }
+    command
+}
+
+fn metadata_cargo_options(options: &DiscoverOptions) -> Vec<String> {
+    let mut cargo_options = Vec::new();
+    if options.locked {
+        cargo_options.push("--locked".to_string());
+    }
+    if options.offline {
+        cargo_options.push("--offline".to_string());
+    }
+    cargo_options
 }
 
 fn package_info(
@@ -258,4 +281,38 @@ fn workspace_resolver(manifest_path: &Utf8Path) -> DoctorResult<Option<String>> 
         .and_then(|workspace| workspace.get("resolver"))
         .and_then(toml::Value::as_str)
         .map(ToString::to_string))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_command_includes_locked_and_offline_flags() {
+        let command = metadata_command(&DiscoverOptions {
+            locked: true,
+            offline: true,
+            ..DiscoverOptions::default()
+        })
+        .cargo_command();
+        let args = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+
+        assert!(args.iter().any(|arg| arg == "--locked"));
+        assert!(args.iter().any(|arg| arg == "--offline"));
+    }
+
+    #[test]
+    fn metadata_command_omits_policy_flags_by_default() {
+        let command = metadata_command(&DiscoverOptions::default()).cargo_command();
+        let args = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+
+        assert!(!args.iter().any(|arg| arg == "--locked"));
+        assert!(!args.iter().any(|arg| arg == "--offline"));
+    }
 }

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use ignore::WalkBuilder;
 use proc_macro2::Span;
 use syn::spanned::Spanned;
@@ -61,7 +61,8 @@ fn scan_package(
         &config.paths.include,
         &config.paths.exclude,
     )?;
-    let package_overlays = package_overlays(package, overlays);
+    let boundary = SourceBoundary::new(package, config)?;
+    let package_overlays = package_overlays(package, overlays, &boundary)?;
     let mut seen_paths = BTreeSet::new();
     let mut builder = WalkBuilder::new(&package.package_root);
     builder
@@ -87,6 +88,10 @@ fn scan_package(
         };
 
         if !path.is_file() || path.extension() != Some("rs") || !filter.should_scan(&path) {
+            continue;
+        }
+
+        if !boundary.source_path_is_inside_workspace(&path)? {
             continue;
         }
 
@@ -165,27 +170,110 @@ fn read_source_file(
     })
 }
 
+#[derive(Debug, Clone)]
+struct SourceBoundary {
+    workspace_root: Utf8PathBuf,
+    package_root: Utf8PathBuf,
+}
+
+impl SourceBoundary {
+    fn new(package: &PackageInfo, config: &DoctorConfig) -> DoctorResult<Self> {
+        let workspace_root = canonicalize_utf8(filter_root(package, config), "workspace root")?;
+        let package_root = canonicalize_utf8(&package.package_root, "package root")?;
+        Ok(Self {
+            workspace_root,
+            package_root,
+        })
+    }
+
+    fn source_path_is_inside_workspace(&self, path: &Utf8Path) -> DoctorResult<bool> {
+        let canonical_path = canonicalize_utf8(path, "source file")?;
+        Ok(is_within(&self.workspace_root, &canonical_path))
+    }
+
+    fn overlay_path_is_allowed(&self, path: &Utf8Path) -> DoctorResult<bool> {
+        if has_parent_dir(path) {
+            return Ok(false);
+        }
+        let canonical_ancestor = canonical_existing_ancestor(path)?;
+        Ok(is_within(&self.workspace_root, &canonical_ancestor)
+            && is_within(&self.package_root, &canonical_ancestor))
+    }
+}
+
 fn package_overlays<'a>(
     package: &PackageInfo,
     overlays: &'a [FileOverlay],
-) -> BTreeMap<Utf8PathBuf, &'a FileOverlay> {
-    overlays
-        .iter()
-        .filter_map(|overlay| {
-            overlay_path_for_package(package, overlay).map(|path| (path, overlay))
-        })
-        .collect()
+    boundary: &SourceBoundary,
+) -> DoctorResult<BTreeMap<Utf8PathBuf, &'a FileOverlay>> {
+    let mut package_overlays = BTreeMap::new();
+    for overlay in overlays {
+        if let Some(path) = overlay_path_for_package(package, overlay, boundary)? {
+            package_overlays.insert(path, overlay);
+        }
+    }
+    Ok(package_overlays)
 }
 
-fn overlay_path_for_package(package: &PackageInfo, overlay: &FileOverlay) -> Option<Utf8PathBuf> {
-    if overlay.path.is_absolute() {
-        overlay
-            .path
-            .starts_with(&package.package_root)
-            .then(|| overlay.path.clone())
-    } else {
-        Some(package.package_root.join(&overlay.path))
+fn overlay_path_for_package(
+    package: &PackageInfo,
+    overlay: &FileOverlay,
+    boundary: &SourceBoundary,
+) -> DoctorResult<Option<Utf8PathBuf>> {
+    if has_parent_dir(&overlay.path) {
+        return Ok(None);
     }
+
+    let path = if overlay.path.is_absolute() {
+        if !overlay.path.starts_with(&package.package_root) {
+            return Ok(None);
+        }
+        overlay.path.clone()
+    } else {
+        package.package_root.join(&overlay.path)
+    };
+
+    if boundary.overlay_path_is_allowed(&path)? {
+        Ok(Some(path))
+    } else {
+        Ok(None)
+    }
+}
+
+fn canonicalize_utf8(path: &Utf8Path, label: &str) -> DoctorResult<Utf8PathBuf> {
+    let canonical = fs::canonicalize(path).map_err(|source| DoctorError::Io {
+        message: format!("failed to canonicalize {label} `{path}`"),
+        source: source.to_string(),
+    })?;
+    Utf8PathBuf::from_path_buf(canonical).map_err(|_| DoctorError::Io {
+        message: format!("canonical {label} path is not valid UTF-8"),
+        source: String::new(),
+    })
+}
+
+fn canonical_existing_ancestor(path: &Utf8Path) -> DoctorResult<Utf8PathBuf> {
+    let mut candidate = path;
+    loop {
+        if candidate.exists() {
+            return canonicalize_utf8(candidate, "overlay path");
+        }
+        let Some(parent) = candidate.parent() else {
+            return Err(DoctorError::Io {
+                message: format!("failed to resolve overlay path `{path}`"),
+                source: "no existing ancestor".to_string(),
+            });
+        };
+        candidate = parent;
+    }
+}
+
+fn is_within(root: &Utf8Path, path: &Utf8Path) -> bool {
+    path == root || path.starts_with(root)
+}
+
+fn has_parent_dir(path: &Utf8Path) -> bool {
+    path.components()
+        .any(|component| matches!(component, Utf8Component::ParentDir))
 }
 
 fn collect_source_facts(

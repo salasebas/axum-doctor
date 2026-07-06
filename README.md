@@ -36,6 +36,8 @@ cargo axum-doctor check --format sarif
 cargo axum-doctor check --profile prod
 cargo axum-doctor check --manifest-path ./Cargo.toml
 cargo axum-doctor check --package api
+cargo axum-doctor check --locked
+cargo axum-doctor check --offline
 cargo axum-doctor rules
 cargo axum-doctor explain AXD3005
 cargo axum-doctor init --profile prod --yes
@@ -62,6 +64,23 @@ Implemented foundations:
 - Baseline filtering and `baseline --write`
 - Human, JSON, and SARIF output
 - 30+ built-in MVP rules
+
+## Trust and Privacy
+
+`axum-doctor` does not collect or send telemetry. Source text, diagnostics, and
+rendered reports stay local unless you redirect, upload, or otherwise share the
+output.
+
+The default scan reads Rust source files under the discovered workspace. It
+canonicalizes candidate `.rs` paths before reading them and skips symlink targets
+outside the workspace root. Symlinks that resolve inside the workspace are
+scanned and reported using the workspace-relative path.
+
+Workspace discovery runs `cargo metadata`. Normal `check` invocations use
+Cargo's default metadata behavior, which may consult configured registries. Pass
+`--offline` to prevent network access and `--locked` to require the lockfile to
+stay unchanged. The `ci` subcommand passes `--locked` by default; add
+`--offline` there when CI has a pre-populated Cargo cache.
 
 ## Example Output
 

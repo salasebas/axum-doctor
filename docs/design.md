@@ -29,22 +29,34 @@ crates/cargo-axum-doctor
 
 `check` follows this static pipeline:
 
-1. Resolve Cargo workspace/project.
-2. Load and merge configuration.
-3. Read Cargo metadata.
-4. Detect selected Axum packages.
-5. Build dependency index.
-6. Scan Rust source files.
-7. Build Axum route topology and flattened effective route index.
-8. Execute built-in rules.
-9. Apply inline suppressions.
-10. Apply baseline.
-11. Deduplicate diagnostics.
-12. Render output.
-13. Return a threshold-based exit code.
+1. Resolve Cargo workspace/project by reading Cargo metadata.
+2. Select packages and build the dependency index.
+3. Load and merge configuration.
+4. Scan Rust source files.
+5. Build Axum route topology and flattened effective route index.
+6. Execute built-in rules.
+7. Apply inline suppressions.
+8. Apply baseline.
+9. Deduplicate diagnostics.
+10. Render output.
+11. Return a threshold-based exit code.
 
 The default mode does not run user code, build scripts, `cargo check`, or
 `cargo clippy`.
+
+## Trust Boundaries
+
+The static scanner treats the target workspace as untrusted input. Cargo
+metadata discovery is the only default external command; `--locked` and
+`--offline` thread directly into `cargo metadata` for callers that need lockfile
+or network constraints. The `ci` subcommand enables `--locked` by default.
+
+Source scanning is bounded by canonical filesystem paths. Candidate Rust files
+are read only after their canonical target remains inside the discovered
+workspace root. A symlinked file that resolves inside the workspace is scanned;
+a symlinked file that resolves outside the workspace is skipped. In-memory file
+overlays are package-root relative unless absolute, and absolute overlays are
+accepted only when they remain inside the package and workspace boundaries.
 
 ## Limits
 
