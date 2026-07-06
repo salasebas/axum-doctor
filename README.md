@@ -34,12 +34,18 @@ cargo axum-doctor check
 cargo axum-doctor check --format json
 cargo axum-doctor check --format sarif
 cargo axum-doctor check --profile prod
+cargo axum-doctor check --introduced-only --base-report ./base-report.json
 cargo axum-doctor check --manifest-path ./Cargo.toml
 cargo axum-doctor check --package api
 cargo axum-doctor rules
 cargo axum-doctor explain AXD3005
 cargo axum-doctor init --profile prod --yes
 cargo axum-doctor baseline --write
+cargo axum-doctor baseline --check
+cargo axum-doctor baseline --prune
+cargo axum-doctor inspect routes
+cargo axum-doctor inspect deps
+cargo axum-doctor inspect public-api
 ```
 
 The default command is equivalent to `cargo axum-doctor check`.
@@ -55,11 +61,15 @@ Implemented foundations:
 - Config loading from `axum-doctor.toml` / `.axum-doctor.toml`
 - Profiles: `dev`, `ci`, `prod`, `public-api`, `internal-api`, `saas`
 - Rule severity overrides and `off` shortcuts
+- Configured output format, rendered file output, and failure gates
 - Rust source scanning with `syn`
 - Axum route extraction for `.route(...)` method routers
 - Route canonicalization for `{id}`, `:id`, `{*path}`, and `*path`
 - Inline suppressions
-- Baseline filtering and `baseline --write`
+- Baseline filtering plus `baseline --write`, `baseline --check`, and
+  `baseline --prune`
+- Introduced-only filtering from a local base JSON report
+- Inspect commands for inferred routes, dependency versions, and public API
 - Human, JSON, and SARIF output
 - 30+ built-in MVP rules
 
