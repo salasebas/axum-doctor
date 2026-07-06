@@ -1,7 +1,41 @@
-use crate::model::Diagnostic;
-use crate::rule::{RuleContext, RuleMetadata};
+use crate::model::{Category, Confidence, Diagnostic, Severity};
+use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
-use super::helpers::{base, find_lines, route_count, selected_axum_packages, source_contains_any};
+use super::helpers::{
+    base, find_lines, route_count, selected_axum_packages, source_contains_any,
+    source_file_scan_rule, RuleSpec,
+};
+
+pub(super) fn rules() -> Vec<RuleDefinition> {
+    vec![
+        source_file_scan_rule(
+            RuleSpec {
+                id: "AXD4001",
+                title: "Missing tracing subscriber initialization",
+                category: Category::Observability,
+                severity: Severity::Warn,
+                confidence: Confidence::Medium,
+                tags: &["observability", "tracing"],
+                explanation: "Reports applications that do not appear to initialize a tracing subscriber.",
+                remediation: "Initialize tracing_subscriber or an equivalent subscriber before serving requests.",
+            },
+            check_missing_tracing_subscriber,
+        ),
+        source_file_scan_rule(
+            RuleSpec {
+                id: "AXD4003",
+                title: "println/eprintln/dbg in application code",
+                category: Category::Observability,
+                severity: Severity::Info,
+                confidence: Confidence::High,
+                tags: &["observability"],
+                explanation: "Reports println!, eprintln!, or dbg! calls in application source.",
+                remediation: "Replace debug printing with structured tracing or remove the temporary output.",
+            },
+            check_debug_prints,
+        ),
+    ]
+}
 
 pub(super) fn check_missing_tracing_subscriber(
     context: &RuleContext<'_>,

@@ -25,6 +25,7 @@ pub enum RuleExecutionMode {
     Workspace,
     WorkspaceFileScan,
     DependencyGraph,
+    DiagnosticPipeline,
     SourceFileScan,
     RouteIndex,
     RouteTree,
@@ -38,6 +39,7 @@ impl RuleExecutionMode {
             Self::Workspace => "workspace",
             Self::WorkspaceFileScan => "workspace-file-scan",
             Self::DependencyGraph => "dependency-graph",
+            Self::DiagnosticPipeline => "diagnostic-pipeline",
             Self::SourceFileScan => "source-file-scan",
             Self::RouteIndex => "route-index",
             Self::RouteTree => "route-tree",
@@ -99,7 +101,37 @@ pub struct RuleMetadata {
     pub remediation: &'static str,
 }
 
+pub(crate) struct RuleMetadataSpec {
+    pub(crate) id: &'static str,
+    pub(crate) title: &'static str,
+    pub(crate) category: Category,
+    pub(crate) severity: Severity,
+    pub(crate) confidence: Confidence,
+    pub(crate) tags: &'static [&'static str],
+    pub(crate) explanation: &'static str,
+    pub(crate) remediation: &'static str,
+}
+
 impl RuleMetadata {
+    #[must_use]
+    pub(crate) const fn built_in(
+        spec: RuleMetadataSpec,
+        execution_mode: RuleExecutionMode,
+    ) -> Self {
+        Self {
+            id: spec.id,
+            title: spec.title,
+            category: spec.category,
+            default_severity: spec.severity,
+            default_confidence: spec.confidence,
+            tags: spec.tags,
+            execution_mode,
+            docs: RuleDocs::BuiltIn,
+            explanation: spec.explanation,
+            remediation: spec.remediation,
+        }
+    }
+
     /// Returns the local docs path for this rule when documentation is local.
     #[must_use]
     #[allow(dead_code)]
@@ -168,45 +200,86 @@ pub struct RuleContext<'a> {
     pub config: &'a DoctorConfig,
 }
 
+pub type RuleCheck = fn(&RuleContext<'_>, &RuleMetadata) -> Vec<Diagnostic>;
+
 /// A built-in rule definition.
 #[derive(Debug, Clone)]
 pub struct RuleDefinition {
     pub metadata: RuleMetadata,
-    pub check: fn(&RuleContext<'_>, &RuleMetadata) -> Vec<Diagnostic>,
+    pub check: RuleCheck,
+    required_mode: RuleExecutionMode,
 }
 
 impl RuleDefinition {
     #[must_use]
+    pub(crate) fn built_in(
+        metadata: RuleMetadata,
+        required_mode: RuleExecutionMode,
+        check: RuleCheck,
+    ) -> Self {
+        debug_assert_eq!(metadata.execution_mode, required_mode);
+        Self {
+            metadata,
+            check,
+            required_mode,
+        }
+    }
+
+    #[must_use]
     pub fn run(&self, context: &RuleContext<'_>) -> Vec<Diagnostic> {
+        debug_assert_eq!(self.metadata.execution_mode, self.required_mode());
         (self.check)(context, &self.metadata)
     }
+
+    #[must_use]
+    pub const fn required_mode(&self) -> RuleExecutionMode {
+        self.required_mode
+    }
+}
+
+/// Catalog metadata entry for a built-in rule or pipeline diagnostic.
+#[derive(Debug, Clone)]
+pub struct RuleCatalogEntry {
+    pub metadata: RuleMetadata,
 }
 
 /// Registry of built-in rules.
 #[derive(Debug, Clone, Default)]
 pub struct RuleRegistry {
-    rules: Vec<RuleDefinition>,
+    executable_rules: Vec<RuleDefinition>,
+    catalog: Vec<RuleCatalogEntry>,
 }
 
 impl RuleRegistry {
     #[must_use]
-    pub fn new(rules: Vec<RuleDefinition>) -> Self {
-        Self { rules }
+    pub fn new(executable_rules: Vec<RuleDefinition>, catalog: Vec<RuleMetadata>) -> Self {
+        Self {
+            executable_rules,
+            catalog: catalog
+                .into_iter()
+                .map(|metadata| RuleCatalogEntry { metadata })
+                .collect(),
+        }
     }
 
     #[must_use]
-    pub fn rules(&self) -> &[RuleDefinition] {
-        &self.rules
+    pub fn rules(&self) -> &[RuleCatalogEntry] {
+        &self.catalog
     }
 
     #[must_use]
-    pub fn find(&self, id: &str) -> Option<&RuleDefinition> {
-        self.rules.iter().find(|rule| rule.metadata.id == id)
+    pub(crate) fn executable_rules(&self) -> &[RuleDefinition] {
+        &self.executable_rules
+    }
+
+    #[must_use]
+    pub fn find(&self, id: &str) -> Option<&RuleCatalogEntry> {
+        self.catalog.iter().find(|entry| entry.metadata.id == id)
     }
 
     #[must_use]
     pub fn run(&self, context: &RuleContext<'_>) -> Vec<Diagnostic> {
-        self.rules
+        self.executable_rules()
             .iter()
             .flat_map(|rule| rule.run(context))
             .collect()

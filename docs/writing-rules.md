@@ -37,20 +37,23 @@ Every new rule should have:
 - a positive fixture expectation so the built-in rule inventory guard stays
   complete
 - a focused test when the logic is not trivial
-- metadata in the built-in registry: id, title, category, default severity,
-  default confidence, tags, docs location, explanation, and remediation
+- metadata next to the owning rule implementation or category-local registry:
+  id, title, category, default severity, default confidence, tags, docs
+  location, explanation, and remediation
 - a local docs page under `docs/rules/<RULE_ID>.md`, or an explicit missing-docs
   reason when local docs are intentionally absent
 
 Choose one `RuleExecutionMode` for the rule:
 
 - `Workspace` for package/workspace facts and suppressions
+- `WorkspaceFileScan` for non-Rust workspace files such as Dockerfiles
 - `DependencyGraph` for resolved dependency facts
+- `DiagnosticPipeline` for diagnostics created by post-processing rather than a
+  runnable rule check, such as stale suppression reporting
 - `SourceFileScan` for Rust source-file pattern checks
 - `RouteIndex` for route facts
 - `RouteTree` for router topology facts such as layering order
 - `HandlerBody` for handler/function-body checks
-- `WorkspaceFileScan` for non-Rust workspace files such as Dockerfiles
 
 If a rule needs facts outside its mode, improve the scanner fact layer instead
 of reaching into unrelated raw data.
@@ -76,3 +79,8 @@ Run the full rule metadata invariants before sending a rule change:
 ```bash
 cargo test -p axum-doctor --all-features built_in_rule_metadata_is_complete
 ```
+
+When changing metadata for an existing rule, update the structured catalog
+characterization in `src/rules.rs` intentionally. `src/rules/registry.rs` should
+only compose local registries and pipeline metadata; it should not own rule
+prose or point executable rules at no-op checks.

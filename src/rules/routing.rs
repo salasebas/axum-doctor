@@ -2,13 +2,125 @@ use semver::Version;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::RuntimeKind;
-use crate::model::{Diagnostic, HttpMethod, RouteInfo};
-use crate::rule::{RuleContext, RuleMetadata};
+use crate::model::{Category, Confidence, Diagnostic, HttpMethod, RouteInfo, Severity};
+use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
 use super::helpers::{
-    base, handler_has_auth_marker, package, path_matches_public, route_count,
-    selected_axum_packages, source_contains,
+    base, handler_body_rule, handler_has_auth_marker, package, path_matches_public, route_count,
+    route_index_rule, route_tree_rule, selected_axum_packages, source_contains, RuleSpec,
 };
+
+pub(super) fn rules() -> Vec<RuleDefinition> {
+    vec![
+        route_index_rule(
+            RuleSpec {
+                id: "AXD2001",
+                title: "Missing fallback handler",
+                category: Category::Router,
+                severity: Severity::Warn,
+                confidence: Confidence::Medium,
+                tags: &["router"],
+                explanation: "Reports routers without a fallback handler.",
+                remediation: "Register a fallback handler that returns a controlled 404 or error response.",
+            },
+            check_missing_fallback,
+        ),
+        route_index_rule(
+            RuleSpec {
+                id: "AXD2003",
+                title: "Duplicate route",
+                category: Category::Router,
+                severity: Severity::Error,
+                confidence: Confidence::High,
+                tags: &["router"],
+                explanation: "Reports duplicate routes by package, HTTP method, and canonical path.",
+                remediation: "Remove or rename duplicate route registrations so each method and canonical path is unique.",
+            },
+            check_duplicate_routes,
+        ),
+        route_index_rule(
+            RuleSpec {
+                id: "AXD2006",
+                title: "Missing health endpoint",
+                category: Category::Router,
+                severity: Severity::Warn,
+                confidence: Confidence::High,
+                tags: &["router", "deployment"],
+                explanation: "Reports applications without an obvious health endpoint.",
+                remediation: "Add a health endpoint or configure the rule off when another health signal is used.",
+            },
+            check_missing_health,
+        ),
+        route_index_rule(
+            RuleSpec {
+                id: "AXD2007",
+                title: "Missing readiness endpoint",
+                category: Category::Router,
+                severity: Severity::Warn,
+                confidence: Confidence::Medium,
+                tags: &["router", "deployment"],
+                explanation: "Reports applications without an obvious readiness endpoint.",
+                remediation: "Add a readiness endpoint or configure the rule off when readiness is handled outside Axum.",
+            },
+            check_missing_readiness,
+        ),
+        route_index_rule(
+            RuleSpec {
+                id: "AXD2009",
+                title: "Legacy path capture syntax under Axum >= 0.8",
+                category: Category::Router,
+                severity: Severity::Warn,
+                confidence: Confidence::High,
+                tags: &["router", "axum-0.8"],
+                explanation: "Reports legacy Axum path capture syntax when resolved dependencies include Axum 0.8 or newer.",
+                remediation: "Rewrite legacy :id and *path captures to Axum 0.8 brace syntax.",
+            },
+            check_legacy_route_syntax,
+        ),
+        route_tree_rule(
+            RuleSpec {
+                id: "AXD2010",
+                title: "Layer applied before later routes",
+                category: Category::Router,
+                severity: Severity::Warn,
+                confidence: Confidence::Medium,
+                tags: &["router", "middleware"],
+                explanation: "Reports router layers that are applied before later routes are registered.",
+                remediation: "Move route-specific layers after the routes they should wrap or apply middleware at the intended router scope.",
+            },
+            check_layer_before_later_routes,
+        ),
+        route_tree_rule(
+            RuleSpec {
+                id: "AXD2011",
+                title: "route_layer called on empty router",
+                category: Category::Router,
+                severity: Severity::Error,
+                confidence: Confidence::High,
+                tags: &["router", "middleware"],
+                explanation: "Reports route_layer calls on routers with no routes.",
+                remediation: "Call route_layer after at least one route is registered or use layer for router-wide middleware.",
+            },
+            check_route_layer_empty,
+        ),
+    ]
+}
+
+pub(super) fn security_rules() -> Vec<RuleDefinition> {
+    vec![handler_body_rule(
+        RuleSpec {
+            id: "AXD9001",
+            title: "Mutating route without auth marker",
+            category: Category::Security,
+            severity: Severity::Warn,
+            confidence: Confidence::Medium,
+            tags: &["security", "auth"],
+            explanation: "Reports mutating routes without configured authentication markers.",
+            remediation: "Add a configured auth extractor or auth middleware to mutating routes.",
+        },
+        check_mutating_route_without_auth,
+    )]
+}
 
 pub(super) fn check_missing_fallback(
     context: &RuleContext<'_>,

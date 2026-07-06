@@ -1,7 +1,92 @@
-use crate::model::Diagnostic;
-use crate::rule::{RuleContext, RuleMetadata};
+use crate::model::{Category, Confidence, Diagnostic, Severity};
+use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
-use super::helpers::{base, find_lines, first_pattern_span, missing_package_pattern};
+use super::helpers::{
+    base, find_lines, first_pattern_span, missing_package_pattern, source_file_scan_rule, RuleSpec,
+};
+
+pub(super) fn rules() -> Vec<RuleDefinition> {
+    vec![
+        source_file_scan_rule(
+            RuleSpec {
+                id: "AXD3001",
+                title: "Missing TraceLayer",
+                category: Category::Middleware,
+                severity: Severity::Warn,
+                confidence: Confidence::High,
+                tags: &["middleware", "observability"],
+                explanation: "Reports applications that do not appear to install TraceLayer middleware.",
+                remediation: "Install TraceLayer or equivalent request tracing middleware.",
+            },
+            check_missing_trace_layer,
+        ),
+        source_file_scan_rule(
+            RuleSpec {
+                id: "AXD3002",
+                title: "Missing request ID middleware",
+                category: Category::Middleware,
+                severity: Severity::Warn,
+                confidence: Confidence::Medium,
+                tags: &["middleware", "observability"],
+                explanation: "Reports applications that do not appear to install request ID middleware.",
+                remediation: "Install request ID middleware or configure the rule off when IDs are injected upstream.",
+            },
+            check_missing_request_id,
+        ),
+        source_file_scan_rule(
+            RuleSpec {
+                id: "AXD3003",
+                title: "Missing request timeout",
+                category: Category::Middleware,
+                severity: Severity::Warn,
+                confidence: Confidence::Medium,
+                tags: &["middleware", "timeout"],
+                explanation: "Reports applications that do not appear to install request timeout middleware.",
+                remediation: "Install request timeout middleware with a production-appropriate duration.",
+            },
+            check_missing_timeout,
+        ),
+        source_file_scan_rule(
+            RuleSpec {
+                id: "AXD3004",
+                title: "Missing request body limit",
+                category: Category::Middleware,
+                severity: Severity::Warn,
+                confidence: Confidence::Medium,
+                tags: &["middleware", "security"],
+                explanation: "Reports applications that do not appear to install request body limit middleware.",
+                remediation: "Install a request body limit for browser-facing or untrusted request bodies.",
+            },
+            check_missing_body_limit,
+        ),
+        source_file_scan_rule(
+            RuleSpec {
+                id: "AXD3005",
+                title: "Permissive CORS in production",
+                category: Category::Middleware,
+                severity: Severity::Error,
+                confidence: Confidence::High,
+                tags: &["middleware", "security", "cors"],
+                explanation: "Reports permissive CORS configuration in production-like profiles.",
+                remediation: "Configure explicit allowed origins, methods, and headers for browser-facing APIs.",
+            },
+            check_permissive_cors,
+        ),
+        source_file_scan_rule(
+            RuleSpec {
+                id: "AXD3006",
+                title: "CORS credentials with wildcard origin",
+                category: Category::Middleware,
+                severity: Severity::Error,
+                confidence: Confidence::High,
+                tags: &["middleware", "security", "cors"],
+                explanation: "Reports CORS policies that combine wildcard origins with credentials.",
+                remediation: "Use explicit origins when credentials are allowed, or disable credentialed CORS.",
+            },
+            check_cors_credentials_wildcard,
+        ),
+    ]
+}
 
 pub(super) fn check_missing_trace_layer(
     context: &RuleContext<'_>,
