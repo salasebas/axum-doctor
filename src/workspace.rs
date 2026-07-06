@@ -21,8 +21,22 @@ pub struct DiscoverOptions {
 pub fn discover_workspace(
     options: &DiscoverOptions,
 ) -> DoctorResult<(WorkspaceInfo, DependencyIndex)> {
+    let metadata_without_deps = cargo_metadata_without_deps(options.manifest_path.as_deref())?;
+    let preflight_workspace_root = metadata_without_deps.workspace_root;
+    let cargo_lock_exists = preflight_workspace_root.join("Cargo.lock").exists();
+
     let metadata = cargo_metadata(options.manifest_path.as_deref())?;
     let workspace_root = metadata.workspace_root.clone();
+    if preflight_workspace_root != workspace_root {
+        return Err(DoctorError::Discovery {
+            message: "cargo metadata workspace root changed after dependency resolution"
+                .to_string(),
+            source: Some(format!(
+                "preflight root `{preflight_workspace_root}`, full metadata root `{workspace_root}`"
+            )),
+        });
+    }
+
     let manifest_path = workspace_root.join("Cargo.toml");
     let workspace_member_ids: BTreeSet<_> = metadata.workspace_members.iter().cloned().collect();
     let axum_versions = axum_versions_by_package(&metadata);
@@ -35,7 +49,6 @@ pub fn discover_workspace(
         .collect::<DoctorResult<Vec<_>>>()?;
 
     let selected_packages = select_packages(&packages, options)?;
-    let cargo_lock_exists = workspace_root.join("Cargo.lock").exists();
     let workspace_resolver = workspace_resolver(&manifest_path)?;
     let dependencies = dependency_index(&metadata);
 
@@ -59,6 +72,18 @@ fn cargo_metadata(manifest_path: Option<&Utf8Path>) -> DoctorResult<Metadata> {
     }
     command.exec().map_err(|source| DoctorError::Discovery {
         message: "failed to read Cargo metadata".to_string(),
+        source: Some(source.to_string()),
+    })
+}
+
+fn cargo_metadata_without_deps(manifest_path: Option<&Utf8Path>) -> DoctorResult<Metadata> {
+    let mut command = MetadataCommand::new();
+    command.no_deps();
+    if let Some(path) = manifest_path {
+        command.manifest_path(path);
+    }
+    command.exec().map_err(|source| DoctorError::Discovery {
+        message: "failed to read Cargo metadata without dependencies".to_string(),
         source: Some(source.to_string()),
     })
 }

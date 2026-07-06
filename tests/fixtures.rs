@@ -19,6 +19,14 @@ fn fixture_expectations_match() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[test]
+fn missing_lockfile_fixture_expectation_matches() -> Result<(), Box<dyn std::error::Error>> {
+    let case = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join("missing_lockfile");
+    run_fixture_case(&case)
+}
+
 fn fixture_case_dirs(root: &Path) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
     let mut cases = Vec::new();
     for entry in fs::read_dir(root)? {

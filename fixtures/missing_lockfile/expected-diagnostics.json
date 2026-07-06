@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD0003",
+      "severity": "warn",
+      "message_contains": "no Cargo.lock"
+    }
+  ],
+  "allow_extra_diagnostics": false
+}
