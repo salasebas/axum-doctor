@@ -8,8 +8,8 @@ use axum_doctor::unstable::{
     UnresolvedRouteReferenceKind,
 };
 use axum_doctor::{
-    run_check, version, Confidence, DoctorConfig, FailOn, FileOverlay, OutputFormat, Profile,
-    RuleSeverity, ScanOptions,
+    run_check, run_editor_check, version, Confidence, DoctorConfig, FailOn, FileOverlay,
+    JsonReport, JsonScanMode, OutputFormat, Profile, RuleSeverity, ScanOptions,
 };
 use camino::Utf8PathBuf;
 
@@ -1178,6 +1178,76 @@ fn scanner_reads_symlink_targets_inside_workspace() -> Result<(), Box<dyn std::e
         .find(|file| file.relative_path.as_str() == "src/inside_link.rs")
         .ok_or("inside-workspace symlink was not scanned")?;
     assert!(linked_file.text.contains("inside_workspace_marker"));
+    Ok(())
+}
+
+#[test]
+fn editor_check_uses_overlays_and_reports_editor_json_mode(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("minimal_ok")?;
+    let manifest = path(fixture.path().join("Cargo.toml"))?;
+    let source = fs::read_to_string(fixture.path().join("src/main.rs"))?;
+    let overlaid_source = source
+        .replace(
+            "use axum::{routing::get, Router};",
+            "use axum::{routing::get, Router};\nuse tower_http::cors::CorsLayer;",
+        )
+        .replace(
+            ".fallback(not_found);",
+            ".fallback(not_found)\n        .layer(CorsLayer::permissive());",
+        );
+
+    let report = run_editor_check(
+        &ScanOptions {
+            manifest_path: Some(manifest),
+            format: Some(OutputFormat::Json),
+            profile: Some(Profile::Prod),
+            ..ScanOptions::default()
+        },
+        vec![FileOverlay::new(
+            Utf8PathBuf::from("src/main.rs"),
+            overlaid_source,
+            "editor-99",
+        )],
+    )?;
+    let json = JsonReport::from(&report);
+
+    assert_eq!(json.mode, JsonScanMode::Editor);
+    assert!(json.diff.is_none());
+    assert!(report
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.id == "AXD3005"));
+    Ok(())
+}
+
+#[test]
+fn cors_credentials_diagnostic_has_token_range() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = copy_fixture("existing_rule_positive_matrix")?;
+    let report = run_check(&ScanOptions {
+        manifest_path: Some(path(fixture.path().join("Cargo.toml"))?),
+        format: Some(OutputFormat::Json),
+        profile: Some(Profile::Prod),
+        ..ScanOptions::default()
+    })?;
+    let diagnostic = report
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.id == "AXD3006")
+        .ok_or("AXD3006 diagnostic missing")?;
+    let span = diagnostic.span.as_ref().ok_or("AXD3006 span missing")?;
+    let range = diagnostic.range.as_ref().ok_or("AXD3006 range missing")?;
+
+    assert_eq!(range.file, span.file);
+    assert_eq!(range.start.line, span.line);
+    assert_eq!(range.start.column, span.column);
+    assert_eq!(range.end.line, range.start.line);
+    assert!(range.end.column > range.start.column);
+    assert_eq!(
+        range.end.column - range.start.column,
+        "allow_credentials(true)".len()
+    );
+    assert_eq!(range.fact.as_deref(), Some("allow_credentials(true)"));
     Ok(())
 }
 

@@ -2,7 +2,7 @@ use crate::model::{Category, Confidence, Diagnostic, Severity};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
 use super::helpers::{
-    base, find_lines, first_pattern_span, missing_package_pattern, source_file_scan_rule, RuleSpec,
+    base, find_lines, first_pattern_range, missing_package_pattern, source_file_scan_rule, RuleSpec,
 };
 
 pub(super) fn rules() -> Vec<RuleDefinition> {
@@ -197,7 +197,7 @@ pub(super) fn check_cors_credentials_wildcard(
         .map(|file| {
             base(metadata)
                 .package(file.package.clone())
-                .span(first_pattern_span(file, "allow_credentials(true)"))
+                .range(first_pattern_range(file, "allow_credentials(true)"))
                 .message("CORS credentials are enabled with a wildcard/permissive origin policy.")
                 .evidence("source", "allow_credentials(true) with wildcard origin")
                 .help("Browsers reject many wildcard+credentials combinations; configure exact origins when credentials are needed.")

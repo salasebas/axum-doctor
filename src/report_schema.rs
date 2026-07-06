@@ -295,6 +295,28 @@ mod tests {
     }
 
     #[test]
+    fn editor_report_uses_editor_mode_without_diff() -> Result<(), Box<dyn std::error::Error>> {
+        let diagnostic = Diagnostic::builder(
+            "AXDEDITOR",
+            "Editor diagnostic",
+            Category::Project,
+            Severity::Warn,
+        )
+        .message("Example editor message")
+        .build();
+        let mut report =
+            DoctorReport::new("/workspace", Profile::Dev, FailOn::Off, vec![diagnostic]);
+        report.mark_editor();
+
+        let value: Value = serde_json::to_value(JsonReport::from(&report))?;
+
+        assert_eq!(value["mode"].as_str(), Some("editor"));
+        assert!(value["diff"].is_null());
+        assert_eq!(value["diagnostics"][0]["id"].as_str(), Some("AXDEDITOR"));
+        Ok(())
+    }
+
+    #[test]
     fn json_output_does_not_expose_internal_source_text() -> Result<(), Box<dyn std::error::Error>>
     {
         let diagnostic = Diagnostic::builder(
