@@ -3,7 +3,7 @@ use std::fs;
 use crate::model::{Diagnostic, SourceSpan};
 use crate::rule::{RuleContext, RuleMetadata};
 
-use super::base;
+use super::helpers::base;
 
 pub(super) fn check_docker_latest(
     context: &RuleContext<'_>,

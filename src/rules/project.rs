@@ -1,7 +1,7 @@
 use crate::model::{Diagnostic, SourceSpan};
 use crate::rule::{RuleContext, RuleMetadata};
 
-use super::{base, selected_axum_packages};
+use super::helpers::{base, selected_axum_packages};
 
 pub(super) fn check_no_axum(context: &RuleContext<'_>, metadata: &RuleMetadata) -> Vec<Diagnostic> {
     if context.project.workspace.axum_packages().is_empty() {
