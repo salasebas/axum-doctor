@@ -8,6 +8,7 @@ use crate::model::{
     BaselineItem, Category, Confidence, Diagnostic, Evidence, ProjectSnapshot, RouteInfo, Severity,
     SourceFile, SourceSpan, Summary, Suppression,
 };
+use crate::rule::{RuleExecutionMode, RuleMetadata, RuleMetadataSpec};
 use crate::DoctorResult;
 
 pub(crate) struct DiagnosticPipelineInput<'a> {
@@ -32,6 +33,10 @@ pub(crate) struct ScanContext<'a> {
 pub(crate) struct ProcessedDiagnostics {
     pub diagnostics: Vec<Diagnostic>,
     pub summary: Summary,
+}
+
+pub(crate) fn pipeline_diagnostic_metadata() -> Vec<RuleMetadata> {
+    vec![unused_suppression_metadata()]
 }
 
 pub(crate) fn process_diagnostics(
@@ -189,36 +194,47 @@ fn unused_suppression_diagnostics(
     suppressions: &[Suppression],
     require_reason: bool,
 ) -> Vec<Diagnostic> {
+    let metadata = unused_suppression_metadata();
     suppressions
         .iter()
         .filter(|suppression| !suppression.used)
         .filter(|suppression| !require_reason || suppression.reason.is_some())
         .map(|suppression| {
-            Diagnostic::builder(
-                "AXD0007",
-                "Unused suppression",
-                Category::Project,
-                Severity::Warn,
-            )
-            .confidence(Confidence::High)
-            .span(SourceSpan::new(
-                suppression.file.clone(),
-                suppression.start_line,
-                1,
-            ))
-            .message(format!(
-                "Suppression for {} did not match any diagnostic.",
-                suppression.rule_id
-            ))
-            .evidence(
-                "suppression",
-                format!("unused ignore {}", suppression.rule_id),
-            )
-            .help("Remove stale suppressions so future findings are not hidden accidentally.")
-            .tag("Project")
-            .build()
+            metadata
+                .diagnostic_builder()
+                .span(SourceSpan::new(
+                    suppression.file.clone(),
+                    suppression.start_line,
+                    1,
+                ))
+                .message(format!(
+                    "Suppression for {} did not match any diagnostic.",
+                    suppression.rule_id
+                ))
+                .evidence(
+                    "suppression",
+                    format!("unused ignore {}", suppression.rule_id),
+                )
+                .help("Remove stale suppressions so future findings are not hidden accidentally.")
+                .build()
         })
         .collect()
+}
+
+fn unused_suppression_metadata() -> RuleMetadata {
+    RuleMetadata::built_in(
+        RuleMetadataSpec {
+            id: "AXD0007",
+            title: "Unused suppression",
+            category: Category::Project,
+            severity: Severity::Warn,
+            confidence: Confidence::High,
+            tags: &["project", "suppressions"],
+            explanation: "Reports inline suppression directives that did not match any diagnostic in the current run.",
+            remediation: "Remove stale suppressions or update them to match a current diagnostic intentionally.",
+        },
+        RuleExecutionMode::DiagnosticPipeline,
+    )
 }
 
 fn apply_baseline(

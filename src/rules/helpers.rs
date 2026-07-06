@@ -2,7 +2,47 @@ use crate::model::{
     Confidence, Diagnostic, DiagnosticBuilder, FunctionInfo, PackageInfo, ProjectSnapshot,
     RouteInfo, SourceFile, SourceSpan,
 };
-use crate::rule::{RuleContext, RuleMetadata};
+use crate::rule::{
+    RuleCheck, RuleContext, RuleDefinition, RuleExecutionMode, RuleMetadata, RuleMetadataSpec,
+};
+
+pub(super) type RuleSpec = RuleMetadataSpec;
+
+pub(super) fn workspace_rule(spec: RuleSpec, check: RuleCheck) -> RuleDefinition {
+    rule(spec, RuleExecutionMode::Workspace, check)
+}
+
+pub(super) fn workspace_file_scan_rule(spec: RuleSpec, check: RuleCheck) -> RuleDefinition {
+    rule(spec, RuleExecutionMode::WorkspaceFileScan, check)
+}
+
+pub(super) fn dependency_graph_rule(spec: RuleSpec, check: RuleCheck) -> RuleDefinition {
+    rule(spec, RuleExecutionMode::DependencyGraph, check)
+}
+
+pub(super) fn source_file_scan_rule(spec: RuleSpec, check: RuleCheck) -> RuleDefinition {
+    rule(spec, RuleExecutionMode::SourceFileScan, check)
+}
+
+pub(super) fn route_index_rule(spec: RuleSpec, check: RuleCheck) -> RuleDefinition {
+    rule(spec, RuleExecutionMode::RouteIndex, check)
+}
+
+pub(super) fn route_tree_rule(spec: RuleSpec, check: RuleCheck) -> RuleDefinition {
+    rule(spec, RuleExecutionMode::RouteTree, check)
+}
+
+pub(super) fn handler_body_rule(spec: RuleSpec, check: RuleCheck) -> RuleDefinition {
+    rule(spec, RuleExecutionMode::HandlerBody, check)
+}
+
+fn rule(spec: RuleSpec, execution_mode: RuleExecutionMode, check: RuleCheck) -> RuleDefinition {
+    RuleDefinition::built_in(
+        RuleMetadata::built_in(spec, execution_mode),
+        execution_mode,
+        check,
+    )
+}
 
 pub(super) fn base(metadata: &RuleMetadata) -> DiagnosticBuilder {
     metadata.diagnostic_builder()

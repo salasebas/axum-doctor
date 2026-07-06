@@ -1,9 +1,41 @@
 use std::fs;
 
-use crate::model::{Diagnostic, SourceSpan};
-use crate::rule::{RuleContext, RuleMetadata};
+use crate::model::{Category, Confidence, Diagnostic, Severity, SourceSpan};
+use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
-use super::helpers::base;
+use super::helpers::{base, workspace_file_scan_rule, RuleSpec};
+
+pub(super) fn rules() -> Vec<RuleDefinition> {
+    vec![
+        workspace_file_scan_rule(
+            RuleSpec {
+                id: "AXD11002",
+                title: "Dockerfile uses latest tag",
+                category: Category::Deployment,
+                severity: Severity::Warn,
+                confidence: Confidence::High,
+                tags: &["deployment", "docker"],
+                explanation: "Reports Dockerfiles that use the floating latest image tag.",
+                remediation: "Pin Docker base images to explicit versions or digests.",
+            },
+            check_docker_latest,
+        ),
+        workspace_file_scan_rule(
+            RuleSpec {
+                id: "AXD11003",
+                title: "Dockerfile runs debug build",
+                category: Category::Deployment,
+                severity: Severity::Warn,
+                confidence: Confidence::High,
+                tags: &["deployment", "docker"],
+                explanation: "Reports Dockerfiles that run or build debug artifacts.",
+                remediation:
+                    "Build and run release artifacts in Docker images intended for deployment.",
+            },
+            check_docker_debug_build,
+        ),
+    ]
+}
 
 pub(super) fn check_docker_latest(
     context: &RuleContext<'_>,

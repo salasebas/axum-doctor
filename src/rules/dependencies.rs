@@ -1,9 +1,25 @@
 use semver::Version;
 
-use crate::model::Diagnostic;
-use crate::rule::{RuleContext, RuleMetadata};
+use crate::model::{Category, Confidence, Diagnostic, Severity};
+use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
-use super::helpers::base;
+use super::helpers::{base, dependency_graph_rule, RuleSpec};
+
+pub(super) fn rules() -> Vec<RuleDefinition> {
+    vec![dependency_graph_rule(
+        RuleSpec {
+            id: "AXD12001",
+            title: "Duplicate core runtime crates",
+            category: Category::DependencyHygiene,
+            severity: Severity::Warn,
+            confidence: Confidence::High,
+            tags: &["dependencies"],
+            explanation: "Reports duplicate core runtime crates that can indicate dependency hygiene issues.",
+            remediation: "Align runtime crate versions or remove duplicate direct dependencies where possible.",
+        },
+        check_duplicate_runtime_crates,
+    )]
+}
 
 pub(super) fn check_duplicate_runtime_crates(
     context: &RuleContext<'_>,

@@ -1,9 +1,54 @@
-use crate::model::Diagnostic;
-use crate::rule::{RuleContext, RuleMetadata};
+use crate::model::{Category, Confidence, Diagnostic, Severity};
+use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
 use super::helpers::{
     base, find_lines, selected_axum_packages, source_contains, source_contains_any,
+    source_file_scan_rule, RuleSpec,
 };
+
+pub(super) fn rules() -> Vec<RuleDefinition> {
+    vec![
+        source_file_scan_rule(
+            RuleSpec {
+                id: "AXD1001",
+                title: "Missing Tokio runtime",
+                category: Category::Runtime,
+                severity: Severity::Error,
+                confidence: Confidence::Medium,
+                tags: &["runtime", "tokio"],
+                explanation: "Reports Axum servers that appear to call axum::serve without a Tokio runtime marker.",
+                remediation: "Initialize a Tokio runtime, usually with #[tokio::main] on the binary entry point.",
+            },
+            check_missing_tokio_runtime,
+        ),
+        source_file_scan_rule(
+            RuleSpec {
+                id: "AXD1003",
+                title: "Missing graceful shutdown",
+                category: Category::Runtime,
+                severity: Severity::Warn,
+                confidence: Confidence::High,
+                tags: &["runtime", "shutdown"],
+                explanation: "Reports axum::serve calls that do not appear to use graceful shutdown.",
+                remediation: "Add graceful shutdown handling to axum::serve so in-flight requests can finish during termination.",
+            },
+            check_missing_graceful_shutdown,
+        ),
+        source_file_scan_rule(
+            RuleSpec {
+                id: "AXD1004",
+                title: "Hardcoded bind address or port",
+                category: Category::Runtime,
+                severity: Severity::Warn,
+                confidence: Confidence::High,
+                tags: &["runtime", "config"],
+                explanation: "Reports source-level bind addresses or ports that look hardcoded.",
+                remediation: "Load bind host and port from configuration or environment instead of hardcoding deployment values.",
+            },
+            check_hardcoded_bind,
+        ),
+    ]
+}
 
 pub(super) fn check_missing_tokio_runtime(
     context: &RuleContext<'_>,

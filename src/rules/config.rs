@@ -1,9 +1,41 @@
-use crate::model::Diagnostic;
-use crate::rule::{RuleContext, RuleMetadata};
+use crate::model::{Category, Confidence, Diagnostic, Severity};
+use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
 use super::helpers::{
-    base, find_lines, handler_body_diagnostics, looks_like_secret_line, safe_secret_identifier,
+    base, find_lines, handler_body_diagnostics, handler_body_rule, looks_like_secret_line,
+    safe_secret_identifier, source_file_scan_rule, RuleSpec,
 };
+
+pub(super) fn rules() -> Vec<RuleDefinition> {
+    vec![
+        handler_body_rule(
+            RuleSpec {
+                id: "AXD7002",
+                title: "Environment variable read inside handler",
+                category: Category::Config,
+                severity: Severity::Warn,
+                confidence: Confidence::High,
+                tags: &["config"],
+                explanation: "Reports environment variable reads inside route handlers.",
+                remediation: "Read environment configuration at startup and pass typed config into handlers.",
+            },
+            check_env_inside_handler,
+        ),
+        source_file_scan_rule(
+            RuleSpec {
+                id: "AXD7003",
+                title: "Hardcoded secret-like value",
+                category: Category::Config,
+                severity: Severity::Error,
+                confidence: Confidence::Medium,
+                tags: &["config", "security", "secrets"],
+                explanation: "Reports hardcoded secret-like assignments without exposing literal secret values.",
+                remediation: "Move secrets to environment, a secret manager, or local-only ignored configuration files.",
+            },
+            check_hardcoded_secret,
+        ),
+    ]
+}
 
 pub(super) fn check_env_inside_handler(
     context: &RuleContext<'_>,
