@@ -74,17 +74,18 @@ fn cli_json_reports_axum_findings() -> Result<(), Box<dyn std::error::Error>> {
     assert!(!output.status.success());
     let stdout = String::from_utf8(output.stdout)?;
     let value: serde_json::Value = serde_json::from_str(&stdout)?;
-    let ids = value["diagnostics"]
+    assert_eq!(value["mode"].as_str(), Some("check"));
+    let diagnostics = value["diagnostics"]
         .as_array()
-        .ok_or("diagnostics should be an array")?
-        .iter()
-        .filter_map(|diagnostic| diagnostic["id"].as_str())
-        .collect::<Vec<_>>();
-
-    assert!(ids.contains(&"AXD3005"));
-    assert!(ids.contains(&"AXD2003"));
-    assert!(ids.contains(&"AXD6001"));
-    assert!(ids.contains(&"AXD7002"));
+        .ok_or("diagnostics should be an array")?;
+    assert!(!diagnostics.is_empty());
+    for diagnostic in diagnostics {
+        assert!(diagnostic["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("AXD")));
+        assert!(diagnostic["severity"].as_str().is_some());
+        assert!(diagnostic["message"].as_str().is_some());
+    }
     Ok(())
 }
 

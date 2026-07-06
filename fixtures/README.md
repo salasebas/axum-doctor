@@ -61,3 +61,7 @@ Fields:
 Add a positive fixture when a rule should fire and a negative fixture for likely
 false positives. Clean fixtures should set `allow_extra_diagnostics` to `false`
 so any unexpected diagnostic fails the matrix.
+
+The fixture test suite includes an inventory guard for built-in rule ids. Add a
+positive `expect` entry when registering a new rule, or document why
+non-fixture coverage is intentional.

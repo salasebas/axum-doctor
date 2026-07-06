@@ -34,6 +34,8 @@ Every new rule should have:
   `expected-diagnostics.json`
 - one fixture that does not trigger it, usually with
   `"allow_extra_diagnostics": false`
+- a positive fixture expectation so the built-in rule inventory guard stays
+  complete
 - a focused test when the logic is not trivial
 - metadata in the built-in registry: id, title, category, default severity,
   default confidence, tags, docs location, explanation, and remediation

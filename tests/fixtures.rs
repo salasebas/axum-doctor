@@ -1,6 +1,8 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use assert_cmd::cargo::CommandCargoExt;
 use axum_doctor::{run_check, Diagnostic, OutputFormat, Profile, ScanOptions, Severity, Summary};
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::Deserialize;
@@ -27,6 +29,28 @@ fn missing_lockfile_fixture_expectation_matches() -> Result<(), Box<dyn std::err
     run_fixture_case(&case)
 }
 
+#[test]
+fn fixture_inventory_covers_built_in_rule_ids() -> Result<(), Box<dyn std::error::Error>> {
+    let fixtures_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let expected_ids = fixture_expected_rule_ids(&fixtures_root)?;
+    let catalog_ids = built_in_rule_ids()?;
+    let missing_ids = catalog_ids
+        .difference(&expected_ids)
+        .cloned()
+        .collect::<Vec<_>>();
+
+    if !missing_ids.is_empty() {
+        return Err(failure(format!(
+            "fixture inventory is missing positive expectations for built-in rules: {}\n\
+             add each rule to a fixture `{EXPECTATIONS_FILE}` `expect` entry, or document why \
+             non-fixture coverage is intentional",
+            missing_ids.join(", ")
+        )));
+    }
+
+    Ok(())
+}
+
 fn fixture_case_dirs(root: &Path) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
     let mut cases = Vec::new();
     for entry in fs::read_dir(root)? {
@@ -38,6 +62,39 @@ fn fixture_case_dirs(root: &Path) -> Result<Vec<PathBuf>, Box<dyn std::error::Er
     }
     cases.sort();
     Ok(cases)
+}
+
+fn fixture_expected_rule_ids(root: &Path) -> Result<BTreeSet<String>, Box<dyn std::error::Error>> {
+    let mut ids = BTreeSet::new();
+    for case in fixture_case_dirs(root)? {
+        let expectation_path = case.join(EXPECTATIONS_FILE);
+        if !expectation_path.is_file() {
+            continue;
+        }
+        let expectation_text = fs::read_to_string(&expectation_path)?;
+        let expectations: FixtureExpectations = serde_json::from_str(&expectation_text)?;
+        for expected in expectations.expect {
+            ids.insert(expected.id);
+        }
+    }
+    Ok(ids)
+}
+
+fn built_in_rule_ids() -> Result<BTreeSet<String>, Box<dyn std::error::Error>> {
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .arg("rules")
+        .arg("--format")
+        .arg("json")
+        .output()?;
+    if !output.status.success() {
+        return Err(failure(format!(
+            "`cargo-axum-doctor rules --format json` failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+
+    let rules = serde_json::from_slice::<Vec<RuleCatalogEntry>>(&output.stdout)?;
+    Ok(rules.into_iter().map(|rule| rule.id).collect())
 }
 
 fn run_fixture_case(case: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -171,6 +228,11 @@ struct FixtureExpectations {
     allow_extra_diagnostics: bool,
     #[serde(default)]
     summary: ExpectedSummary,
+}
+
+#[derive(Debug, Deserialize)]
+struct RuleCatalogEntry {
+    id: String,
 }
 
 #[derive(Debug, Deserialize)]

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD0006",
+      "severity": "info",
+      "file_suffix": "src/lib.rs",
+      "message_contains": "missing a reason"
+    }
+  ],
+  "allow_extra_diagnostics": false
+}
+

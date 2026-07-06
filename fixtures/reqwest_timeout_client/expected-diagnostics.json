@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "absent": [
+    {
+      "id": "AXD6002"
+    }
+  ],
+  "allow_extra_diagnostics": false
+}
+
