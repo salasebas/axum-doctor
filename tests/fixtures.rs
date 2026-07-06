@@ -148,6 +148,15 @@ fn assert_summary(
         }
     }
 
+    if let Some(baseline_stale) = expected.baseline_stale {
+        if actual.baseline_stale != baseline_stale {
+            return Err(failure(format!(
+                "fixture `{fixture}` expected {baseline_stale} stale baseline items, got {}",
+                actual.baseline_stale
+            )));
+        }
+    }
+
     Ok(())
 }
 
@@ -237,6 +246,7 @@ impl ExpectedDiagnostic {
 struct ExpectedSummary {
     suppressed: Option<usize>,
     baseline_ignored: Option<usize>,
+    baseline_stale: Option<usize>,
 }
 
 fn actual_diagnostics(diagnostics: &[Diagnostic], fixture_root: &Utf8Path) -> String {

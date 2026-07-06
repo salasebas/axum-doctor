@@ -435,6 +435,7 @@ pub struct Summary {
     pub info: usize,
     pub suppressed: usize,
     pub baseline_ignored: usize,
+    pub baseline_stale: usize,
 }
 
 impl Summary {
