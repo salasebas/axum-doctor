@@ -1,0 +1,12 @@
+[package]
+name = "legacy-runtime"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tokio = { path = "../tokio-old" }
+
+[lib]
+path = "src/lib.rs"
+
+[workspace]

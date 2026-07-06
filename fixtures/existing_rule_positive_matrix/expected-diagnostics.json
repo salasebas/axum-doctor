@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD1001",
+      "severity": "error",
+      "message_contains": "no Tokio runtime marker"
+    },
+    {
+      "id": "AXD1003",
+      "severity": "warn",
+      "file_suffix": "src/main.rs",
+      "message_contains": "without `.with_graceful_shutdown"
+    },
+    {
+      "id": "AXD1004",
+      "severity": "warn",
+      "file_suffix": "src/main.rs",
+      "message_contains": "hardcoded"
+    },
+    {
+      "id": "AXD2001",
+      "severity": "warn",
+      "message_contains": "no Router::fallback"
+    },
+    {
+      "id": "AXD2006",
+      "severity": "warn",
+      "message_contains": "No health endpoint"
+    },
+    {
+      "id": "AXD2007",
+      "severity": "warn",
+      "message_contains": "No readiness endpoint"
+    },
+    {
+      "id": "AXD3001",
+      "severity": "warn",
+      "message_contains": "No TraceLayer"
+    },
+    {
+      "id": "AXD3002",
+      "severity": "warn",
+      "message_contains": "No request ID"
+    },
+    {
+      "id": "AXD3003",
+      "severity": "warn",
+      "message_contains": "No request timeout"
+    },
+    {
+      "id": "AXD3004",
+      "severity": "warn",
+      "message_contains": "No request body limit"
+    },
+    {
+      "id": "AXD3005",
+      "severity": "error",
+      "file_suffix": "src/main.rs",
+      "message_contains": "permissive CORS"
+    },
+    {
+      "id": "AXD3006",
+      "severity": "error",
+      "file_suffix": "src/main.rs",
+      "message_contains": "CORS credentials"
+    },
+    {
+      "id": "AXD4003",
+      "severity": "info",
+      "file_suffix": "src/main.rs",
+      "message_contains": "Debug-style printing"
+    },
+    {
+      "id": "AXD6002",
+      "severity": "warn",
+      "file_suffix": "src/main.rs",
+      "message_contains": "without a visible timeout"
+    },
+    {
+      "id": "AXD8002",
+      "severity": "warn",
+      "file_suffix": "src/main.rs",
+      "message_contains": "unwrap/expect"
+    },
+    {
+      "id": "AXD8003",
+      "severity": "error",
+      "file_suffix": "src/main.rs",
+      "message_contains": "todo!/unimplemented"
+    },
+    {
+      "id": "AXD8004",
+      "severity": "error",
+      "file_suffix": "src/main.rs",
+      "message_contains": "panic!"
+    },
+    {
+      "id": "AXD12001",
+      "severity": "warn",
+      "message_contains": "Multiple major versions of `tokio`"
+    }
+  ],
+  "allow_extra_diagnostics": false
+}
+

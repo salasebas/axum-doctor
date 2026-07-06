@@ -1,0 +1,9 @@
+[package]
+name = "tokio"
+version = "0.2.0"
+edition = "2021"
+
+[lib]
+path = "src/lib.rs"
+
+[workspace]

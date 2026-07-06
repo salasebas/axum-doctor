@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD0002",
+      "severity": "warn",
+      "message_contains": "multiple Axum packages"
+    },
+    {
+      "id": "AXD0005",
+      "severity": "info",
+      "message_contains": "explicit resolver"
+    }
+  ],
+  "allow_extra_diagnostics": false
+}
