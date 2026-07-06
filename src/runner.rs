@@ -33,6 +33,23 @@ pub struct CheckOptions {
 
 /// Runs the currently registered diagnostics.
 pub fn run(options: &CheckOptions) -> DoctorResult<DoctorReport> {
+    run_with_baseline_application(options, BaselineApplication::Configured)
+}
+
+pub(crate) fn run_without_baseline(options: &CheckOptions) -> DoctorResult<DoctorReport> {
+    run_with_baseline_application(options, BaselineApplication::Disabled)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BaselineApplication {
+    Configured,
+    Disabled,
+}
+
+fn run_with_baseline_application(
+    options: &CheckOptions,
+    baseline_application: BaselineApplication,
+) -> DoctorResult<DoctorReport> {
     let (mut snapshot, config) = build_project_snapshot(options)?;
     let registry = built_in_rules();
     let context = RuleContext {
@@ -40,12 +57,17 @@ pub fn run(options: &CheckOptions) -> DoctorResult<DoctorReport> {
         config: &config,
     };
     let raw_diagnostics = registry.run(&context);
-    let baseline_path = if let Some(path) = options.baseline.as_deref() {
-        Some(config.resolve_cli_path(path))
-    } else if config.baseline.enabled {
-        Some(config.resolve_config_path(config.baseline.file.as_path()))
-    } else {
-        None
+    let baseline_path = match baseline_application {
+        BaselineApplication::Configured => {
+            if let Some(path) = options.baseline.as_deref() {
+                Some(config.resolve_cli_path(path))
+            } else if config.baseline.enabled {
+                Some(config.resolve_config_path(config.baseline.file.as_path()))
+            } else {
+                None
+            }
+        }
+        BaselineApplication::Disabled => None,
     };
     let workspace_root = snapshot.workspace.root.clone();
     let processed = process_diagnostics(DiagnosticPipelineInput {
