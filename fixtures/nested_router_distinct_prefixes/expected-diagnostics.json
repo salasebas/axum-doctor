@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "absent": [
+    {
+      "id": "AXD2003"
+    }
+  ],
+  "allow_extra_diagnostics": false
+}

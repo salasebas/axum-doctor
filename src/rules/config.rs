@@ -2,8 +2,8 @@ use crate::model::{Category, Confidence, Diagnostic, Severity};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
 use super::helpers::{
-    base, find_lines, handler_body_diagnostics, handler_body_rule, looks_like_secret_line,
-    safe_secret_identifier, source_file_scan_rule, RuleSpec,
+    base, handler_body_diagnostics, handler_body_rule, hardcoded_secret_assignments,
+    source_file_scan_rule, RuleSpec,
 };
 
 pub(super) fn rules() -> Vec<RuleDefinition> {
@@ -56,32 +56,31 @@ pub(super) fn check_hardcoded_secret(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    find_lines(context, looks_like_secret_line)
-        .into_iter()
-        .map(|(file, line, text)| {
-            let mut diagnostic = base(metadata)
-                .package(file.package.clone())
-                .span(file.span_at(line, 1))
-                .message("A hardcoded secret-like value was detected.")
-                .evidence(
-                    "rule",
-                    format!("{} hardcoded secret-like value", metadata.id),
-                );
-
-            if let Some(identifier) = safe_secret_identifier(text) {
-                diagnostic = diagnostic.evidence("identifier", identifier);
-            }
-
-            diagnostic
-                .evidence("value_class", "credential-shaped string")
-                .help(
-                    "Move secrets to environment/configuration and avoid committing secret values.",
-                )
-                .fingerprint(format!(
-                    "AXD7003:{}:{}:{line}",
-                    file.package, file.relative_path
-                ))
-                .build()
-        })
-        .collect()
+    let mut diagnostics = Vec::new();
+    for file in &context.project.source_index.files {
+        for assignment in hardcoded_secret_assignments(file) {
+            let line = assignment.line;
+            diagnostics.push(
+                base(metadata)
+                    .package(file.package.clone())
+                    .span(file.span_at(line, 1))
+                    .message("A hardcoded secret-like value was detected.")
+                    .evidence(
+                        "rule",
+                        format!("{} hardcoded secret-like value", metadata.id),
+                    )
+                    .evidence("identifier", assignment.identifier)
+                    .evidence("value_class", "credential-shaped string")
+                    .help(
+                        "Move secrets to environment/configuration and avoid committing secret values.",
+                    )
+                    .fingerprint(format!(
+                        "AXD7003:{}:{}:{line}",
+                        file.package, file.relative_path
+                    ))
+                    .build(),
+            );
+        }
+    }
+    diagnostics
 }

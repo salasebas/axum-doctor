@@ -2,7 +2,7 @@ use semver::Version;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::RuntimeKind;
-use crate::model::{Category, Confidence, Diagnostic, HttpMethod, RouteInfo, Severity};
+use crate::model::{Category, Confidence, Diagnostic, HttpMethod, RouteIndex, RouteInfo, Severity};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
 use super::helpers::{
@@ -150,11 +150,34 @@ pub(super) fn check_duplicate_routes(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    let mut groups: BTreeMap<(String, HttpMethod, String), Vec<&RouteInfo>> = BTreeMap::new();
+    let referenced_router_ids = context
+        .project
+        .route_index
+        .routers
+        .iter()
+        .flat_map(|router| {
+            router
+                .nested
+                .iter()
+                .filter_map(|edge| edge.child_router_id.as_ref())
+                .chain(
+                    router
+                        .merges
+                        .iter()
+                        .filter_map(|edge| edge.child_router_id.as_ref()),
+                )
+        })
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let mut groups: BTreeMap<(String, String, HttpMethod, String), Vec<&RouteInfo>> =
+        BTreeMap::new();
     for route in &context.project.route_index.routes {
+        let router_context =
+            effective_router_context(&context.project.route_index, route, &referenced_router_ids);
         groups
             .entry((
                 route.package.clone(),
+                router_context,
                 route.method,
                 route.canonical_path.clone(),
             ))
@@ -187,8 +210,9 @@ pub(super) fn check_duplicate_routes(
                     )
                     .help("Capture names do not make routes distinct. Keep one handler or change the static path/method.")
                     .fingerprint(format!(
-                        "AXD2003:{}:{}:{}",
+                        "AXD2003:{}:{}:{}:{}",
                         route.package,
+                        route.router_id,
                         route.method.as_str(),
                         route.canonical_path
                     ))
@@ -196,6 +220,20 @@ pub(super) fn check_duplicate_routes(
             )
         })
         .collect()
+}
+
+fn effective_router_context(
+    index: &RouteIndex,
+    route: &RouteInfo,
+    referenced_router_ids: &BTreeSet<String>,
+) -> String {
+    index
+        .routers
+        .iter()
+        .filter(|router| !referenced_router_ids.contains(&router.id))
+        .find(|router| router.routes.iter().any(|node| node.route == *route))
+        .map(|router| router.id.clone())
+        .unwrap_or_else(|| route.router_id.clone())
 }
 
 pub(super) fn check_missing_health(

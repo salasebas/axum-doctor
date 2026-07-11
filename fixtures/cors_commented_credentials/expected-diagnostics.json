@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD3005",
+      "severity": "error",
+      "file_suffix": "src/lib.rs",
+      "line": 2,
+      "message_contains": "permissive CORS"
+    }
+  ],
+  "absent": [
+    {
+      "id": "AXD3006"
+    }
+  ],
+  "allow_extra_diagnostics": false
+}
