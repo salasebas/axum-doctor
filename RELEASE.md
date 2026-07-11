@@ -40,6 +40,14 @@ cargo nextest run -p axum-doctor --all-features --locked
 If `cargo nextest` is not installed, the workspace `cargo test` command above is
 the local fallback for the same test surface.
 
+## Noise sweep
+
+Before 0.1.0, and before later releases that add or materially change default
+rules, run the manual guide in `docs/noise-sweeps.md`. This human-reviewed gate
+must not upload raw reports automatically. A release is blocked by obvious
+false positives in the minimum five-repo corpus unless they are fixed,
+downgraded, or explicitly documented as accepted for that release.
+
 ## Package and install smoke
 
 Review the package contents before publishing:

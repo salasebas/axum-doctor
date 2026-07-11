@@ -68,6 +68,11 @@ Fixture expectations should stay narrow: rule id, severity, stable file suffix,
 stable line, and an optional message substring. Do not snapshot the full report
 unless the report schema itself is under test.
 
+Before raising severity or confidence, or shipping a broad default rule that
+could be opinion-heavy, run a real-repo noise sweep. Convert confirmed
+false-positive or noisy shapes into strict fixtures while keeping fixture
+expectations narrow.
+
 Run the fixture matrix while developing a rule:
 
 ```bash
