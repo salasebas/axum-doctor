@@ -192,6 +192,8 @@ async fn main() -> std::io::Result<()> {
             "--offline",
             "--profile",
             "prod",
+            "--fail-on",
+            "error",
             "--format",
             "json",
         ])

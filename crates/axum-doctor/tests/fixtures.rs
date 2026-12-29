@@ -336,6 +336,10 @@ fn verbose_scan_lists_only_selected_packages() -> Result<(), Box<dyn std::error:
                 "--offline",
                 "--profile",
                 "ci",
+                "--format",
+                "human",
+                "--fail-on",
+                "warn",
                 "--workspace",
                 "--verbose",
             ])

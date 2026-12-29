@@ -366,7 +366,7 @@ fn run_check<T: Tool>(args: CheckArgs) -> DoctorResult<ExitCode> {
         render_report_with_runtime_options(&report, &run.config.output, render_options)?;
     if render_options.verbose.is_some() {
         rendered.push_str(&format!(
-            "  selected packages: {}\n",
+            "  package names: {}\n",
             format_list(&run.selected_packages)
         ));
     }
