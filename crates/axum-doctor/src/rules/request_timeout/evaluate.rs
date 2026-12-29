@@ -41,15 +41,19 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>) -> Vec<Service> {
             continue;
         };
         let name = function.signature.ident.to_string();
-        let may_have_caller = function.is_trait_default
-            || evaluator.unresolved_paths.contains(&name)
+        let may_have_caller = (function.exported
+            && (function.is_trait_default || evaluator.unresolved_paths.contains(&name)))
             || (function.owner.is_some() && evaluator.unresolved_methods.contains(&name));
         let value = if may_have_caller {
             value.unresolved(&format!("a caller of `{name}`"))
         } else {
             value
         };
-        collect_services(value, &mut services);
+        collect_services(value, &mut |service| {
+            if function.exported || may_have_caller || service.handed_over {
+                services.push(service);
+            }
+        });
     }
     let inlined = evaluator.inlined;
     services.extend(
@@ -62,12 +66,12 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>) -> Vec<Service> {
     services
 }
 
-fn collect_services(value: Value, services: &mut Vec<Service>) {
+fn collect_services(value: Value, emit: &mut impl FnMut(Service)) {
     match value {
-        Value::Service(service) if !service.routes.is_empty() => services.push(service),
+        Value::Service(service) if !service.routes.is_empty() => emit(service),
         Value::Tuple(values) => {
             for value in values {
-                collect_services(value, services);
+                collect_services(value, emit);
             }
         }
         _ => {}
@@ -188,7 +192,7 @@ impl<'p> Evaluator<'p> {
                 }
                 Stmt::Expr(expr, _) => {
                     let value = self.eval(expr);
-                    self.expose(value);
+                    self.discard(value);
                 }
                 Stmt::Macro(statement) => self.macro_call(&statement.mac),
                 Stmt::Item(_) => {}
@@ -220,7 +224,7 @@ impl<'p> Evaluator<'p> {
             Pat::Ident(pat) => self.frame.scope.push((pat.ident.to_string(), value)),
             Pat::Type(pat) => self.bind(&pat.pat, value),
             Pat::Paren(pat) => self.bind(&pat.pat, value),
-            Pat::Wild(_) => self.expose(value),
+            Pat::Wild(_) => self.discard(value),
             Pat::TupleStruct(pat)
                 if pat.elems.len() == 1
                     && (pat.path.is_ident("Ok") || pat.path.is_ident("Some")) =>
@@ -247,17 +251,23 @@ impl<'p> Evaluator<'p> {
             .split_off(depth.min(self.frame.scope.len()));
         if !self.frame.diverged {
             for (_, value) in dropped {
-                self.expose(value);
+                self.discard(value);
             }
         }
     }
 
+    fn discard(&mut self, value: Value) {
+        collect_services(value, &mut |service| {
+            if service.handed_over {
+                self.exposed.push((self.frame.entry_function, service));
+            }
+        });
+    }
+
     fn expose(&mut self, value: Value) {
-        let mut services = Vec::new();
-        collect_services(value, &mut services);
-        let root = self.frame.entry_function;
-        self.exposed
-            .extend(services.into_iter().map(|service| (root, service)));
+        collect_services(value, &mut |service| {
+            self.exposed.push((self.frame.entry_function, service));
+        });
     }
 
     fn eval(&mut self, expr: &Expr) -> Value {
@@ -552,10 +562,12 @@ impl<'ast> Visit<'ast> for Evaluator<'_> {
 }
 
 fn affects_callee(arg: &Value) -> bool {
-    arg.holds_service()
-        || arg
-            .coverage()
-            .is_some_and(|coverage| coverage != Coverage::Missing)
+    match arg {
+        Value::Service(_) | Value::MethodRouter(_) => true,
+        Value::Tuple(values) => values.iter().any(affects_callee),
+        Value::Component(coverage) | Value::Builder(coverage) => *coverage != Coverage::Missing,
+        Value::Opaque | Value::Moved => false,
+    }
 }
 
 fn join_scopes(left: Scope, right: Scope) -> Scope {

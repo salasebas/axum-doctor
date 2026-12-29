@@ -7,7 +7,7 @@ use super::helpers::{
     active_cors_credentials_wildcard, base, find_lines, missing_package_pattern,
     source_file_scan_rule, RuleSpec,
 };
-use super::request_timeout::{inbound_services, Coverage, Service};
+use super::request_timeout::{inbound_services, Coverage, Service, Wait};
 
 pub(super) fn rules() -> Vec<RuleDefinition> {
     vec![
@@ -45,7 +45,7 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 severity: Severity::Warn,
                 confidence: Confidence::Medium,
                 tags: &["middleware", "timeout"],
-                explanation: "Reports services with routes outside any recognized request timeout middleware.",
+                explanation: "Reports served or exported routes that can wait without a confirmed request timeout.",
                 remediation: "Apply request timeout middleware to the service after its last route is registered.",
             },
             check_missing_timeout,
@@ -133,48 +133,51 @@ pub(super) fn check_missing_timeout(
 }
 
 fn timeout_diagnostic(metadata: &RuleMetadata, service: &Service) -> Option<Diagnostic> {
-    let total = service.routes.len();
-    let missing = service
+    let (missing, unresolved): (Vec<_>, Vec<_>) = service
         .routes
         .iter()
-        .filter(|route| route.coverage == Coverage::Missing)
-        .collect::<Vec<_>>();
-    let unresolved = service
-        .routes
-        .iter()
-        .filter(|route| matches!(route.coverage, Coverage::Unresolved(_)))
-        .collect::<Vec<_>>();
-    let (severity, message, routes) = if !missing.is_empty() {
-        let message = format!(
-            "No request timeout middleware covers {} of {total} routes in this service.",
-            missing.len()
-        );
-        (metadata.default_severity, message, missing)
-    } else if !unresolved.is_empty() {
-        let message = format!(
-            "Request timeout coverage could not be confirmed for {} of {total} routes in this service.",
-            unresolved.len()
-        );
-        (Severity::Info, message, unresolved.clone())
+        .filter(|route| route.coverage != Coverage::Covered)
+        .filter_map(|route| Some((route, route.wait.reason()?)))
+        .partition(|(route, _)| route.coverage == Coverage::Missing);
+    let (severity, prefix, routes) = if missing.is_empty() {
+        (
+            Severity::Info,
+            "Request timeout coverage could not be confirmed for",
+            &unresolved,
+        )
     } else {
-        return None;
+        (
+            metadata.default_severity,
+            "No request timeout middleware covers",
+            &missing,
+        )
     };
+    let (route, reason) = routes.iter().min_by_key(|(route, _)| {
+        (
+            !route.label.starts_with('/'),
+            !matches!(route.wait, Wait::Body(_)),
+        )
+    })?;
+    let message = format!(
+        "{prefix} `{}`. This route can wait because {reason}.",
+        route.label
+    );
+    let mut seen = BTreeSet::new();
+    let locations = std::iter::once(*route)
+        .chain(routes.iter().map(|(route, _)| *route))
+        .map(|route| format!("{} ({}:{})", route.label, route.span.file, route.span.line))
+        .filter(|location| seen.insert(location.clone()))
+        .collect::<Vec<_>>();
 
-    let mut diagnostic =
-        base(metadata)
-            .severity(severity)
-            .package(service.package.clone())
-            .span(service.span.clone())
-            .message(message)
-            .evidence(
-                "routes",
-                listed(routes.iter().map(|route| {
-                    format!("{} ({}:{})", route.label, route.span.file, route.span.line)
-                })),
-            );
+    let mut diagnostic = base(metadata)
+        .severity(severity)
+        .package(service.package.clone())
+        .span(service.span.clone())
+        .message(message)
+        .evidence("routes", listed(locations.into_iter()));
     let reasons = unresolved
         .iter()
-        .filter_map(|route| match &route.coverage {
+        .filter_map(|(route, _)| match &route.coverage {
             Coverage::Unresolved(reason) => Some(reason.clone()),
             Coverage::Missing | Coverage::Covered => None,
         })

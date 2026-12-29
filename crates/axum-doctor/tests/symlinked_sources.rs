@@ -12,7 +12,7 @@ use tempfile::TempDir;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const DBG: &str = "pub fn f() { dbg!(1); }";
-const HANDLER: &str = "pub async fn h() -> String { x().unwrap() }";
+const HANDLER: &str = "pub async fn h() -> String { x().await.unwrap() }";
 const ROUTER: &str = "use axum::{Router, routing::get};\npub fn app() -> Router { Router::new()";
 
 struct Project {
@@ -251,9 +251,9 @@ fn path_attributes_start_from_the_directory_of_the_symlink() -> TestResult {
 fn shared_by_two_modules(shared: &str, a: &str, b: &str) -> TestResult<Project> {
     Project::new(
         &[
-            ("src/lib.rs", "mod a; mod b;"),
-            ("src/a/mod.rs", &format!("mod x;\n{a}")),
-            ("src/b/mod.rs", &format!("mod x;\n{b}")),
+            ("src/lib.rs", "pub mod a; pub mod b;"),
+            ("src/a/mod.rs", &format!("pub mod x;\n{a}")),
+            ("src/b/mod.rs", &format!("pub mod x;\n{b}")),
             ("shared/x.rs", shared),
         ],
         &[
@@ -295,8 +295,9 @@ fn super_keeps_the_meaning_it_has_in_each_module() -> TestResult {
         assert_eq!(is_reported, expected, "{a} {b} {findings:?}");
     }
 
-    let layered =
-        format!("{ROUTER}.route(\"/a\", get(h)).layer(super::layer()) }}\nasync fn h() {{}}");
+    let layered = format!(
+        "{ROUTER}.route(\"/a\", get(h)).layer(super::layer()) }}\nasync fn h() {{ load().await }}"
+    );
     let timeout = "pub fn layer() -> TimeoutLayer { tower_http::timeout::TimeoutLayer::new(D) }";
     let trace = "pub fn layer() -> TraceLayer { TraceLayer::new_for_http() }";
     let uncovered = ["AXD3003 shared/x.rs:2"];
@@ -328,7 +329,7 @@ fn a_timeout_covers_the_router_of_the_module_that_applies_it() -> TestResult {
                 ("src/lib.rs", &lib),
                 (
                     "src/admin.rs",
-                    &format!("{ROUTER}.route(\"/a\", get(h)) }}\nasync fn h() {{}}"),
+                    &format!("{ROUTER}.route(\"/a\", get(h)) }}\nasync fn h() {{ load().await }}"),
                 ),
             ],
             &[("src/alias.rs", "admin.rs")],

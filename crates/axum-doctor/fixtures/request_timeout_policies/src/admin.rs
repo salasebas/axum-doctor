@@ -14,9 +14,9 @@ pub fn router() -> Router {
 }
 
 async fn jobs() -> &'static str {
-    "jobs"
+    std::future::pending().await
 }
 
 async fn reports() -> &'static str {
-    "reports"
+    std::future::pending().await
 }

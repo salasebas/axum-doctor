@@ -8,7 +8,7 @@ use syn::visit::Visit;
 use syn::{Block, ImplItem, Item, ItemFn, Path, Signature, TraitItem, Type};
 use web_doctor_core::rust_rules::is_test_only;
 
-use crate::model::{ProjectSnapshot, SourceFile, UseImport};
+use crate::model::{ProjectSnapshot, SourceFile, TargetInfo, UseImport, Visibility};
 use crate::route_index::{
     candidate_paths, rooted_segments, rooted_target, Caller, FunctionSymbolIndex,
     FunctionSymbolKey, ABSOLUTE,
@@ -25,6 +25,7 @@ pub(super) struct Function<'p> {
     pub(super) module: Vec<String>,
     pub(super) owner: Option<String>,
     pub(super) is_trait_default: bool,
+    pub(super) exported: bool,
     pub(super) signature: &'p Signature,
     pub(super) block: &'p Block,
     imports: Vec<LocalImport>,
@@ -59,7 +60,7 @@ pub(super) struct FunctionIndex<'p> {
 
 impl<'p> FunctionIndex<'p> {
     pub(super) fn new(project: &'p ProjectSnapshot) -> Self {
-        let crates = project
+        let libraries = project
             .workspace
             .selected()
             .flat_map(|package| {
@@ -67,8 +68,12 @@ impl<'p> FunctionIndex<'p> {
                     .targets
                     .iter()
                     .filter(|target| target.kind.iter().any(|kind| kind.contains("lib")))
-                    .map(|target| (target.name.replace('-', "_"), package.name.clone()))
+                    .map(|target| (package.name.as_str(), target))
             })
+            .collect::<BTreeMap<_, _>>();
+        let crates = libraries
+            .iter()
+            .map(|(package, target)| (target.name.replace('-', "_"), (*package).to_owned()))
             .collect();
         let mut index = Self {
             functions: Vec::new(),
@@ -78,14 +83,73 @@ impl<'p> FunctionIndex<'p> {
             type_aliases: BTreeMap::new(),
             names: BTreeSet::new(),
         };
+        let mut sources = Vec::new();
         for file in production_files(project) {
-            if let Some(syntax) = file.parsed() {
-                if !is_test_only(&syntax.attrs) {
-                    index.add_items(file, &syntax.items, &mut file.module_path.clone());
+            let Some(syntax) = file.parsed().filter(|syntax| !is_test_only(&syntax.attrs)) else {
+                continue;
+            };
+            index.add_items(file, &syntax.items, &mut file.module_path.clone());
+            sources.push(file);
+        }
+        index.mark_exports(&sources, &libraries);
+        index
+    }
+
+    fn mark_exports(&mut self, sources: &[&SourceFile], libraries: &BTreeMap<&str, &TargetInfo>) {
+        let public_modules = sources
+            .iter()
+            .flat_map(|file| {
+                file.modules
+                    .iter()
+                    .filter(|module| !module.test_only && module.visibility == Visibility::Public)
+                    .map(|module| (file.package.as_str(), module.module_path.as_slice()))
+            })
+            .collect::<BTreeSet<_>>();
+        let public_module = |file: &SourceFile, module: &[String]| {
+            libraries.get(file.package.as_str()).is_some_and(|target| {
+                (file.path == target.src_path || !file.module_path.is_empty())
+                    && (1..=module.len()).all(|end| {
+                        public_modules.contains(&(file.package.as_str(), &module[..end]))
+                    })
+            })
+        };
+        let mut exported = BTreeSet::new();
+        let mut globs = BTreeSet::new();
+        for file in sources {
+            for import in &file.uses {
+                if import.test_only
+                    || !import.is_public
+                    || !public_module(file, &import.module_path)
+                {
+                    continue;
+                }
+                if import.is_glob {
+                    for path in candidate_paths(&import.module_path, &rooted_target(import)) {
+                        globs.insert((file.package.as_str(), path));
+                    }
+                    continue;
+                }
+                let caller = Caller {
+                    package: &file.package,
+                    module: &import.module_path,
+                    test_only: false,
+                    is_shadowed: false,
+                };
+                if let Some(key) = self
+                    .symbols
+                    .resolve_function(caller, &rooted_target(import))
+                {
+                    exported.extend(self.free.get(&key).copied());
                 }
             }
         }
-        index
+        for (id, function) in self.functions.iter_mut().enumerate() {
+            if function.exported {
+                function.exported = public_module(function.file, &function.module)
+                    || exported.contains(&id)
+                    || globs.contains(&(function.file.package.as_str(), function.module.clone()));
+            }
+        }
     }
 
     fn add_items(&mut self, file: &'p SourceFile, items: &'p [Item], module: &mut Vec<String>) {
@@ -99,6 +163,8 @@ impl<'p> FunctionIndex<'p> {
                         name: function.sig.ident.to_string(),
                     };
                     let id = self.push(file, module, None, &function.sig, &function.block);
+                    self.functions[id].exported =
+                        matches!(function.vis, syn::Visibility::Public(_));
                     self.free.insert(key, id);
                 }
                 Item::Impl(item) if !is_test_only(&item.attrs) => {
@@ -122,6 +188,8 @@ impl<'p> FunctionIndex<'p> {
                             method.sig.ident.to_string(),
                         );
                         let id = self.push(file, module, Some(owner), &method.sig, &method.block);
+                        self.functions[id].exported =
+                            matches!(method.vis, syn::Visibility::Public(_));
                         self.methods.entry(key).or_default().push(id);
                     }
                 }
@@ -137,6 +205,8 @@ impl<'p> FunctionIndex<'p> {
                             let owner = item.ident.to_string();
                             let id = self.push(file, module, Some(owner), &method.sig, block);
                             self.functions[id].is_trait_default = true;
+                            self.functions[id].exported =
+                                matches!(item.vis, syn::Visibility::Public(_));
                         }
                     }
                 }
@@ -192,6 +262,7 @@ impl<'p> FunctionIndex<'p> {
             module: module.to_vec(),
             owner,
             is_trait_default: false,
+            exported: false,
             signature,
             block,
             imports: local.imports,

@@ -10,14 +10,14 @@
       "severity": "warn",
       "file_suffix": "src/admin.rs",
       "line": 7,
-      "message_contains": "No request timeout middleware covers 1 of 2 routes"
+      "message_contains": "/reports"
     },
     {
       "id": "AXD3003",
       "severity": "info",
       "file_suffix": "src/public.rs",
       "line": 11,
-      "message_contains": "could not be confirmed for 1 of 1 routes"
+      "message_contains": "could not be confirmed"
     }
   ],
   "allow_extra_diagnostics": false

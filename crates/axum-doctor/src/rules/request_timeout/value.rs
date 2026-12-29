@@ -1,5 +1,7 @@
 use crate::model::SourceSpan;
 
+use super::wait::Wait;
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::rules) enum Coverage {
     Missing,
@@ -11,6 +13,8 @@ pub(in crate::rules) enum Coverage {
 pub(in crate::rules) struct Route {
     pub(in crate::rules) label: String,
     pub(in crate::rules) span: SourceSpan,
+    pub(super) registration: SourceSpan,
+    pub(in crate::rules) wait: Wait,
     pub(in crate::rules) coverage: Coverage,
 }
 
@@ -19,6 +23,7 @@ pub(in crate::rules) struct Service {
     pub(in crate::rules) package: String,
     pub(in crate::rules) span: SourceSpan,
     pub(in crate::rules) routes: Vec<Route>,
+    pub(super) handed_over: bool,
 }
 
 pub(super) fn cover_routes(routes: &mut [Route], layer: &Coverage) {
@@ -35,9 +40,12 @@ pub(super) fn join_routes(
     pick: fn(Coverage, Coverage) -> Coverage,
 ) {
     for route in other {
-        let known = routes
-            .iter_mut()
-            .find(|known| known.span == route.span && known.label == route.label);
+        let known = routes.iter_mut().find(|known| {
+            known.span == route.span
+                && known.label == route.label
+                && known.registration == route.registration
+                && known.wait == route.wait
+        });
         if let Some(known) = known {
             known.coverage = pick(known.coverage.clone(), route.coverage);
         } else {
@@ -62,6 +70,7 @@ impl Value {
         match (self, other) {
             (Self::Moved, _) | (_, Self::Moved) => Self::Moved,
             (Self::Service(mut left), Self::Service(right)) => {
+                left.handed_over |= right.handed_over;
                 join_routes(&mut left.routes, right.routes, Coverage::max);
                 Self::Service(left)
             }
@@ -86,47 +95,33 @@ impl Value {
         let coverage = Coverage::Unresolved(reason.to_owned());
         match &mut self {
             Self::Service(service) => cover_routes(&mut service.routes, &coverage),
+            Self::MethodRouter(methods) => cover_routes(methods, &coverage),
             Self::Tuple(values) => {
                 for value in values {
                     *value = std::mem::replace(value, Self::Opaque).unresolved(reason);
                 }
             }
-            Self::Opaque
-            | Self::Moved
-            | Self::MethodRouter(_)
-            | Self::Builder(_)
-            | Self::Component(_) => {}
+            Self::Opaque | Self::Moved | Self::Builder(_) | Self::Component(_) => {}
         }
         self
     }
 
     pub(super) fn holds_service(&self) -> bool {
         match self {
-            Self::Service(_) => true,
+            Self::Service(_) | Self::MethodRouter(_) => true,
             Self::Tuple(values) => values.iter().any(Self::holds_service),
-            Self::Opaque
-            | Self::Moved
-            | Self::MethodRouter(_)
-            | Self::Builder(_)
-            | Self::Component(_) => false,
+            Self::Opaque | Self::Moved | Self::Builder(_) | Self::Component(_) => false,
         }
     }
 
     pub(super) fn coverage(&self) -> Option<Coverage> {
         match self {
             Self::Builder(coverage) | Self::Component(coverage) => Some(coverage.clone()),
-            Self::MethodRouter(methods) => Some(
-                methods
-                    .iter()
-                    .map(|method| method.coverage.clone())
-                    .min()
-                    .unwrap_or(Coverage::Covered),
-            ),
             Self::Tuple(values) => values
                 .iter()
                 .map(Self::coverage)
                 .try_fold(Coverage::Missing, |left, right| Some(left.max(right?))),
-            Self::Opaque | Self::Moved | Self::Service(_) => None,
+            Self::Opaque | Self::Moved | Self::Service(_) | Self::MethodRouter(_) => None,
         }
     }
 }
@@ -137,13 +132,22 @@ pub(super) fn wrap(inner: Value, layer: &Coverage) -> Value {
             cover_routes(&mut service.routes, layer);
             Value::Service(service)
         }
+        Value::MethodRouter(mut methods) => {
+            cover_routes(&mut methods, layer);
+            Value::MethodRouter(methods)
+        }
         _ => Value::Component(layer.clone()),
     }
 }
 
 pub(super) fn handed_over(args: Vec<Value>, callee: &str) -> Value {
-    args.into_iter()
+    let mut value = args
+        .into_iter()
         .filter(Value::holds_service)
         .fold(Value::Opaque, Value::join)
-        .unresolved(callee)
+        .unresolved(callee);
+    if let Value::Service(service) = &mut value {
+        service.handed_over = true;
+    }
+    value
 }

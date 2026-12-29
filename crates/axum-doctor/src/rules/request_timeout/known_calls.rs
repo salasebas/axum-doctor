@@ -7,6 +7,7 @@ use crate::route_index::path_segments;
 pub(super) enum KnownCall {
     Router,
     Serve,
+    Drop,
     Wrapper,
     MiddlewareFn,
     OptionalLayer,
@@ -30,6 +31,7 @@ pub(super) fn known_call(path: &[String]) -> Option<KnownCall> {
         }
         ("", "Ok" | "Some") => return Some(KnownCall::Wrapper),
         ("" | "axum", "serve") => return Some(KnownCall::Serve),
+        ("" | "mem", "drop") => return Some(KnownCall::Drop),
         ("ServiceBuilder", "new" | "default") => return Some(KnownCall::ServiceBuilder),
         ("MethodRouter", "new" | "default") => return Some(KnownCall::EmptyMethodRouter),
         _ => {}

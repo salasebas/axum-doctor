@@ -4,7 +4,7 @@ use tower::ServiceBuilder;
 // Install TimeoutLayer before the public launch.
 pub fn router() -> Router {
     Router::new()
-        .route("/", get(|| async { "ok" }))
+        .route("/", get(|| async { std::future::pending::<()>().await }))
         .layer(ServiceBuilder::new().layer(HandleErrorLayer::new(handle_error)))
 }
 
