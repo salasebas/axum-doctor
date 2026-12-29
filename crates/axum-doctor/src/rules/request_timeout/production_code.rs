@@ -1,40 +1,42 @@
-use syn::visit_mut::{self, VisitMut};
-use syn::{Block, ExprMatch, Item, Stmt};
+use syn::{Arm, Block, ExprMatch, Item, Stmt};
 use web_doctor_core::rust_rules::{is_test_only, is_test_only_expr};
 
-use crate::model::{ProjectSnapshot, SourceFile};
-use crate::rules::production::production_files;
-
-pub(super) type ParsedFile<'p> = (&'p SourceFile, syn::File);
-
-pub(super) fn parse_production_files(project: &ProjectSnapshot) -> Vec<ParsedFile<'_>> {
-    production_files(project)
-        .filter_map(|file| Some((file, syn::parse_file(&file.text).ok()?)))
-        .filter(|(_, parsed)| !is_test_only(&parsed.attrs))
-        .map(|(file, mut parsed)| {
-            RemoveTestCode.visit_file_mut(&mut parsed);
-            (file, parsed)
-        })
-        .collect()
+pub(super) fn production_statements(block: &Block) -> impl Iterator<Item = &Stmt> {
+    block
+        .stmts
+        .iter()
+        .filter(|statement| !is_test_statement(statement))
 }
 
-struct RemoveTestCode;
+pub(super) fn production_arms(expr: &ExprMatch) -> impl Iterator<Item = &Arm> {
+    expr.arms.iter().filter(|arm| !is_test_only(&arm.attrs))
+}
 
-impl VisitMut for RemoveTestCode {
-    fn visit_block_mut(&mut self, block: &mut Block) {
-        block.stmts.retain(|statement| !match statement {
-            Stmt::Local(local) => is_test_only(&local.attrs),
-            Stmt::Macro(statement) => is_test_only(&statement.attrs),
-            Stmt::Expr(expr, _) => is_test_only_expr(expr),
-            Stmt::Item(Item::Fn(function)) => is_test_only(&function.attrs),
-            Stmt::Item(Item::Use(import)) => is_test_only(&import.attrs),
-            Stmt::Item(_) => false,
-        });
-        visit_mut::visit_block_mut(self, block);
-    }
-
-    fn visit_expr_match_mut(&mut self, expr: &mut ExprMatch) {
-        expr.arms.retain(|arm| !is_test_only(&arm.attrs));
-        visit_mut::visit_expr_match_mut(self, expr);
+pub(super) fn is_test_statement(statement: &Stmt) -> bool {
+    match statement {
+        Stmt::Local(local) => is_test_only(&local.attrs),
+        Stmt::Macro(statement) => is_test_only(&statement.attrs),
+        Stmt::Expr(expr, _) => is_test_only_expr(expr),
+        Stmt::Item(Item::Fn(function)) => is_test_only(&function.attrs),
+        Stmt::Item(Item::Use(import)) => is_test_only(&import.attrs),
+        Stmt::Item(_) => false,
     }
 }
+
+macro_rules! visit_production_code {
+    ($ast:lifetime) => {
+        fn visit_stmt(&mut self, statement: &$ast syn::Stmt) {
+            if !$crate::rules::request_timeout::production_code::is_test_statement(statement) {
+                syn::visit::visit_stmt(self, statement);
+            }
+        }
+
+        fn visit_arm(&mut self, arm: &$ast syn::Arm) {
+            if !web_doctor_core::rust_rules::is_test_only(&arm.attrs) {
+                syn::visit::visit_arm(self, arm);
+            }
+        }
+    };
+}
+
+pub(super) use visit_production_code;

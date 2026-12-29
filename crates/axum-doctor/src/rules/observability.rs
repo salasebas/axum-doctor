@@ -1,4 +1,4 @@
-use crate::model::Diagnostic;
+use crate::model::{Diagnostic, SourceFile};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 use web_doctor_core::rust_rules::{dbg_macro, debug_prints, missing_tracing_subscriber};
 
@@ -41,7 +41,8 @@ pub(super) fn check_debug_prints(
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
     production_files(context.project)
-        .flat_map(|file| {
+        .filter_map(|file| {
+            let (source, syntax) = file.parsed_source()?;
             let handlers = file
                 .functions
                 .iter()
@@ -50,8 +51,9 @@ pub(super) fn check_debug_prints(
             let server_lines = handlers
                 .chain(file.server_lines.iter().cloned())
                 .collect::<Vec<_>>();
-            debug_prints::check(metadata, file.rust_source(), &server_lines)
+            Some(debug_prints::check(metadata, source, syntax, &server_lines))
         })
+        .flatten()
         .collect()
 }
 
@@ -60,6 +62,7 @@ pub(super) fn check_dbg_macro(
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
     production_files(context.project)
-        .flat_map(|file| dbg_macro::check(metadata, file.rust_source()))
+        .filter_map(SourceFile::parsed_source)
+        .flat_map(|(file, syntax)| dbg_macro::check(metadata, file, syntax))
         .collect()
 }

@@ -18,19 +18,20 @@ const QUOTING_MACROS: [&str; 6] = [
     "parse_quote_spanned",
 ];
 
-pub(super) fn production_lines(file: Source<'_>, names: &[&str]) -> BTreeSet<usize> {
+pub(super) fn production_lines(
+    file: Source<'_>,
+    syntax: &syn::File,
+    names: &[&str],
+) -> BTreeSet<usize> {
     if !names.iter().any(|name| file.text.contains(name)) {
         return BTreeSet::new();
     }
-    let Ok(parsed) = syn::parse_file(file.text) else {
-        return BTreeSet::new();
-    };
     let mut calls = MacroCalls {
         names,
         spans: Vec::new(),
     };
-    calls.visit_file(&parsed);
-    let test_code = TestCode::find(&parsed);
+    calls.visit_file(syntax);
+    let test_code = TestCode::find(syntax);
     calls
         .spans
         .into_iter()

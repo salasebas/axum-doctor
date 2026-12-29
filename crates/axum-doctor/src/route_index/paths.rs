@@ -315,21 +315,19 @@ pub(super) fn span_snippet(text: &str, span: Span) -> String {
             .to_string();
     }
 
-    let mut lines = Vec::new();
-    for line_number in start.line..=end.line {
-        let Some(line) = text.lines().nth(line_number - 1) else {
-            continue;
-        };
-        let segment = if line_number == start.line {
-            line.get(start.column..).unwrap_or_default()
-        } else if line_number == end.line {
-            line.get(..end.column).unwrap_or_default()
-        } else {
-            line
-        };
-        lines.push(segment);
-    }
-    lines.join("\n")
+    (start.line..=end.line)
+        .zip(text.lines().skip(start.line - 1))
+        .map(|(line_number, line)| {
+            if line_number == start.line {
+                line.get(start.column..).unwrap_or_default()
+            } else if line_number == end.line {
+                line.get(..end.column).unwrap_or_default()
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Canonicalize an Axum route path for duplicate detection.

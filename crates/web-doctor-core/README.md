@@ -11,7 +11,9 @@ Register checks against your project facts with `RuleRegistry`. Use
 
 Enable the optional `rust-rules` feature with
 `cargo add web-doctor-core --features rust-rules`. The checks take borrowed
-project data. You choose the rule IDs, files, packages, and handlers.
+project data. You choose the rule IDs, files, packages, and handlers. Checks
+that read Rust syntax borrow a `syn::File`, so you can parse each file once and
+pass the same tree to all of them.
 
 ```rust
 use web_doctor_core::{rust_rules::docker_latest, RuleMetadata};

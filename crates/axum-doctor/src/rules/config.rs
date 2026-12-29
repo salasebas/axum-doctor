@@ -1,4 +1,4 @@
-use crate::model::Diagnostic;
+use crate::model::{Diagnostic, SourceFile};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 use web_doctor_core::rust_rules::{hardcoded_secret, HandlerRule};
 
@@ -33,6 +33,7 @@ pub(super) fn check_hardcoded_secret(
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
     production_files(context.project)
-        .flat_map(|file| hardcoded_secret::check(metadata, file.rust_source()))
+        .filter_map(SourceFile::parsed_source)
+        .flat_map(|(file, syntax)| hardcoded_secret::check(metadata, file, syntax))
         .collect()
 }

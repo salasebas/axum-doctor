@@ -20,9 +20,13 @@ pub const fn spec(id: &'static str) -> RuleMetadataSpec {
 }
 
 #[must_use]
-pub fn check<M>(metadata: &RuleMetadata<M>, file: Source<'_>) -> Vec<Diagnostic> {
+pub fn check<M>(
+    metadata: &RuleMetadata<M>,
+    file: Source<'_>,
+    syntax: &syn::File,
+) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
-    for assignment in hardcoded_secret_assignments(file.text) {
+    for assignment in hardcoded_secret_assignments(syntax) {
         let line = assignment.line;
         diagnostics.push(
             metadata
@@ -55,16 +59,12 @@ struct SecretAssignment {
     identifier: String,
 }
 
-fn hardcoded_secret_assignments(text: &str) -> Vec<SecretAssignment> {
-    let Ok(parsed) = syn::parse_file(text) else {
-        return Vec::new();
-    };
-
+fn hardcoded_secret_assignments(syntax: &syn::File) -> Vec<SecretAssignment> {
     let mut collector = SecretAssignmentCollector {
-        test_code: TestCode::find(&parsed),
+        test_code: TestCode::find(syntax),
         assignments: Vec::new(),
     };
-    collector.visit_file(&parsed);
+    collector.visit_file(syntax);
     collector.assignments
 }
 

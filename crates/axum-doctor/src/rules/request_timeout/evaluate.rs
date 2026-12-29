@@ -9,6 +9,7 @@ use syn::{Block, Expr, FnArg, Local, Macro, Pat, Stmt, Token};
 
 use super::functions::{Function, FunctionIndex};
 use super::known_calls::{describe, identifiers, last_segment};
+use super::production_code::{production_arms, production_statements, visit_production_code};
 use super::value::{handed_over, Coverage, Service, Value};
 
 const MAX_CALL_DEPTH: usize = 32;
@@ -178,10 +179,11 @@ impl<'p> Evaluator<'p> {
     fn block(&mut self, block: &Block) -> Value {
         let depth = self.frame.scope.len();
         let mut value = Value::Opaque;
-        for (position, statement) in block.stmts.iter().enumerate() {
+        let mut statements = production_statements(block).peekable();
+        while let Some(statement) = statements.next() {
             match statement {
                 Stmt::Local(local) => self.local(local),
-                Stmt::Expr(expr, None) if position + 1 == block.stmts.len() => {
+                Stmt::Expr(expr, None) if statements.peek().is_none() => {
                     value = self.eval(expr);
                 }
                 Stmt::Expr(expr, _) => {
@@ -297,9 +299,7 @@ impl<'p> Evaluator<'p> {
             Expr::If(branch) => self.if_else(branch),
             Expr::Match(expr) => {
                 let value = self.eval(&expr.expr);
-                let arms = expr
-                    .arms
-                    .iter()
+                let arms = production_arms(expr)
                     .map(|arm| Branch {
                         bindings: self
                             .bindings(|evaluator| evaluator.bind(&arm.pat, value.clone())),
@@ -537,6 +537,8 @@ impl Branch<'_> {
 }
 
 impl<'ast> Visit<'ast> for Evaluator<'_> {
+    visit_production_code!('ast);
+
     fn visit_expr(&mut self, expr: &'ast Expr) {
         let value = self.eval(expr);
         self.expose(value.unresolved("code the analyzer does not follow"));
