@@ -205,6 +205,13 @@ fn adding_a_debug_call_on_an_accepted_line_reports_the_extra_call() -> TestResul
 }
 
 #[test]
+fn only_server_prints_count_on_a_line_shared_with_a_command() -> TestResult {
+    let before = r#"fn start() { println!("up"); axum::serve(t, app); } fn cli() { println!("result"); }"#;
+    let after = before.replace("axum::serve", r#"eprintln!("ready"); axum::serve"#);
+    assert_new_findings("AXD4003", before, &after, &[1])
+}
+
+#[test]
 fn macros_in_compact_methods_survive_line_shifts() -> TestResult {
     let method = "impl App { fn debug() { dbg!(1); } }";
     assert_new_findings("AXD4004", method, &format!("use std::fmt;\n{method}"), &[])
