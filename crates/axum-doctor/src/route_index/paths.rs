@@ -395,6 +395,8 @@ mod tests {
 
     #[test]
     fn canonicalizes_named_captures() {
+        assert_eq!(canonicalize_route(""), "/");
+        assert_eq!(canonicalize_route("//users//{id}//"), "//users//{}//");
         assert_eq!(canonicalize_route("/users/{id}"), "/users/{}");
         assert_eq!(canonicalize_route("/users/{user_id}"), "/users/{}");
         assert_eq!(canonicalize_route("/users/:id"), "/users/{}");
@@ -404,9 +406,13 @@ mod tests {
 
     #[test]
     fn joins_nested_route_paths() {
+        assert_eq!(join_paths("", "//users/"), "//users/");
         assert_eq!(join_paths("/api", "/users"), "/api/users");
-        assert_eq!(join_paths("/api/", "/users/"), "/api/users");
+        assert_eq!(join_paths("/api/", "/users/"), "/api/users/");
+        assert_eq!(join_paths("/api", "//users"), "/api//users");
+        assert_eq!(join_paths("/api//", "//users"), "/api//users");
         assert_eq!(join_paths("/", "/health"), "/health");
         assert_eq!(join_paths("/api", "/"), "/api");
+        assert_eq!(join_paths("/api/", "/"), "/api/");
     }
 }

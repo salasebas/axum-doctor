@@ -320,6 +320,19 @@ fn nested_routes_keep_their_effective_paths() -> TestResult {
 }
 
 #[test]
+fn slash_variants_have_distinct_route_fingerprints() -> TestResult {
+    assert_new_findings(
+        "AXD9001",
+        r#"fn app() { Router::new().route("/users/{id}", post(edit)) }"#,
+        r#"fn app() { Router::new()
+            .route("/users/{id}/", post(edit))
+            .route("/users//{id}", post(edit))
+            .route("/users/{name}", post(edit)) }"#,
+        &[2, 3],
+    )
+}
+
+#[test]
 fn equivalent_route_paths_on_distinct_lines_stay_separate() -> TestResult {
     assert_new_findings(
         "AXD2009",
