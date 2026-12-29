@@ -1,11 +1,13 @@
-use crate::model::{SourceFile, Suppression};
+use camino::Utf8Path;
+
+use crate::model::Suppression;
 use crate::rules::retired_rule;
 
-pub(super) fn parse_suppressions(file: &SourceFile) -> Vec<Suppression> {
+pub(super) fn parse_suppressions(path: &Utf8Path, text: &str) -> Vec<Suppression> {
     let mut suppressions = Vec::new();
     let mut open_blocks: Vec<(String, usize, Option<String>)> = Vec::new();
 
-    for comment in comment_lines(&file.text) {
+    for comment in comment_lines(text) {
         let Some((_, directive)) = ["web-doctor:", "axum-doctor:"]
             .into_iter()
             .filter_map(|marker| comment.text.split_once(marker))
@@ -19,7 +21,7 @@ pub(super) fn parse_suppressions(file: &SourceFile) -> Vec<Suppression> {
             if let Some((rule_id, reason)) = parse_rule_and_reason(rest) {
                 suppressions.push(Suppression {
                     rule_id,
-                    file: file.relative_path.clone(),
+                    file: path.to_owned(),
                     start_line: comment.line,
                     end_line: comment.line + 1,
                     reason,
@@ -39,7 +41,7 @@ pub(super) fn parse_suppressions(file: &SourceFile) -> Vec<Suppression> {
                 let (rule_id, start_line, reason) = open_blocks.remove(position);
                 suppressions.push(Suppression {
                     rule_id,
-                    file: file.relative_path.clone(),
+                    file: path.to_owned(),
                     start_line,
                     end_line: comment.line,
                     reason,
@@ -273,36 +275,12 @@ fn parse_rule_and_reason(rest: &str) -> Option<(String, Option<String>)> {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-
     use super::*;
-    use camino::Utf8PathBuf;
-
-    use crate::cache::stable_hash;
-
-    fn source_file(text: &str) -> SourceFile {
-        SourceFile {
-            package: "fixture".to_string(),
-            path: Utf8PathBuf::from("src/lib.rs"),
-            scanned_path: Utf8PathBuf::from("src/lib.rs"),
-            relative_path: Utf8PathBuf::from("src/lib.rs"),
-            module_path: Vec::new(),
-            text: text.to_string(),
-            syntax: Rc::new(syn::parse_str(text)),
-            modules: Vec::new(),
-            uses: Vec::new(),
-            functions: Vec::new(),
-            constants: Vec::new(),
-            diagnostic_scopes: Vec::new(),
-            server_ranges: Vec::new(),
-            overlay_version: None,
-            content_hash: stable_hash(text),
-        }
-    }
 
     #[test]
     fn parses_line_and_block_comment_suppressions() {
-        let suppressions = parse_suppressions(&source_file(
+        let suppressions = parse_suppressions(
+            Utf8Path::new("src/lib.rs"),
             r#"
 // web-doctor: ignore AXD7003 reason="accepted line"
 const JWT_SECRET: &str = "AXUM_DOCTOR_TEST_SENTINEL_DO_NOT_USE";
@@ -311,7 +289,7 @@ const JWT_SECRET: &str = "AXUM_DOCTOR_TEST_SENTINEL_DO_NOT_USE";
 fn handler() {}
 /* axum-doctor: end-ignore AXD7002 */
 "#,
-        ));
+        );
 
         assert_eq!(suppressions.len(), 2);
         assert!(suppressions.iter().any(|suppression| {
@@ -332,8 +310,8 @@ fn handler() {}
     fn the_first_marker_wins_when_the_reason_mentions_another_tool() {
         for (tool, other) in [("axum-doctor", "web-doctor"), ("web-doctor", "axum-doctor")] {
             let reason = format!("see {other}: tracking issue");
-            let file = source_file(&format!(r#"// {tool}: ignore AXD7003 reason="{reason}""#));
-            let suppressions = parse_suppressions(&file);
+            let comment = format!(r#"// {tool}: ignore AXD7003 reason="{reason}""#);
+            let suppressions = parse_suppressions(Utf8Path::new("src/lib.rs"), &comment);
             assert_eq!(suppressions.len(), 1);
             assert_eq!(suppressions[0].reason.as_deref(), Some(reason.as_str()));
         }
@@ -341,7 +319,8 @@ fn handler() {}
 
     #[test]
     fn ignores_suppression_text_outside_comments() {
-        let suppressions = parse_suppressions(&source_file(
+        let suppressions = parse_suppressions(
+            Utf8Path::new("src/lib.rs"),
             r###"
 const FROM_STRING: &str = "axum-doctor: ignore AXD7003 reason=\"not a comment\"";
 const FROM_RAW_STRING: &str = r#"axum-doctor: ignore AXD7003 reason="not a comment""#;
@@ -351,7 +330,7 @@ macro_rules! marker {
 }
 marker!(axum-doctor: ignore AXD7003 reason = "not a comment");
 "###,
-        ));
+        );
 
         assert!(suppressions.is_empty());
     }

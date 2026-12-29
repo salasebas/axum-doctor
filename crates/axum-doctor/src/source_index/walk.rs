@@ -86,9 +86,11 @@ pub(super) fn scan_package(
             paths,
             overlay,
         )?;
-        index
-            .suppressions
-            .extend(views.first().into_iter().flat_map(parse_suppressions));
+        if let Some(file) = views.first() {
+            index
+                .suppressions
+                .extend(parse_suppressions(&file.relative_path, &file.text));
+        }
         index.files.extend(views);
     }
 
