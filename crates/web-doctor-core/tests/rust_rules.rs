@@ -13,7 +13,7 @@ use web_doctor_core::rust_rules::{
     hardcoded_bind, hardcoded_secret,
     missing_lockfile::{self, Lockfile},
     missing_tracing_subscriber, reqwest_client_without_timeout, suppression_missing_reason,
-    unparsed_source, unused_suppression, workspace_resolver, HandlerRule, Source,
+    unparsed_source, unused_suppression, workspace_resolver, HandlerRule, Source, TestCode,
 };
 use web_doctor_core::{RuleMetadata, RuleMetadataSpec, SourceSpan, Suppression, SuppressionConfig};
 
@@ -51,6 +51,52 @@ fn source_checks_use_the_callers_ids_paths_and_in_memory_text(
         1
     );
     assert!(hardcoded_bind::check(&bind, source("TcpListener::bind(settings.address)")).is_empty());
+    Ok(())
+}
+
+#[test]
+fn masking_test_code_preserves_production_columns() -> Result<(), Box<dyn std::error::Error>> {
+    let text = concat!(
+        "fn café() {} #[cfg(test)] use crate::Été; fn live() {\r\n",
+        "    #[cfg(test)] let _ = \"🦀\"; TcpListener::bind(\"127.0.0.1:80\");\r\n",
+        "} #[test] fn check() {\r\n",
+        "    dbg!(true);\r\n",
+        "} fn end() {}",
+    );
+    let syntax = syn::parse_file(text)?;
+    let tests = TestCode::find(&syntax);
+    let masked = tests.mask(text);
+    assert_eq!(
+        masked,
+        format!(
+            "fn café() {{}}{blank:30}fn live() {{\r\n\
+             {blank:30}TcpListener::bind(\"127.0.0.1:80\");\r\n\
+             }}{blank:21}\r\n{blank:15}\r\n  fn end() {{}}",
+            blank = "",
+        ),
+    );
+    Ok(())
+}
+
+#[test]
+fn masking_test_code_excludes_test_markers_inside_production_items(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let text = "struct State { #[cfg(test)] trace: TraceLayer, pool: Pool }
+                fn add(#[cfg(test)] user: AuthUser, id: Id) { save(id); }";
+    let syntax = syn::parse_file(text)?;
+    let masked = TestCode::find(&syntax).mask(text);
+    assert_eq!(
+        masked.split_whitespace().collect::<Vec<_>>().join(" "),
+        "struct State { , pool: Pool } fn add( , id: Id) { save(id); }"
+    );
+    Ok(())
+}
+
+#[test]
+fn masking_test_code_keeps_mixed_cfg_conditions() -> Result<(), Box<dyn std::error::Error>> {
+    let text = "#[cfg(any(test, unix))] use axum::serve; #[cfg(not(test))] fn app() {}";
+    let syntax = syn::parse_file(text)?;
+    assert_eq!(TestCode::find(&syntax).mask(text), text);
     Ok(())
 }
 

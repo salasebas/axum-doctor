@@ -6,6 +6,7 @@ use camino::Utf8PathBuf;
 use proc_macro2::LineColumn;
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use web_doctor_core::rust_rules::TestCode;
 
 pub use web_doctor_core::{
     Baseline, BaselineItem, Category, Confidence, Diagnostic, DiagnosticBuilder, Evidence, FailOn,
@@ -115,6 +116,12 @@ pub struct SourceIndex {
 }
 
 impl SourceIndex {
+    pub(crate) fn production_files(&self) -> impl Iterator<Item = &SourceFile> {
+        self.files
+            .iter()
+            .filter(|file| file.target != SourceTarget::Test)
+    }
+
     pub fn package_files<'a>(&'a self, package: &'a str) -> impl Iterator<Item = &'a SourceFile> {
         self.files
             .iter()
@@ -136,9 +143,21 @@ impl SourceIndex {
 
     #[must_use]
     pub fn contains_any(&self, package: &str, needles: &[&str]) -> bool {
-        self.package_files(package)
-            .any(|file| needles.iter().any(|needle| file.text.contains(needle)))
+        self.production_files()
+            .filter(|file| file.package == package)
+            .any(|file| {
+                needles
+                    .iter()
+                    .any(|needle| file.production_text().contains(needle))
+            })
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum SourceTarget {
+    Test,
+    Binary,
+    Library,
 }
 
 /// One source file as the module at one of its paths.
@@ -155,6 +174,9 @@ pub struct SourceFile {
     pub relative_path: Utf8PathBuf,
     pub module_path: Vec<String>,
     pub text: String,
+    pub(crate) target: SourceTarget,
+    pub(crate) test_code: Rc<TestCode>,
+    pub(crate) masked_text: Option<Rc<str>>,
     pub(crate) syntax: Rc<syn::Result<syn::File>>,
     pub modules: Vec<ModuleDeclaration>,
     pub uses: Vec<UseImport>,
@@ -173,11 +195,19 @@ pub(crate) struct DiagnosticScope {
 }
 
 impl SourceFile {
+    pub(crate) fn production_text(&self) -> &str {
+        self.masked_text.as_deref().unwrap_or(&self.text)
+    }
+
+    pub(crate) fn production_functions(&self) -> impl Iterator<Item = &FunctionInfo> {
+        self.functions.iter().filter(|function| !function.test_only)
+    }
+
     pub(crate) fn rust_source(&self) -> web_doctor_core::rust_rules::Source<'_> {
         web_doctor_core::rust_rules::Source {
             package: &self.package,
             path: &self.relative_path,
-            text: &self.text,
+            text: self.production_text(),
         }
     }
 

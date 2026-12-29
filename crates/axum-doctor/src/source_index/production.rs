@@ -1,40 +1,36 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
+use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
+use syn::{Expr, Token};
+use web_doctor_core::rust_rules::TestCode;
 
-use crate::model::{ModuleDeclaration, ModuleKind, ProjectSnapshot, SourceFile};
+use crate::model::{ModuleDeclaration, ModuleKind, SourceFile, SourceTarget, WorkspaceInfo};
 
-pub(super) fn production_files(project: &ProjectSnapshot) -> impl Iterator<Item = &SourceFile> {
-    target_files(project).map(|(file, _)| file)
+pub(crate) fn production_args<'a>(
+    args: &'a Punctuated<Expr, Token![,]>,
+    tests: &'a TestCode,
+) -> impl Iterator<Item = &'a Expr> {
+    args.iter().filter(|arg| !tests.contains(arg.span()))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Target {
-    Test,
-    Binary,
-    Library,
-}
-
-pub(super) fn target_files(
-    project: &ProjectSnapshot,
-) -> impl Iterator<Item = (&SourceFile, Target)> {
-    let files = &project.source_index.files;
+pub(super) fn classify_targets(workspace: &WorkspaceInfo, files: &mut [SourceFile]) {
     let by_path: BTreeMap<_, _> = files
         .iter()
         .map(|file| (file.path.as_path(), file))
         .collect();
-    let mut pending = project
-        .workspace
+    let mut pending = workspace
         .selected()
         .flat_map(|package| &package.targets)
         .filter_map(|target| {
             let file = *by_path.get(target.src_path.as_path())?;
             let kind = if target.kind.iter().any(|kind| kind == "test") {
-                Target::Test
+                SourceTarget::Test
             } else if target.kind.iter().any(|kind| kind.contains("lib")) {
-                Target::Library
+                SourceTarget::Library
             } else {
-                Target::Binary
+                SourceTarget::Binary
             };
             Some((file, file.path.parent()?.to_owned(), kind))
         })
@@ -42,6 +38,11 @@ pub(super) fn target_files(
     let mut origins = BTreeMap::new();
     let mut visited = BTreeSet::new();
     while let Some((file, directory, kind)) = pending.pop() {
+        let kind = if file.target == SourceTarget::Test {
+            SourceTarget::Test
+        } else {
+            kind
+        };
         if !visited.insert((file.path.as_path(), directory.clone(), kind)) {
             continue;
         }
@@ -55,21 +56,27 @@ pub(super) fn target_files(
                 pending.push((
                     child,
                     dir,
-                    if module.test_only { Target::Test } else { kind },
+                    if module.test_only {
+                        SourceTarget::Test
+                    } else {
+                        kind
+                    },
                 ));
             }
         }
     }
-    files.iter().filter_map(move |file| {
-        match origins
-            .get(file.path.as_path())
-            .copied()
-            .unwrap_or(Target::Binary)
-        {
-            Target::Test => None,
-            origin => Some((file, origin)),
-        }
-    })
+    let targets: Vec<_> = files
+        .iter()
+        .map(|file| {
+            origins
+                .get(file.path.as_path())
+                .copied()
+                .unwrap_or(file.target)
+        })
+        .collect();
+    for (file, target) in files.iter_mut().zip(targets) {
+        file.target = target;
+    }
 }
 
 fn resolve_module<'a>(

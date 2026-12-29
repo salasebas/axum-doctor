@@ -36,7 +36,7 @@ pub mod unused_suppression;
 pub mod workspace_resolver;
 
 pub use handler::HandlerRule;
-pub use test_context::{is_test_only, is_test_only_expr};
+pub use test_context::{is_test_only, is_test_only_expr, TestCode};
 
 /// Evidence keys for source identities shared with the diagnostic pipeline.
 pub const IDENTIFIER: &str = "identifier";

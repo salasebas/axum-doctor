@@ -23,7 +23,7 @@ pub(crate) use self::symbols::{Caller, FunctionSymbolIndex};
 pub fn build_route_index(source_index: &mut SourceIndex, config: &DoctorConfig) -> RouteIndex {
     let symbols = FunctionSymbolIndex::new(source_index);
     let mut topology = ExtractedTopology::default();
-    for file in &source_index.files {
+    for file in source_index.production_files() {
         topology.extend(extract_topology(file, config, &symbols));
     }
 
@@ -32,7 +32,7 @@ pub fn build_route_index(source_index: &mut SourceIndex, config: &DoctorConfig) 
             file.package == handler_key.package && file.scanned_path == handler_key.file
         }) {
             for function in &mut file.functions {
-                if function.range.start == handler_key.start {
+                if !function.test_only && function.range.start == handler_key.start {
                     function.is_handler = true;
                 }
             }

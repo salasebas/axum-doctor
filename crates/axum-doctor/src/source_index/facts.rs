@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fs;
 use std::rc::Rc;
@@ -8,13 +9,13 @@ use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::UseTree;
-use web_doctor_core::rust_rules::is_test_only;
+use web_doctor_core::rust_rules::{is_test_only, TestCode};
 
 use super::server_code::server_ranges;
 use crate::cache::stable_hash;
 use crate::model::{
     ConstantInfo, FileOverlay, FunctionInfo, ModuleDeclaration, ModuleKind, PackageInfo,
-    SourceFile, SourceSpan, UseImport, Visibility,
+    SourceFile, SourceSpan, SourceTarget, UseImport, Visibility,
 };
 use crate::{DoctorError, DoctorResult};
 
@@ -46,12 +47,18 @@ pub(super) fn read_source_views(
         reason = "the source index owns the only parse of each file"
     )]
     let syntax = Rc::new(syn::parse_file(&text));
-    let diagnostic_scopes = match syntax.as_ref() {
-        Ok(file) => {
-            let real_module_path = file_module_path(&relative_to_package(real_path));
-            super::scopes::collect(file, &real_module_path)
-        }
-        Err(_) => Vec::new(),
+    let (diagnostic_scopes, test_only, test_code) = match syntax.as_ref() {
+        Ok(file) => (
+            super::scopes::collect(file, &file_module_path(&relative_to_package(real_path))),
+            is_test_only(&file.attrs),
+            TestCode::find(file),
+        ),
+        Err(_) => (Vec::new(), false, TestCode::default()),
+    };
+    let test_code = Rc::new(test_code);
+    let masked_text = match test_code.mask(&text) {
+        Cow::Borrowed(_) => None,
+        Cow::Owned(masked) => Some(Rc::<str>::from(masked)),
     };
 
     Ok(paths
@@ -61,9 +68,19 @@ pub(super) fn read_source_views(
             let module_path = file_module_path(&scanned_path);
             let (facts, server_ranges) = match syntax.as_ref() {
                 Ok(file) => {
-                    let facts = collect_source_facts(&text, file, relative_path, &module_path);
-                    let server_ranges = server_ranges(file, &module_path, &facts.uses);
-                    (facts, server_ranges)
+                    let mut collector = SourceCollector {
+                        text: &text,
+                        production_text: masked_text.as_deref().unwrap_or(&text),
+                        test_code: &test_code,
+                        relative_path: relative_path.to_owned(),
+                        module_path: module_path.clone(),
+                        inline_dir: Utf8PathBuf::new(),
+                        facts: SourceFacts::default(),
+                    };
+                    collector.visit_file(file);
+                    let ranges =
+                        server_ranges(file, &module_path, &collector.facts.uses, &test_code);
+                    (collector.facts, ranges)
                 }
                 Err(_) => (SourceFacts::default(), Vec::new()),
             };
@@ -74,6 +91,13 @@ pub(super) fn read_source_views(
                 relative_path: relative_path.to_path_buf(),
                 module_path,
                 text: text.clone(),
+                target: if test_only {
+                    SourceTarget::Test
+                } else {
+                    SourceTarget::Binary
+                },
+                test_code: Rc::clone(&test_code),
+                masked_text: masked_text.clone(),
                 syntax: Rc::clone(&syntax),
                 modules: facts.modules,
                 uses: facts.uses,
@@ -88,24 +112,6 @@ pub(super) fn read_source_views(
         .collect())
 }
 
-fn collect_source_facts(
-    text: &str,
-    file: &syn::File,
-    relative_path: &Utf8Path,
-    module_path: &[String],
-) -> SourceFacts {
-    let mut collector = SourceCollector {
-        text,
-        relative_path: relative_path.to_path_buf(),
-        module_path: module_path.to_vec(),
-        test_only: is_test_only(&file.attrs),
-        inline_dir: Utf8PathBuf::new(),
-        facts: SourceFacts::default(),
-    };
-    collector.visit_file(file);
-    collector.facts
-}
-
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct SourceFacts {
     modules: Vec<ModuleDeclaration>,
@@ -116,25 +122,21 @@ struct SourceFacts {
 
 struct SourceCollector<'a> {
     text: &'a str,
+    production_text: &'a str,
+    test_code: &'a TestCode,
     relative_path: Utf8PathBuf,
     module_path: Vec<String>,
-    test_only: bool,
     inline_dir: Utf8PathBuf,
     facts: SourceFacts,
 }
 
 impl SourceCollector<'_> {
-    fn push_constant(
-        &mut self,
-        name: &syn::Ident,
-        visibility: &syn::Visibility,
-        attrs: &[syn::Attribute],
-    ) {
+    fn push_constant(&mut self, name: &syn::Ident, visibility: &syn::Visibility) {
         self.facts.constants.push(ConstantInfo {
             name: name.to_string(),
             module_path: self.module_path.clone(),
             visibility: Visibility::new(visibility, &self.module_path),
-            test_only: self.test_only || is_test_only(attrs),
+            test_only: self.test_code.contains(name.span()),
         });
     }
 }
@@ -145,9 +147,15 @@ impl<'ast> Visit<'ast> for SourceCollector<'_> {
         let range = span.start()..span.end();
         let start = range.start.line;
         let end = range.end.line;
-        let body = line_range(self.text, start, end);
-        let signature = line_range(self.text, start, start)
-            .split('{')
+        let test_only = self.test_code.contains(span);
+        let text = if test_only {
+            self.text
+        } else {
+            self.production_text
+        };
+        let body = line_range(text, start, end);
+        let signature = body
+            .split(['{', '\n'])
             .next()
             .unwrap_or_default()
             .trim()
@@ -162,17 +170,17 @@ impl<'ast> Visit<'ast> for SourceCollector<'_> {
             signature,
             is_handler: false,
             visibility: Visibility::new(&function.vis, &self.module_path),
-            test_only: self.test_only || is_test_only(&function.attrs),
+            test_only,
         });
     }
 
     fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
-        self.push_constant(&item.ident, &item.vis, &item.attrs);
+        self.push_constant(&item.ident, &item.vis);
         syn::visit::visit_item_const(self, item);
     }
 
     fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
-        self.push_constant(&item.ident, &item.vis, &item.attrs);
+        self.push_constant(&item.ident, &item.vis);
         syn::visit::visit_item_static(self, item);
     }
 
@@ -183,7 +191,7 @@ impl<'ast> Visit<'ast> for SourceCollector<'_> {
             start.line.max(1),
             start.column + 1,
         );
-        let test_only = self.test_only || is_test_only(&item.attrs);
+        let test_only = self.test_code.contains(item.use_token.span);
         let imports = imports_of(item, &self.module_path, test_only, span);
         self.facts.uses.extend(imports);
     }
@@ -192,11 +200,10 @@ impl<'ast> Visit<'ast> for SourceCollector<'_> {
         let mut module_path = self.module_path.clone();
         module_path.push(module.ident.to_string());
         let start = span_start(module.span());
-        let test_only = self.test_only || is_test_only(&module.attrs);
         let path_override = module.attrs.iter().find_map(path_attribute);
         self.facts.modules.push(ModuleDeclaration {
             visibility: Visibility::new(&module.vis, &self.module_path),
-            test_only,
+            test_only: self.test_code.contains(module.ident.span()),
             inline_dir: self.inline_dir.clone(),
             path_override: path_override.clone(),
             name: module.ident.to_string(),
@@ -217,8 +224,6 @@ impl<'ast> Visit<'ast> for SourceCollector<'_> {
             return;
         };
 
-        let parent_test_only = self.test_only;
-        self.test_only = test_only;
         let parent_dir = self.inline_dir.clone();
         self.inline_dir
             .push(path_override.unwrap_or_else(|| module.ident.unraw().to_string().into()));
@@ -228,7 +233,6 @@ impl<'ast> Visit<'ast> for SourceCollector<'_> {
         }
         self.module_path.pop();
         self.inline_dir = parent_dir;
-        self.test_only = parent_test_only;
     }
 }
 

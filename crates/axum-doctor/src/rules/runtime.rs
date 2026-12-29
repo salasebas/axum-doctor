@@ -32,7 +32,7 @@ pub(super) fn check_missing_graceful_shutdown(
 ) -> Vec<Diagnostic> {
     find_lines(context, |line| line.contains("axum::serve"))
         .into_iter()
-        .filter(|(file, _, _)| !file.text.contains("with_graceful_shutdown"))
+        .filter(|(file, _, _)| !file.production_text().contains("with_graceful_shutdown"))
         .map(|(file, line, text)| {
             base(metadata)
                 .package(file.package.clone())
@@ -53,8 +53,7 @@ pub(super) fn check_hardcoded_bind(
     context
         .project
         .source_index
-        .files
-        .iter()
+        .production_files()
         .flat_map(|file| hardcoded_bind::check(metadata, file.rust_source()))
         .collect()
 }

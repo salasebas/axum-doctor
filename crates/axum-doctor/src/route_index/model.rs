@@ -2,7 +2,6 @@ use camino::Utf8PathBuf;
 use proc_macro2::LineColumn;
 use std::collections::BTreeSet;
 use syn::{Expr, ExprPath, Item, ItemFn, Stmt};
-use web_doctor_core::rust_rules::is_test_only;
 
 use crate::model::{
     Confidence, HttpMethod, RouteInfo, RouterTopology, SourceFile, SourceSpan,
@@ -44,21 +43,19 @@ pub(super) struct RouterSummary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Scope {
     module_path: Vec<String>,
-    test_only: bool,
     imported: BTreeSet<String>,
 }
 
 impl Scope {
     pub(super) fn new(file: &SourceFile, module_path: Vec<String>, function: &ItemFn) -> Self {
-        let test_only = is_test_only(&function.attrs);
         let imported = function
             .block
             .stmts
             .iter()
             .filter_map(|statement| match statement {
-                Stmt::Item(Item::Use(item)) if test_only || !is_test_only(&item.attrs) => Some(
-                    imports_of(item, &module_path, test_only, file.span_at(1, 1)),
-                ),
+                Stmt::Item(Item::Use(item)) if !file.test_code.contains(item.use_token.span) => {
+                    Some(imports_of(item, &module_path, false, file.span_at(1, 1)))
+                }
                 _ => None,
             })
             .flatten()
@@ -66,7 +63,6 @@ impl Scope {
             .collect();
         Self {
             module_path,
-            test_only,
             imported,
         }
     }
@@ -75,7 +71,6 @@ impl Scope {
         Caller {
             package,
             module: &self.module_path,
-            test_only: self.test_only,
             is_shadowed: path
                 .first()
                 .is_some_and(|name| self.imported.contains(name)),

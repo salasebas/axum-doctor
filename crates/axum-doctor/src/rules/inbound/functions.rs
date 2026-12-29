@@ -11,13 +11,11 @@ use syn::{
 };
 use web_doctor_core::rust_rules::is_test_only;
 
-use crate::model::{ProjectSnapshot, SourceFile, UseImport};
+use crate::model::{ProjectSnapshot, SourceFile, SourceTarget, UseImport};
 use crate::route_index::{
     candidate_paths, rooted_segments, rooted_target, Caller, FunctionSymbolIndex,
     FunctionSymbolKey, ABSOLUTE,
 };
-use crate::rules::production::{target_files, Target};
-
 use crate::source_index::imports_of;
 
 use super::exports::{qualified, Exports};
@@ -42,7 +40,6 @@ impl Function<'_> {
         Caller {
             package: &self.file.package,
             module: &self.module,
-            test_only: false,
             is_shadowed: false,
         }
     }
@@ -90,15 +87,9 @@ impl<'p> FunctionIndex<'p> {
             extractors: BTreeMap::new(),
             names: BTreeSet::new(),
         };
-        let sources = target_files(project)
-            .filter(|(file, _)| {
-                file.parsed()
-                    .is_some_and(|syntax| !is_test_only(&syntax.attrs))
-            })
-            .collect::<Vec<_>>();
         let mut libraries = BTreeMap::<_, Vec<_>>::new();
-        for &(file, target) in &sources {
-            if target == Target::Library {
+        for file in project.source_index.production_files() {
+            if file.target == SourceTarget::Library {
                 libraries
                     .entry(file.package.as_str())
                     .or_default()
@@ -110,8 +101,8 @@ impl<'p> FunctionIndex<'p> {
             .map(|(package, files)| (package, Exports::library(&files)))
             .collect::<BTreeMap<_, _>>();
         let private = BTreeMap::new();
-        for (file, target) in sources {
-            let public = if target == Target::Library {
+        for file in project.source_index.production_files() {
+            let public = if file.target == SourceTarget::Library {
                 &exports
             } else {
                 &private

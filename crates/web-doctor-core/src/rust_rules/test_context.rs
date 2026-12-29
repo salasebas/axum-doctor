@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ops::Range;
 
 use proc_macro2::{LineColumn, Span};
@@ -6,19 +7,60 @@ use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{Attribute, Expr, ImplItem, Item, Meta, Token, TraitItem};
 
-pub(super) struct TestCode(Vec<Range<LineColumn>>);
+/// Test-only syntax ranges in one source file.
+#[derive(Default)]
+pub struct TestCode(Vec<Range<LineColumn>>);
 
 impl TestCode {
-    pub(super) fn find(file: &syn::File) -> Self {
-        let mut code = Self(Vec::new());
+    #[must_use]
+    pub fn find(file: &syn::File) -> Self {
+        let mut code = Self::default();
         code.skip_or(is_test_only(&file.attrs), file, |code| {
             syn::visit::visit_file(code, file);
         });
+        code.0.sort_unstable_by_key(|range| range.start);
         code
     }
 
-    pub(super) fn contains(&self, span: Span) -> bool {
-        self.0.iter().any(|range| range.contains(&span.start()))
+    /// Returns whether the span starts inside test-only syntax.
+    #[must_use]
+    pub fn contains(&self, span: Span) -> bool {
+        if self.0.is_empty() {
+            return false;
+        }
+        let start = span.start();
+        let index = self.0.partition_point(|range| range.end <= start);
+        self.0
+            .get(index)
+            .is_some_and(|range| range.contains(&start))
+    }
+
+    /// Blanks test-only syntax in the original source, preserving lines and character columns.
+    #[must_use]
+    pub fn mask<'s>(&self, text: &'s str) -> Cow<'s, str> {
+        if self.0.is_empty() {
+            return Cow::Borrowed(text);
+        }
+        let mut masked = String::with_capacity(text.len());
+        let mut ranges = self.0.iter().peekable();
+        let mut position = LineColumn { line: 1, column: 0 };
+        for ch in text.chars() {
+            while ranges.peek().is_some_and(|range| range.end <= position) {
+                ranges.next();
+            }
+            if ch == '\n' {
+                masked.push(ch);
+                position.line += 1;
+                position.column = 0;
+            } else if masked.is_empty() && ch == '\u{feff}' {
+                masked.push(ch);
+            } else {
+                let excluded = ranges.peek().is_some_and(|range| range.contains(&position));
+                masked.push(if excluded && ch != '\r' { ' ' } else { ch });
+                position.column += 1;
+            }
+        }
+        Cow::Owned(masked)
     }
 
     fn skip_or(&mut self, test_only: bool, node: &impl Spanned, visit: impl FnOnce(&mut Self)) {
@@ -43,6 +85,7 @@ impl<'ast> Visit<'ast> for TestCode {
             ImplItem::Const(item) => item.attrs.as_slice(),
             ImplItem::Fn(item) => &item.attrs,
             ImplItem::Macro(item) => &item.attrs,
+            ImplItem::Type(item) => &item.attrs,
             _ => &[],
         };
         self.skip_or(is_test_only(attrs), item, |code| {
@@ -55,6 +98,7 @@ impl<'ast> Visit<'ast> for TestCode {
             TraitItem::Const(item) => item.attrs.as_slice(),
             TraitItem::Fn(item) => &item.attrs,
             TraitItem::Macro(item) => &item.attrs,
+            TraitItem::Type(item) => &item.attrs,
             _ => &[],
         };
         self.skip_or(is_test_only(attrs), item, |code| {
@@ -65,6 +109,28 @@ impl<'ast> Visit<'ast> for TestCode {
     fn visit_local(&mut self, local: &'ast syn::Local) {
         self.skip_or(is_test_only(&local.attrs), local, |code| {
             syn::visit::visit_local(code, local);
+        });
+    }
+
+    fn visit_fn_arg(&mut self, argument: &'ast syn::FnArg) {
+        let attrs = match argument {
+            syn::FnArg::Receiver(receiver) => &receiver.attrs,
+            syn::FnArg::Typed(argument) => &argument.attrs,
+        };
+        self.skip_or(is_test_only(attrs), argument, |code| {
+            syn::visit::visit_fn_arg(code, argument);
+        });
+    }
+
+    fn visit_field(&mut self, field: &'ast syn::Field) {
+        self.skip_or(is_test_only(&field.attrs), field, |code| {
+            syn::visit::visit_field(code, field);
+        });
+    }
+
+    fn visit_variant(&mut self, variant: &'ast syn::Variant) {
+        self.skip_or(is_test_only(&variant.attrs), variant, |code| {
+            syn::visit::visit_variant(code, variant);
         });
     }
 
@@ -93,13 +159,21 @@ impl<'ast> Visit<'ast> for TestCode {
 
 fn test_only_item(item: &Item) -> bool {
     let attrs = match item {
-        Item::Mod(item) => &item.attrs,
-        Item::Fn(item) => &item.attrs,
-        Item::Impl(item) => &item.attrs,
-        Item::Trait(item) => &item.attrs,
         Item::Const(item) => &item.attrs,
-        Item::Static(item) => &item.attrs,
+        Item::Enum(item) => &item.attrs,
+        Item::ExternCrate(item) => &item.attrs,
+        Item::Fn(item) => &item.attrs,
+        Item::ForeignMod(item) => &item.attrs,
+        Item::Impl(item) => &item.attrs,
         Item::Macro(item) => &item.attrs,
+        Item::Mod(item) => &item.attrs,
+        Item::Static(item) => &item.attrs,
+        Item::Struct(item) => &item.attrs,
+        Item::Trait(item) => &item.attrs,
+        Item::TraitAlias(item) => &item.attrs,
+        Item::Type(item) => &item.attrs,
+        Item::Union(item) => &item.attrs,
+        Item::Use(item) => &item.attrs,
         _ => return false,
     };
     is_test_only(attrs)
