@@ -1,0 +1,532 @@
+mod calls;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
+
+use syn::punctuated::Punctuated;
+use syn::visit::Visit;
+use syn::{Block, Expr, FnArg, Local, Macro, Pat, Stmt, Token};
+use web_doctor_core::rust_rules::is_test_only;
+
+use super::functions::{Function, FunctionIndex};
+use super::paths::{identifiers, last_segment};
+use super::value::{handed_over, Coverage, Service, Value};
+
+const MAX_CALL_DEPTH: usize = 32;
+const MAX_INLINED_CALLS: usize = 10_000;
+
+pub(super) fn exposed_services(index: &FunctionIndex<'_>) -> Vec<Service> {
+    let mut evaluator = Evaluator {
+        index,
+        standalone_results: BTreeMap::new(),
+        called: BTreeSet::new(),
+        inlined: BTreeSet::new(),
+        inlined_calls: 0,
+        unresolved_paths: BTreeSet::new(),
+        unresolved_methods: BTreeSet::new(),
+        active: Vec::new(),
+        exposed: Vec::new(),
+        frame: Frame::new(0, 0, Vec::new()),
+    };
+    for id in 0..index.functions.len() {
+        evaluator.standalone(id);
+    }
+
+    let mut services = Vec::new();
+    for (id, function) in index.functions.iter().enumerate() {
+        if evaluator.called.contains(&id) {
+            continue;
+        }
+        let Some(value) = evaluator.standalone_results.remove(&id) else {
+            continue;
+        };
+        let name = function.signature.ident.to_string();
+        let may_have_caller = evaluator.unresolved_paths.contains(&name)
+            || (function.owner.is_some() && evaluator.unresolved_methods.contains(&name));
+        let value = if may_have_caller {
+            value.unresolved(&format!("a caller of `{name}`"))
+        } else {
+            value
+        };
+        collect_services(value, &mut services);
+    }
+    let inlined = evaluator.inlined;
+    services.extend(
+        evaluator
+            .exposed
+            .into_iter()
+            .filter(|(root, _)| !inlined.contains(root))
+            .map(|(_, service)| service),
+    );
+    services
+}
+
+fn collect_services(value: Value, services: &mut Vec<Service>) {
+    match value {
+        Value::Service(service) if !service.routes.is_empty() => services.push(service),
+        Value::Tuple(values) => {
+            for value in values {
+                collect_services(value, services);
+            }
+        }
+        _ => {}
+    }
+}
+
+type Scope = Vec<(String, Value)>;
+
+struct Frame {
+    entry_function: usize,
+    function: usize,
+    scope: Scope,
+    returned: Value,
+    diverged: bool,
+}
+
+impl Frame {
+    const fn new(entry_function: usize, function: usize, scope: Scope) -> Self {
+        Self {
+            entry_function,
+            function,
+            scope,
+            returned: Value::Opaque,
+            diverged: false,
+        }
+    }
+}
+
+struct Evaluator<'p> {
+    index: &'p FunctionIndex<'p>,
+    standalone_results: BTreeMap<usize, Value>,
+    called: BTreeSet<usize>,
+    inlined: BTreeSet<usize>,
+    inlined_calls: usize,
+    unresolved_paths: BTreeSet<String>,
+    unresolved_methods: BTreeSet<String>,
+    active: Vec<usize>,
+    exposed: Vec<(usize, Service)>,
+    frame: Frame,
+}
+
+enum BranchBody<'a> {
+    Block(&'a Block),
+    Expr(&'a Expr),
+    Empty,
+}
+
+struct Branch<'a> {
+    pattern: Option<(&'a Pat, Value)>,
+    body: BranchBody<'a>,
+}
+
+impl<'p> Evaluator<'p> {
+    fn function(&self) -> &'p Function<'p> {
+        &self.index.functions[self.frame.function]
+    }
+
+    fn standalone(&mut self, id: usize) -> Value {
+        if let Some(value) = self.standalone_results.get(&id) {
+            return value.clone();
+        }
+        let value = self.run(id, id, Vec::new());
+        self.standalone_results.insert(id, value.clone());
+        value
+    }
+
+    fn invoke(&mut self, id: usize, args: Vec<Value>) -> Value {
+        let affects_callee = args.iter().any(affects_callee);
+        let known = !affects_callee && self.standalone_results.contains_key(&id);
+        let exhausted = self.active.contains(&id)
+            || self.active.len() > MAX_CALL_DEPTH
+            || (affects_callee && self.inlined_calls == MAX_INLINED_CALLS);
+        if !known && exhausted {
+            let name = self.index.functions[id].signature.ident.to_string();
+            let value = handed_over(args, &format!("`{name}`"));
+            self.unresolved_paths.insert(name);
+            return value;
+        }
+        self.called.insert(id);
+        if !affects_callee {
+            return self.standalone(id);
+        }
+        self.inlined.insert(id);
+        self.inlined_calls += 1;
+        self.run(id, self.frame.entry_function, args)
+    }
+
+    fn run(&mut self, id: usize, entry_function: usize, args: Vec<Value>) -> Value {
+        let function = &self.index.functions[id];
+        let caller = mem::replace(&mut self.frame, Frame::new(entry_function, id, Vec::new()));
+        self.active.push(id);
+        let mut args = args.into_iter();
+        for input in &function.signature.inputs {
+            if let FnArg::Typed(input) = input {
+                self.bind(&input.pat, args.next().unwrap_or(Value::Opaque));
+            }
+        }
+        let tail = self.block(function.block);
+        self.leave_scope(0);
+        self.active.pop();
+        let frame = mem::replace(&mut self.frame, caller);
+        if frame.diverged {
+            frame.returned
+        } else {
+            frame.returned.join(tail)
+        }
+    }
+
+    fn block(&mut self, block: &Block) -> Value {
+        let depth = self.frame.scope.len();
+        let mut value = Value::Opaque;
+        for (position, statement) in block.stmts.iter().enumerate() {
+            match statement {
+                Stmt::Local(local) if !is_test_only(&local.attrs) => self.local(local),
+                Stmt::Expr(expr, None) if position + 1 == block.stmts.len() => {
+                    value = self.eval(expr);
+                }
+                Stmt::Expr(expr, _) => {
+                    let value = self.eval(expr);
+                    self.expose(value);
+                }
+                Stmt::Macro(statement) => self.macro_call(&statement.mac),
+                Stmt::Local(_) | Stmt::Item(_) => {}
+            }
+        }
+        self.leave_scope(depth);
+        value
+    }
+
+    fn local(&mut self, local: &Local) {
+        let mut value = Value::Opaque;
+        if let Some(init) = &local.init {
+            value = self.eval(&init.expr);
+            if let Some((_, otherwise)) = &init.diverge {
+                self.branches([
+                    Branch::empty(),
+                    Branch {
+                        pattern: None,
+                        body: BranchBody::Expr(otherwise),
+                    },
+                ]);
+            }
+        }
+        self.bind(&local.pat, value);
+    }
+
+    fn bind(&mut self, pat: &Pat, value: Value) {
+        match pat {
+            Pat::Ident(pat) => self.frame.scope.push((pat.ident.to_string(), value)),
+            Pat::Type(pat) => self.bind(&pat.pat, value),
+            Pat::Paren(pat) => self.bind(&pat.pat, value),
+            Pat::Wild(_) => self.expose(value),
+            Pat::TupleStruct(pat)
+                if pat.elems.len() == 1
+                    && (pat.path.is_ident("Ok") || pat.path.is_ident("Some")) =>
+            {
+                self.bind(&pat.elems[0], value);
+            }
+            Pat::Tuple(pat) => {
+                let mut values = match value {
+                    Value::Tuple(values) => values.into_iter(),
+                    _ => Vec::new().into_iter(),
+                };
+                for pat in &pat.elems {
+                    self.bind(pat, values.next().unwrap_or(Value::Opaque));
+                }
+            }
+            _ => self.visit_pat(pat),
+        }
+    }
+
+    fn leave_scope(&mut self, depth: usize) {
+        let dropped = self
+            .frame
+            .scope
+            .split_off(depth.min(self.frame.scope.len()));
+        if !self.frame.diverged {
+            for (_, value) in dropped {
+                self.expose(value);
+            }
+        }
+    }
+
+    fn expose(&mut self, value: Value) {
+        let mut services = Vec::new();
+        collect_services(value, &mut services);
+        let root = self.frame.entry_function;
+        self.exposed
+            .extend(services.into_iter().map(|service| (root, service)));
+    }
+
+    fn eval(&mut self, expr: &Expr) -> Value {
+        match expr {
+            Expr::Path(path) => match path.path.get_ident() {
+                Some(name) => self.take_variable(&name.to_string()),
+                None => {
+                    self.unresolved_paths.insert(last_segment(&path.path));
+                    Value::Opaque
+                }
+            },
+            Expr::Call(call) => self.call(call),
+            Expr::MethodCall(_) => self.method_chain(expr),
+            Expr::Paren(expr) => self.eval(&expr.expr),
+            Expr::Group(expr) => self.eval(&expr.expr),
+            Expr::Try(expr) => self.eval(&expr.expr),
+            Expr::Await(expr) => self.eval(&expr.base),
+            Expr::Reference(expr) => match self.peek(&expr.expr) {
+                Some(value) if value.holds_service() => Value::Opaque,
+                Some(value) => value,
+                None => self.eval(&expr.expr),
+            },
+            Expr::Tuple(tuple) => {
+                Value::Tuple(tuple.elems.iter().map(|expr| self.eval(expr)).collect())
+            }
+            Expr::Block(block) => self.block(&block.block),
+            Expr::Unsafe(block) => self.block(&block.block),
+            Expr::Async(block) => self.deferred(|evaluator| evaluator.block(&block.block)),
+            Expr::Closure(closure) => {
+                let value = self.closure(closure);
+                self.expose(value);
+                Value::Opaque
+            }
+            Expr::If(branch) => self.if_else(branch),
+            Expr::Match(expr) => {
+                let value = self.eval(&expr.expr);
+                self.branches(expr.arms.iter().map(|arm| Branch {
+                    pattern: Some((&arm.pat, value.clone())),
+                    body: BranchBody::Expr(&arm.body),
+                }))
+            }
+            Expr::Loop(expr) => self.repeated(&expr.body),
+            Expr::While(expr) => {
+                self.visit_expr(&expr.cond);
+                self.repeated(&expr.body)
+            }
+            Expr::ForLoop(expr) => {
+                self.visit_expr(&expr.expr);
+                self.repeated(&expr.body)
+            }
+            Expr::Return(expr) => {
+                if let Some(expr) = &expr.expr {
+                    let value = self.eval(expr);
+                    let returned = mem::replace(&mut self.frame.returned, Value::Opaque);
+                    self.frame.returned = returned.join(value);
+                }
+                self.frame.diverged = true;
+                Value::Opaque
+            }
+            Expr::Break(_) | Expr::Continue(_) => {
+                syn::visit::visit_expr(self, expr);
+                self.frame.diverged = true;
+                Value::Opaque
+            }
+            Expr::Assign(assign) => {
+                let value = self.eval(&assign.right);
+                let variable = match assign.left.as_ref() {
+                    Expr::Path(path) => path.path.get_ident().map(ToString::to_string),
+                    _ => None,
+                };
+                match variable.and_then(|name| self.variable(&name)) {
+                    Some(variable) => *variable = value,
+                    None => self.expose(value.unresolved("an assignment")),
+                }
+                Value::Opaque
+            }
+            Expr::Macro(expr) if last_segment(&expr.mac.path) == "routes" => {
+                Value::Component(Coverage::Missing)
+            }
+            Expr::Macro(expr) => {
+                self.macro_call(&expr.mac);
+                Value::Opaque
+            }
+            _ => {
+                syn::visit::visit_expr(self, expr);
+                Value::Opaque
+            }
+        }
+    }
+
+    fn variable(&mut self, name: &str) -> Option<&mut Value> {
+        self.frame
+            .scope
+            .iter_mut()
+            .rev()
+            .find(|(variable, _)| variable == name)
+            .map(|(_, value)| value)
+    }
+
+    fn take_variable(&mut self, name: &str) -> Value {
+        let Some(value) = self.variable(name) else {
+            self.unresolved_paths.insert(name.to_owned());
+            return Value::Opaque;
+        };
+        if value.holds_service() {
+            return mem::replace(value, Value::Moved);
+        }
+        match value {
+            Value::Moved => Value::Opaque,
+            value => value.clone(),
+        }
+    }
+
+    fn peek(&mut self, expr: &Expr) -> Option<Value> {
+        let Expr::Path(path) = expr else {
+            return None;
+        };
+        let name = path.path.get_ident()?.to_string();
+        self.variable(&name).map(|value| value.clone())
+    }
+
+    fn if_else(&mut self, expr: &syn::ExprIf) -> Value {
+        let pattern = if let Expr::Let(condition) = expr.cond.as_ref() {
+            let value = self.eval(&condition.expr);
+            Some((condition.pat.as_ref(), value))
+        } else {
+            self.visit_expr(&expr.cond);
+            None
+        };
+        let otherwise = expr
+            .else_branch
+            .as_ref()
+            .map_or(BranchBody::Empty, |(_, body)| BranchBody::Expr(body));
+        self.branches([
+            Branch {
+                pattern,
+                body: BranchBody::Block(&expr.then_branch),
+            },
+            Branch {
+                pattern: None,
+                body: otherwise,
+            },
+        ])
+    }
+
+    fn branches<'a>(&mut self, branches: impl IntoIterator<Item = Branch<'a>>) -> Value {
+        let before = mem::take(&mut self.frame.scope);
+        let mut joined: Option<(Scope, Value)> = None;
+        for branch in branches {
+            self.frame.scope.clone_from(&before);
+            self.frame.diverged = false;
+            if let Some((pat, value)) = branch.pattern {
+                self.bind(pat, value);
+            }
+            let value = match branch.body {
+                BranchBody::Block(block) => self.block(block),
+                BranchBody::Expr(expr) => self.eval(expr),
+                BranchBody::Empty => Value::Opaque,
+            };
+            self.leave_scope(before.len());
+            let scope = mem::take(&mut self.frame.scope);
+            if self.frame.diverged {
+                continue;
+            }
+            joined = Some(match joined {
+                Some((other, result)) => (join_scopes(other, scope), result.join(value)),
+                None => (scope, value),
+            });
+        }
+        self.frame.diverged = joined.is_none();
+        let (scope, value) = joined.unwrap_or((before, Value::Opaque));
+        self.frame.scope = scope;
+        value
+    }
+
+    fn repeated(&mut self, body: &Block) -> Value {
+        self.branches([
+            Branch::empty(),
+            Branch {
+                pattern: None,
+                body: BranchBody::Block(body),
+            },
+        ])
+    }
+
+    fn deferred(&mut self, body: impl FnOnce(&mut Self) -> Value) -> Value {
+        let returned = mem::replace(&mut self.frame.returned, Value::Opaque);
+        let diverged = mem::replace(&mut self.frame.diverged, false);
+        let value = body(self);
+        let own = mem::replace(&mut self.frame.returned, returned);
+        self.frame.diverged = diverged;
+        own.join(value)
+    }
+
+    fn closure(&mut self, closure: &syn::ExprClosure) -> Value {
+        self.deferred(|evaluator| {
+            let depth = evaluator.frame.scope.len();
+            for input in &closure.inputs {
+                evaluator.bind(input, Value::Opaque);
+            }
+            let value = evaluator.eval(&closure.body);
+            evaluator.leave_scope(depth);
+            value
+        })
+    }
+
+    fn macro_call(&mut self, item: &Macro) {
+        if matches!(
+            last_segment(&item.path).as_str(),
+            "bail" | "panic" | "unreachable" | "todo" | "unimplemented"
+        ) {
+            self.frame.diverged = true;
+            return;
+        }
+        let Ok(args) = item.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) else {
+            self.unparsed_macro(item);
+            return;
+        };
+        for arg in &args {
+            if !matches!(arg, Expr::Path(_)) {
+                self.visit_expr(arg);
+            }
+        }
+    }
+
+    fn unparsed_macro(&mut self, item: &Macro) {
+        let reason = format!("`{}!`", last_segment(&item.path));
+        for name in identifiers(item.tokens.clone()) {
+            if let Some(variable) = self.variable(&name) {
+                let value = mem::replace(variable, Value::Moved);
+                self.expose(value.unresolved(&reason));
+            } else {
+                self.unresolved_methods.insert(name.clone());
+                self.unresolved_paths.insert(name);
+            }
+        }
+    }
+}
+
+impl Branch<'_> {
+    const fn empty() -> Self {
+        Self {
+            pattern: None,
+            body: BranchBody::Empty,
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Evaluator<'_> {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        let value = self.eval(expr);
+        self.expose(value.unresolved("code the analyzer does not follow"));
+    }
+
+    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+        self.frame
+            .scope
+            .push((pat.ident.to_string(), Value::Opaque));
+    }
+}
+
+fn affects_callee(arg: &Value) -> bool {
+    arg.holds_service()
+        || arg
+            .coverage()
+            .is_some_and(|coverage| coverage != Coverage::Missing)
+}
+
+fn join_scopes(left: Scope, right: Scope) -> Scope {
+    left.into_iter()
+        .zip(right)
+        .map(|((name, left), (_, right))| (name, left.join(right)))
+        .collect()
+}

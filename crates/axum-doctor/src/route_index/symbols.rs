@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use camino::Utf8PathBuf;
 
 use crate::model::{Confidence, SourceIndex, UseImport};
@@ -13,13 +15,14 @@ pub(super) struct HandlerResolution {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct FunctionSymbolIndex {
+pub(crate) struct FunctionSymbolIndex {
     symbols: Vec<FunctionSymbol>,
     imports: Vec<IndexedUseImport>,
+    packages_by_crate: BTreeMap<String, String>,
 }
 
 impl FunctionSymbolIndex {
-    pub(super) fn new(source_index: &SourceIndex) -> Self {
+    pub(crate) fn new(source_index: &SourceIndex) -> Self {
         let symbols = source_index
             .files
             .iter()
@@ -47,7 +50,16 @@ impl FunctionSymbolIndex {
                 })
             })
             .collect();
-        Self { symbols, imports }
+        Self {
+            symbols,
+            imports,
+            packages_by_crate: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn with_crates(mut self, packages_by_crate: BTreeMap<String, String>) -> Self {
+        self.packages_by_crate = packages_by_crate;
+        self
     }
 
     pub(super) fn resolve(
@@ -105,6 +117,21 @@ impl FunctionSymbolIndex {
             let resolved = &matches[0];
             (resolved.symbol.qualified_name(), resolved.confidence)
         })
+    }
+
+    pub(crate) fn resolve_function(
+        &self,
+        package: &str,
+        current_module: &[String],
+        segments: &[String],
+    ) -> Option<FunctionSymbolKey> {
+        match self
+            .resolve_segments(package, current_module, segments)
+            .as_slice()
+        {
+            [resolved] => Some(resolved.symbol.key()),
+            _ => None,
+        }
     }
 
     fn resolve_segments<'a>(
@@ -185,6 +212,12 @@ impl FunctionSymbolIndex {
             .filter(|symbol| symbol.package == package && symbol.qualified_path == qualified_path)
         {
             push_resolved_symbol(matches, symbol, confidence);
+        }
+
+        if let Some((name, path)) = qualified_path.split_first() {
+            if let Some(package) = self.packages_by_crate.get(name) {
+                self.push_resolved_qualified_path(package, path, confidence, depth + 1, matches);
+            }
         }
 
         let Some((alias, module_path)) = qualified_path.split_last() else {

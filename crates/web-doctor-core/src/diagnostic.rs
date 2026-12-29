@@ -353,6 +353,13 @@ impl DiagnosticBuilder {
         self
     }
 
+    /// Override the rule's default severity for this finding.
+    #[must_use]
+    pub const fn severity(mut self, severity: Severity) -> Self {
+        self.diagnostic.severity = severity;
+        self
+    }
+
     #[must_use]
     pub const fn confidence(mut self, confidence: Confidence) -> Self {
         self.diagnostic.confidence = confidence;

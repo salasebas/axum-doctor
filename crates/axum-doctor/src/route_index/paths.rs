@@ -62,7 +62,7 @@ pub(super) fn registers_routes_macro(call: &ExprMethodCall) -> bool {
             if expr.mac.path.segments.last().is_some_and(|segment| segment.ident == "routes"))
 }
 
-pub(super) fn route_path_literal(expr: &Expr) -> Option<String> {
+pub(crate) fn route_path_literal(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Lit(literal) => match &literal.lit {
             Lit::Str(path) => Some(path.value()),
@@ -136,7 +136,7 @@ fn http_method_ident(ident: &proc_macro2::Ident) -> Option<HttpMethod> {
     }
 }
 
-pub(super) fn path_segments(path: &Path) -> Option<Vec<String>> {
+pub(crate) fn path_segments(path: &Path) -> Option<Vec<String>> {
     let segments = path
         .segments
         .iter()

@@ -160,10 +160,10 @@ impl HandlerReference {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct FunctionSymbolKey {
-    pub(super) package: String,
-    pub(super) file: Utf8PathBuf,
-    pub(super) start_line: usize,
-    pub(super) name: String,
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct FunctionSymbolKey {
+    pub(crate) package: String,
+    pub(crate) file: Utf8PathBuf,
+    pub(crate) start_line: usize,
+    pub(crate) name: String,
 }
