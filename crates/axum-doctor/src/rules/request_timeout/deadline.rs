@@ -3,6 +3,7 @@ use syn::{Expr, ExprAsync, ExprAwait, ExprCall, ExprClosure, ExprPath, FnArg, Id
 
 use super::functions::{Function, FunctionIndex};
 use super::known_calls::identifiers;
+use super::production_code::visit_production_code;
 use super::value::Coverage;
 
 pub(super) fn function_coverage(index: &FunctionIndex<'_>, id: usize) -> Coverage {
@@ -99,6 +100,8 @@ impl<'p> DeadlineVisitor<'p> {
 }
 
 impl<'ast> Visit<'ast> for DeadlineVisitor<'_> {
+    visit_production_code!('ast);
+
     fn visit_expr_await(&mut self, expr: &'ast ExprAwait) {
         if self.in_future || !self.next.is_some_and(|next| runs_next(&expr.base, next)) {
             syn::visit::visit_expr_await(self, expr);
@@ -153,6 +156,8 @@ struct PendingNext<'a> {
 }
 
 impl<'ast> Visit<'ast> for PendingNext<'_> {
+    visit_production_code!('ast);
+
     fn visit_expr_path(&mut self, path: &'ast ExprPath) {
         self.found |= path.path.is_ident(self.next);
     }

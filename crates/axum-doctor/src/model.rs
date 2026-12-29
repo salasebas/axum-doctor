@@ -107,7 +107,7 @@ impl DependencyIndex {
 }
 
 /// Rust source index.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Default)]
 pub struct SourceIndex {
     pub files: Vec<SourceFile>,
     pub suppressions: Vec<Suppression>,
@@ -128,15 +128,13 @@ impl SourceIndex {
 }
 
 /// One source file.
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceFile {
     pub package: String,
     pub path: Utf8PathBuf,
     pub relative_path: Utf8PathBuf,
     pub module_path: Vec<String>,
     pub text: String,
-    pub parsed: bool,
-    pub parse_error: Option<String>,
+    pub(crate) syntax: syn::Result<syn::File>,
     pub modules: Vec<ModuleDeclaration>,
     pub uses: Vec<UseImport>,
     pub functions: Vec<FunctionInfo>,
@@ -165,6 +163,12 @@ impl SourceFile {
             path: &self.relative_path,
             text: &self.text,
         }
+    }
+
+    pub(crate) fn parsed_source(
+        &self,
+    ) -> Option<(web_doctor_core::rust_rules::Source<'_>, &syn::File)> {
+        Some((self.rust_source(), self.syntax.as_ref().ok()?))
     }
 
     #[cfg(feature = "unstable-api")]
@@ -515,11 +519,14 @@ pub enum UnresolvedRouteReferenceKind {
 }
 
 /// Full project snapshot for rules.
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectSnapshot {
     pub workspace: WorkspaceInfo,
     pub dependencies: DependencyIndex,
     pub source_index: SourceIndex,
     pub route_index: RouteIndex,
+    #[cfg_attr(
+        not(feature = "unstable-api"),
+        expect(dead_code, reason = "only the unstable API reads the cache key")
+    )]
     pub cache_key: ScanCacheKey,
 }

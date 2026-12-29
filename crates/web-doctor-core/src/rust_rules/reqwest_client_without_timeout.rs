@@ -31,8 +31,15 @@ pub const fn spec(id: &'static str) -> RuleMetadataSpec {
 /// Reports each async reqwest client that the file builds without calling
 /// `timeout` on its builder. Skips test-only code.
 #[must_use]
-pub fn check<M>(metadata: &RuleMetadata<M>, file: Source<'_>) -> Vec<Diagnostic> {
-    clients_without_timeout(file.text)
+pub fn check<M>(
+    metadata: &RuleMetadata<M>,
+    file: Source<'_>,
+    syntax: &syn::File,
+) -> Vec<Diagnostic> {
+    if !file.text.contains("reqwest") {
+        return Vec::new();
+    }
+    clients_without_timeout(syntax)
         .into_iter()
         .map(|client| {
             let start = client.span.start();
@@ -53,20 +60,14 @@ pub fn check<M>(metadata: &RuleMetadata<M>, file: Source<'_>) -> Vec<Diagnostic>
         .collect()
 }
 
-fn clients_without_timeout(text: &str) -> Vec<ClientBuilder> {
-    if !text.contains("reqwest") {
-        return Vec::new();
-    }
-    let Ok(file) = syn::parse_file(text) else {
-        return Vec::new();
-    };
-    let test_code = TestCode::find(&file);
+fn clients_without_timeout(file: &syn::File) -> Vec<ClientBuilder> {
+    let test_code = TestCode::find(file);
     let mut visitor = ClientVisitor {
         names: Names::module(&file.items),
         bindings: Bindings::default(),
         builders: Vec::new(),
     };
-    visitor.visit_file(&file);
+    visitor.visit_file(file);
     visitor.builders.retain(|client| {
         client.built && !client.may_have_timeout && !test_code.contains(client.span)
     });

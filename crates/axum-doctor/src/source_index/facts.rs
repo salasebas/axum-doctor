@@ -37,18 +37,18 @@ pub(super) fn read_source_file(
         .unwrap_or_else(|_| path.to_path_buf());
 
     let module_path = file_module_path(&relative_path);
-    let (parsed, parse_error, facts, server_lines) = match syn::parse_file(&text) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the source index owns the only parse of each file"
+    )]
+    let syntax = syn::parse_file(&text);
+    let (facts, server_lines) = match &syntax {
         Ok(file) => {
-            let facts = collect_source_facts(&text, &file, &relative_path, &module_path);
-            let server_lines = server_lines(&file, &module_path, &facts.uses);
-            (true, None, facts, server_lines)
+            let facts = collect_source_facts(&text, file, &relative_path, &module_path);
+            let server_lines = server_lines(file, &module_path, &facts.uses);
+            (facts, server_lines)
         }
-        Err(error) => (
-            false,
-            Some(error.to_string()),
-            SourceFacts::default(),
-            Vec::new(),
-        ),
+        Err(_) => (SourceFacts::default(), Vec::new()),
     };
 
     Ok(SourceFile {
@@ -57,8 +57,7 @@ pub(super) fn read_source_file(
         relative_path,
         module_path,
         text,
-        parsed,
-        parse_error,
+        syntax,
         modules: facts.modules,
         uses: facts.uses,
         functions: facts.functions,

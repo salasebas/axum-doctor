@@ -1,4 +1,4 @@
-use crate::model::Diagnostic;
+use crate::model::{Diagnostic, SourceFile};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 use web_doctor_core::rust_rules::{reqwest_client_without_timeout, HandlerRule};
 
@@ -73,7 +73,8 @@ pub(super) fn check_reqwest_client_without_timeout(
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
     production_files(context.project)
-        .flat_map(|file| reqwest_client_without_timeout::check(metadata, file.rust_source()))
+        .filter_map(SourceFile::parsed_source)
+        .flat_map(|(file, syntax)| reqwest_client_without_timeout::check(metadata, file, syntax))
         .collect()
 }
 

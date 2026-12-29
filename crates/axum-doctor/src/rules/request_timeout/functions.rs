@@ -10,11 +10,12 @@ use web_doctor_core::rust_rules::is_test_only;
 
 use crate::model::{ProjectSnapshot, SourceFile, SourceSpan, UseImport};
 use crate::route_index::{candidate_paths, FunctionSymbolIndex, FunctionSymbolKey};
+use crate::rules::production::production_files;
 
 use crate::source_index::collect_use_tree;
 
 use super::known_calls::segments;
-use super::production_code::ParsedFile;
+use super::production_code::visit_production_code;
 
 pub(super) struct Function<'p> {
     pub(super) file: &'p SourceFile,
@@ -43,7 +44,7 @@ pub(super) struct FunctionIndex<'p> {
 }
 
 impl<'p> FunctionIndex<'p> {
-    pub(super) fn new(project: &'p ProjectSnapshot, files: &'p [ParsedFile<'p>]) -> Self {
+    pub(super) fn new(project: &'p ProjectSnapshot) -> Self {
         let crates = project
             .workspace
             .selected()
@@ -63,8 +64,12 @@ impl<'p> FunctionIndex<'p> {
             type_aliases: BTreeMap::new(),
             names: BTreeSet::new(),
         };
-        for (file, parsed) in files {
-            index.add_items(file, &parsed.items, &mut file.module_path.clone());
+        for file in production_files(project) {
+            if let Ok(syntax) = &file.syntax {
+                if !is_test_only(&syntax.attrs) {
+                    index.add_items(file, &syntax.items, &mut file.module_path.clone());
+                }
+            }
         }
         index
     }
@@ -339,6 +344,8 @@ struct LocalItems<'p> {
 }
 
 impl<'p> Visit<'p> for LocalItems<'p> {
+    visit_production_code!('p);
+
     fn visit_block(&mut self, block: &'p Block) {
         let outer = std::mem::replace(&mut self.block, block_range(block));
         syn::visit::visit_block(self, block);

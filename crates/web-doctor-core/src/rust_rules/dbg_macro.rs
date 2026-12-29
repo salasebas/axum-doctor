@@ -17,8 +17,12 @@ pub const fn spec(id: &'static str) -> RuleMetadataSpec {
 }
 
 #[must_use]
-pub fn check<M>(metadata: &RuleMetadata<M>, file: Source<'_>) -> Vec<Diagnostic> {
-    macro_calls::production_lines(file, &["dbg"])
+pub fn check<M>(
+    metadata: &RuleMetadata<M>,
+    file: Source<'_>,
+    syntax: &syn::File,
+) -> Vec<Diagnostic> {
+    macro_calls::production_lines(file, syntax, &["dbg"])
         .into_iter()
         .map(|line| {
             macro_calls::diagnostic(metadata, file, line)

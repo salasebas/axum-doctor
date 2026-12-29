@@ -23,12 +23,13 @@ pub const fn spec(id: &'static str) -> RuleMetadataSpec {
 pub fn check<M>(
     metadata: &RuleMetadata<M>,
     file: Source<'_>,
+    syntax: &syn::File,
     server_lines: &[RangeInclusive<usize>],
 ) -> Vec<Diagnostic> {
     if server_lines.is_empty() {
         return Vec::new();
     }
-    macro_calls::production_lines(file, &["println", "eprintln"])
+    macro_calls::production_lines(file, syntax, &["println", "eprintln"])
         .into_iter()
         .filter(|line| server_lines.iter().any(|lines| lines.contains(line)))
         .map(|line| {

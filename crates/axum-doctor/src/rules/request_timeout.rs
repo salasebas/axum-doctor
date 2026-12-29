@@ -12,8 +12,7 @@ use crate::model::{ProjectSnapshot, SourceSpan};
 pub(super) use value::{Coverage, Service};
 
 pub(super) fn inbound_services(project: &ProjectSnapshot) -> Vec<Service> {
-    let files = production_code::parse_production_files(project);
-    let index = functions::FunctionIndex::new(project, &files);
+    let index = functions::FunctionIndex::new(project);
     let mut services = BTreeMap::<(String, String, usize, usize), Service>::new();
     for service in evaluate::exposed_services(&index) {
         let SourceSpan { file, line, column } = &service.span;

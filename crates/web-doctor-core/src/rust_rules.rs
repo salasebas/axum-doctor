@@ -1,6 +1,8 @@
 //! Reusable Rust checks. Each module exposes a `spec` factory for the
 //! analyzer's rule ID and a `check` function over borrowed project facts.
 //! Callers select packages and supply source text, including editor overlays.
+//! Checks that read syntax borrow a [`syn::File`] parsed from that text, so
+//! an analyzer can parse each file once and share the tree between checks.
 //! No check reads the filesystem or loads a framework.
 //!
 //! ```

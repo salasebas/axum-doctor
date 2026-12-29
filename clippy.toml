@@ -1,2 +1,5 @@
 avoid-breaking-exported-api = false
 msrv = "1.91.0"
+disallowed-methods = [
+    { path = "syn::parse_file", reason = "a scan parses each file once, so borrow the parsed `syn::File`" },
+]

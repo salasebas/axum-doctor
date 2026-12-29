@@ -370,6 +370,44 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
             &[],
         ),
         (
+            "test-only match arm without the layer",
+            r#"fn app(mode: Mode) -> Router {
+                match mode {
+                    #[cfg(test)]
+                    Mode::Test => Router::new().route("/testing", get(handler)),
+                    Mode::Live => Router::new().route("/", get(handler)).layer(TimeoutLayer::new(LIMIT)),
+                }
+            }"#,
+            &[],
+        ),
+        (
+            "factory whose last production expression precedes test-only code",
+            r#"fn app() -> Router { routes().layer(TimeoutLayer::new(LIMIT)) }
+            fn routes() -> Router {
+                { Router::new().route("/", get(handler)) }
+                #[cfg(test)]
+                { fixture() }
+            }"#,
+            &[],
+        ),
+        (
+            "test-only local names that shadow production ones",
+            r#"fn protect(app: Router) -> Router { app.layer(TimeoutLayer::new(LIMIT)) }
+            fn app() -> Router {
+                #[cfg(test)]
+                use fakes::NoLayer as Deadline;
+                #[cfg(not(test))]
+                use tower_http::timeout::TimeoutLayer as Deadline;
+                Router::new().route("/", get(handler)).layer(Deadline::new(LIMIT)).merge(admin())
+            }
+            fn admin() -> Router {
+                #[cfg(test)]
+                fn protect(app: Router) -> Router { app }
+                protect(Router::new().route("/admin", get(handler)))
+            }"#,
+            &[],
+        ),
+        (
             "router used only by tests",
             r#"#[cfg(test)] mod tests { fn app() -> Router { Router::new().route("/", get(handler)) } }"#,
             &[],
@@ -531,6 +569,32 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
             async fn limit(request: Request, next: Next) -> Response {
                 #[cfg(test)]
                 { return bounded(request, next).await; }
+                next.run(request).await
+            }"#,
+            &[Severity::Warn],
+        ),
+        (
+            "middleware that delegates to a deadline only in a test match arm",
+            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
+            async fn limit(request: Request, next: Next) -> Response {
+                match mode() {
+                    #[cfg(test)]
+                    Mode::Test => return bounded(request, next).await,
+                    _ => {}
+                }
+                next.run(request).await
+            }"#,
+            &[Severity::Warn],
+        ),
+        (
+            "middleware that times the request only in tests",
+            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
+            async fn limit(request: Request, next: Next) -> Response {
+                tokio::time::timeout(LIMIT, async {
+                    #[cfg(test)]
+                    next.run(request).await;
+                    load_session().await
+                }).await;
                 next.run(request).await
             }"#,
             &[Severity::Warn],
@@ -817,9 +881,11 @@ async fn session(request: Request, next: Next) -> Response {{ {nested}.await; ne
 #[test]
 fn a_long_route_chain_fits_the_default_thread_stack() -> Result<(), Box<dyn std::error::Error>> {
     let routes = ".route(\"/\", get(handler))".repeat(1_500);
-    let source = format!("fn app() -> Router {{ Router::new(){routes} }}");
-    let findings = findings(&[("src/lib.rs", &source)])?;
-    assert_eq!(findings, [(Severity::Warn, "src/lib.rs".to_owned(), 1)]);
+    for test_code in ["", "#[cfg(test)] log();"] {
+        let source = format!("fn app() -> Router {{ {test_code} Router::new(){routes} }}");
+        let findings = findings(&[("src/lib.rs", &source)])?;
+        assert_eq!(findings, [(Severity::Warn, "src/lib.rs".to_owned(), 1)]);
+    }
     Ok(())
 }
 

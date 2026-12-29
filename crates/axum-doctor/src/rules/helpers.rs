@@ -151,13 +151,13 @@ pub(super) fn handler_body_diagnostics(
 }
 
 pub(super) fn active_cors_credentials_wildcard(file: &SourceFile) -> Option<SourceRange> {
-    let parsed = syn::parse_file(&file.text).ok()?;
+    let parsed = file.syntax.as_ref().ok()?;
     let mut collector = CorsCredentialsCollector {
         file,
         credentials_range: None,
         wildcard_origin: false,
     };
-    collector.visit_file(&parsed);
+    collector.visit_file(parsed);
     collector
         .wildcard_origin
         .then_some(collector.credentials_range)
