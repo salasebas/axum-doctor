@@ -22,6 +22,6 @@ Suppress a block:
 // web-doctor: end-ignore AXD7002
 ```
 
-By default, `AXD0006` reports a missing reason even if the suppressed rule
-is off. When a rule is off, `AXD0007` skips its directives. Once you enable
-the rule, `AXD0007` reports any directives that no longer match a finding.
+By default, a directive without a reason triggers `AXD0006` even if the
+suppressed rule is off. When reasons are required, `AXD0007` skips directives
+without one. It reports unused directives only for enabled rules.
