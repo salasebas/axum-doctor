@@ -40,7 +40,6 @@ health_paths = ["/health", "/healthz"]
 readiness_paths = ["/ready", "/readyz"]
 
 [paths]
-include = ["src/**/*.rs", "crates/**/src/**/*.rs"]
 exclude = ["target/**", ".git/**", "node_modules/**", "generated/**", ".migrated/**"]
 
 [output]
@@ -123,11 +122,18 @@ Relative `--config` paths are resolved from the current process directory before
 the config file is loaded. Auto-discovered config files are loaded from the
 workspace root.
 
-`paths.include` and `paths.exclude` are gitignore-style glob patterns matched
-against workspace-relative UTF-8 paths. A Rust source file is scanned only when
-it matches an include pattern, then exclude patterns are applied. Excludes are
-glob matches, not substring checks, so `generated/**` skips `generated/secret.rs`
-without skipping `src/generated_secret.rs`.
+Omit `paths.include` to scan `src/**/*.rs` relative to each selected Cargo
+package. For example, a package at `server/core` includes `server/core/src/lib.rs`.
+The parent scan skips nested workspace members even if a glob matches their files.
+
+Explicit `paths.include` and `paths.exclude` patterns use gitignore syntax and
+match workspace-relative UTF-8 paths. An explicit include list replaces the
+default. For example, `include = ["src/**/*.rs"]` selects only the workspace
+root's `src/` tree and `include = []` selects no files. Excludes take precedence,
+so `generated/**` skips `generated/secret.rs` without skipping `src/generated_secret.rs`.
+
+`inspect config` shows the base for include patterns as `paths.include_base`.
+Its value is `package` for the default and `workspace` for an explicit list.
 
 Default ignore handling still comes from `ignore::WalkBuilder` when
 `respect_gitignore = true`; the configured include/exclude patterns are applied

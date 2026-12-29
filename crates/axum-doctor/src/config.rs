@@ -60,6 +60,12 @@ fn config_env(key: &str) -> Option<String> {
         .find_map(|prefix| std::env::var(format!("{prefix}_{key}")).ok())
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum IncludeBase {
+    Package,
+    Workspace,
+}
+
 impl DoctorConfig {
     /// Loads config from defaults plus the first matching config file.
     pub fn load(
@@ -68,7 +74,18 @@ impl DoctorConfig {
         profile: Option<Profile>,
         format: Option<OutputFormat>,
     ) -> DoctorResult<Self> {
+        Self::load_with_include_base(workspace_root, explicit_config, profile, format)
+            .map(|(config, _)| config)
+    }
+
+    pub(crate) fn load_with_include_base(
+        workspace_root: &Utf8Path,
+        explicit_config: Option<&Utf8Path>,
+        profile: Option<Profile>,
+        format: Option<OutputFormat>,
+    ) -> DoctorResult<(Self, IncludeBase)> {
         let workspace_root = absolute_path(workspace_root, "workspace root")?;
+        let mut include_base = IncludeBase::Package;
         let mut fail_on_explicit = false;
         let mut raw_config = None;
         let mut config = Self {
@@ -77,6 +94,14 @@ impl DoctorConfig {
         };
         if let Some(path) = find_config_path(&workspace_root, explicit_config)? {
             let file_config = read_config_file(&path)?;
+            if file_config
+                .raw
+                .get("paths")
+                .and_then(|paths| paths.get("include"))
+                .is_some()
+            {
+                include_base = IncludeBase::Workspace;
+            }
             fail_on_explicit = file_config.fail_on_explicit;
             config.merge(file_config.config);
             config.origin = ConfigOrigin::config_file(&workspace_root, &path);
@@ -91,7 +116,7 @@ impl DoctorConfig {
         }
         config.apply_profile_defaults(fail_on_explicit);
         validate_config(&config, raw_config.as_ref())?;
-        Ok(config)
+        Ok((config, include_base))
     }
 
     /// Resolves a path declared by the loaded config file.
@@ -272,10 +297,7 @@ pub struct PathsConfig {
 impl Default for PathsConfig {
     fn default() -> Self {
         Self {
-            include: vec![
-                "src/**/*.rs".to_string(),
-                "crates/**/src/**/*.rs".to_string(),
-            ],
+            include: vec!["src/**/*.rs".to_string()],
             exclude: vec![
                 "target/**".to_string(),
                 ".git/**".to_string(),

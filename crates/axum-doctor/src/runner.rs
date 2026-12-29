@@ -50,6 +50,7 @@ pub(crate) struct CheckRun {
     pub report: DoctorReport,
     pub config: DoctorConfig,
     pub stats: crate::model::RunStats,
+    pub empty_packages: Vec<String>,
 }
 
 /// Runs the currently registered diagnostics.
@@ -112,6 +113,12 @@ fn run_with_baseline_application(
         .map(crate::baseline::read_baseline)
         .transpose()?;
     let processed = process_diagnostics(raw_diagnostics, &mut snapshot, &config, baseline.as_ref());
+    let empty_packages = snapshot
+        .workspace
+        .selected_packages
+        .into_iter()
+        .filter(|name| snapshot.source_index.package_files(name).next().is_none())
+        .collect();
 
     let report = DoctorReport::from_processed(
         snapshot.workspace.root,
@@ -124,6 +131,7 @@ fn run_with_baseline_application(
         report,
         config,
         stats,
+        empty_packages,
     })
 }
 
@@ -195,16 +203,15 @@ pub fn build_project_snapshot(
         offline: options.offline,
     };
     let (workspace, dependencies) = discover_workspace(&discover_options)?;
-    let mut config = DoctorConfig::load(
+    let (mut config, include_base) = DoctorConfig::load_with_include_base(
         &workspace.root,
         options.config_path.as_deref(),
         options.profile,
         options.format,
     )?;
     apply_check_option_overrides(&mut config, options);
-    let selected_packages = workspace.selected().collect::<Vec<_>>();
     let mut source_index =
-        build_source_index_with_overlays(&selected_packages, &config, &options.overlays)?;
+        build_source_index_with_overlays(&workspace, &config, include_base, &options.overlays)?;
     let route_index = build_route_index(&mut source_index, &config);
     let cache_key = build_cache_key(&source_index, &config, &workspace, &dependencies)?;
     let snapshot = ProjectSnapshot {

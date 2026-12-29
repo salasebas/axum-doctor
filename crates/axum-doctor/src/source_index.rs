@@ -3,30 +3,37 @@ mod overlay;
 mod suppressions;
 mod walk;
 
-use crate::config::DoctorConfig;
-use crate::model::{FileOverlay, PackageInfo, SourceIndex};
+use crate::config::{DoctorConfig, IncludeBase};
+use crate::model::{FileOverlay, SourceIndex, WorkspaceInfo};
 use crate::DoctorResult;
 
+use self::overlay::SourceBoundary;
 use self::walk::scan_package;
 
-/// Build a source index for selected packages.
-#[allow(dead_code)]
-pub fn build_source_index(
-    packages: &[&PackageInfo],
-    config: &DoctorConfig,
-) -> DoctorResult<SourceIndex> {
-    build_source_index_with_overlays(packages, config, &[])
-}
-
 /// Build a source index while applying in-memory file overlays.
-pub fn build_source_index_with_overlays(
-    packages: &[&PackageInfo],
+pub(crate) fn build_source_index_with_overlays(
+    workspace: &WorkspaceInfo,
     config: &DoctorConfig,
+    include_base: IncludeBase,
     overlays: &[FileOverlay],
 ) -> DoctorResult<SourceIndex> {
     let mut index = SourceIndex::default();
-    for package in packages {
-        scan_package(package, config, overlays, &mut index)?;
+    let boundary = SourceBoundary::new(workspace)?;
+    let selected = workspace.selected().collect::<Vec<_>>();
+    let overlay_root = match selected.as_slice() {
+        [package] => &package.package_root,
+        _ => &workspace.root,
+    };
+    let mut overlays = boundary.group_overlays(overlay_root, overlays)?;
+    for package in selected {
+        scan_package(
+            package,
+            config,
+            include_base,
+            overlays.remove(&package.package_root).unwrap_or_default(),
+            &boundary,
+            &mut index,
+        )?;
     }
     index.files.sort_by(|left, right| {
         left.package
