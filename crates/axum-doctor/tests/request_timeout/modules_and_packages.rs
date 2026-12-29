@@ -197,32 +197,38 @@ fn an_absolute_path_to_a_dependency_ignores_a_local_reexport(
     let api = "pub mod mw {
         pub async fn limit(request: Request, next: Next) -> Response { next.run(request).await }
     }";
-    let server = format!(
+    let app = "fn app() -> Router {
+        Router::new().route(\"/\", get(handler)).layer(from_fn(::api::mw::limit))
+    }";
+    let in_module = format!(
         "{LAYERS}
         mod deadlines {{ pub use crate::layers::bounded as limit; }}
-        mod app {{
-            mod api {{ pub use crate::deadlines as mw; }}
-            fn app() -> Router {{ Router::new().route(\"/\", get(handler)).layer(from_fn(::api::mw::limit)) }}
-        }}"
+        mod app {{ mod api {{ pub use crate::deadlines as mw; }} {app} }}"
     );
-
-    let temp = tempfile::tempdir()?;
-    fs::write(
-        temp.path().join("Cargo.toml"),
-        "[workspace]\nmembers = [\"api\", \"server\"]\nresolver = \"2\"\n",
-    )?;
-    write_package(&temp.path().join("api"), "api", "", &[("src/lib.rs", api)])?;
-    write_package(
-        &temp.path().join("server"),
-        "server",
-        "api = { path = \"../api\" }\n",
-        &[("src/lib.rs", &server)],
-    )?;
-    let severities = scan(temp.path())?
-        .into_iter()
-        .map(|finding| finding.0)
-        .collect::<Vec<_>>();
-    assert_eq!(severities, [Severity::Warn]);
+    let in_root = format!(
+        "{LAYERS}
+        mod api {{ pub mod mw {{ pub(crate) use crate::layers::bounded as limit; }} }}
+        {app}"
+    );
+    for server in [in_module, in_root] {
+        let temp = tempfile::tempdir()?;
+        fs::write(
+            temp.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"api\", \"server\"]\nresolver = \"2\"\n",
+        )?;
+        write_package(&temp.path().join("api"), "api", "", &[("src/lib.rs", api)])?;
+        write_package(
+            &temp.path().join("server"),
+            "server",
+            "api = { path = \"../api\" }\n",
+            &[("src/lib.rs", &server)],
+        )?;
+        let severities = scan(temp.path())?
+            .into_iter()
+            .map(|finding| finding.0)
+            .collect::<Vec<_>>();
+        assert_eq!(severities, [Severity::Warn], "{server}");
+    }
     Ok(())
 }
 

@@ -4,6 +4,7 @@ use camino::Utf8Path;
 
 use crate::model::{Confidence, UseImport, Visibility};
 
+use super::paths::ABSOLUTE;
 use super::symbols::{FunctionSymbol, FunctionSymbolIndex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -117,6 +118,14 @@ impl<'a> NameResolver<'a> {
     ) -> Binding<'a> {
         let mut module = from;
         let mut names = path;
+        let is_absolute = path.first().is_some_and(|name| name == ABSOLUTE);
+        if let ([_, name, rest @ ..], true) = (path, is_absolute) {
+            let Some(package) = self.index.package_of_crate(name) else {
+                return Binding::Unbound;
+            };
+            module = Module { package, path: &[] };
+            names = rest;
+        }
         while let [keyword, rest @ ..] = names {
             let depth = match keyword.as_str() {
                 "crate" => 0,
@@ -212,7 +221,7 @@ impl<'a> NameResolver<'a> {
                 }
                 for (file, constant) in &scope.constants {
                     if constant.name == name && (self.in_tests || !constant.test_only) {
-                        declare(file, &Visibility::Public, Binding::Unresolved);
+                        declare(file, &constant.visibility, Binding::Unresolved);
                     }
                 }
             }

@@ -203,6 +203,12 @@ fn an_explicit_name_wins_over_a_glob() -> Result<(), Box<dyn std::error::Error>>
             None,
         ),
         (
+            "mod limits { const list: u8 = 1; }
+            mod api { pub use super::limits::*; pub use super::users::*; }",
+            "api::list",
+            Some("users::list"),
+        ),
+        (
             "mod api { pub use super::users::*; pub mod nested { pub use sdk::show; } }",
             "api::nested::show",
             None,
@@ -214,6 +220,67 @@ fn an_explicit_name_wins_over_a_glob() -> Result<(), Box<dyn std::error::Error>>
             Some("admins::list"),
         ),
     ])
+}
+
+#[test]
+fn an_absolute_path_names_an_external_crate() -> Result<(), Box<dyn std::error::Error>> {
+    assert_handlers(&[
+        (
+            "pub mod sdk { pub async fn list() {} } mod api { pub use ::sdk::*; }",
+            "api::list",
+            None,
+        ),
+        (
+            "pub mod sdk { pub(crate) use super::users::list; }",
+            "::sdk::list",
+            None,
+        ),
+    ])
+}
+
+#[test]
+fn a_function_import_wins_over_the_names_of_its_module() -> Result<(), Box<dyn std::error::Error>> {
+    let app = |items: &str| {
+        format!(
+            "{HANDLERS}
+            mod api {{ pub use super::users::*; }}
+            fn app() -> axum::Router {{
+                {items}
+                axum::Router::new().route(\"/\", axum::routing::get(api::list))
+            }}"
+        )
+    };
+    let renamed = app("use crate::admins as api;");
+    let conditional = app("#[cfg(feature = \"a\")] use crate::admins as api;
+        #[cfg(not(feature = \"a\"))] use crate::users as api;");
+    for (source, expected) in [(renamed, Some("admins::list")), (conditional, None)] {
+        assert_eq!(
+            resolved_handlers(&[("src/lib.rs", &source)])?,
+            [("src/lib.rs".to_owned(), expected.map(str::to_owned))]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_route_added_to_another_router_uses_the_names_where_it_is_written(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let source = format!(
+        "{HANDLERS}
+        mod base {{
+            mod handlers {{ pub use crate::admins::*; }}
+            pub fn router() -> axum::Router {{ axum::Router::new() }}
+        }}
+        mod handlers {{ pub use crate::users::*; }}
+        fn app() -> axum::Router {{
+            base::router().route(\"/\", axum::routing::get(handlers::list))
+        }}"
+    );
+    assert_eq!(
+        resolved_handlers(&[("src/lib.rs", &source)])?,
+        [("src/lib.rs".to_owned(), Some("users::list".to_owned()))]
+    );
+    Ok(())
 }
 
 #[test]

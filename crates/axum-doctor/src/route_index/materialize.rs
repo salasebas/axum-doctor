@@ -278,7 +278,9 @@ impl TopologyMaterializer<'_> {
         Confidence,
     ) {
         if let Some(handler) = handler {
-            let resolution = self.symbols.resolve(summary.caller(), handler);
+            let resolution = self
+                .symbols
+                .resolve(handler.scope.caller(&summary.package), handler);
             (
                 Some(handler.display_name.clone()),
                 Some(

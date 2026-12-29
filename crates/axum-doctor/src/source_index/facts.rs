@@ -107,10 +107,16 @@ struct SourceCollector<'a> {
 }
 
 impl SourceCollector<'_> {
-    fn push_constant(&mut self, name: &syn::Ident, attrs: &[syn::Attribute]) {
+    fn push_constant(
+        &mut self,
+        name: &syn::Ident,
+        visibility: &syn::Visibility,
+        attrs: &[syn::Attribute],
+    ) {
         self.facts.constants.push(ConstantInfo {
             name: name.to_string(),
             module_path: self.module_path.clone(),
+            visibility: Visibility::new(visibility, &self.module_path),
             test_only: self.test_only || is_test_only(attrs),
         });
     }
@@ -145,32 +151,25 @@ impl<'ast> Visit<'ast> for SourceCollector<'_> {
     }
 
     fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
-        self.push_constant(&item.ident, &item.attrs);
+        self.push_constant(&item.ident, &item.vis, &item.attrs);
         syn::visit::visit_item_const(self, item);
     }
 
     fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
-        self.push_constant(&item.ident, &item.attrs);
+        self.push_constant(&item.ident, &item.vis, &item.attrs);
         syn::visit::visit_item_static(self, item);
     }
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-        let visibility = Visibility::new(&item.vis, &self.module_path);
         let start = span_start(item.span());
         let span = SourceSpan::new(
             self.relative_path.clone(),
             start.line.max(1),
             start.column + 1,
         );
-        collect_use_tree(
-            &item.tree,
-            &mut Vec::new(),
-            &self.module_path,
-            &visibility,
-            self.test_only || is_test_only(&item.attrs),
-            span,
-            &mut self.facts.uses,
-        );
+        let test_only = self.test_only || is_test_only(&item.attrs);
+        let imports = imports_of(item, &self.module_path, test_only, span);
+        self.facts.uses.extend(imports);
     }
 
     fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
@@ -229,7 +228,29 @@ fn path_attribute(attr: &syn::Attribute) -> Option<Utf8PathBuf> {
     meta.path.is_ident("path").then(|| path.value().into())
 }
 
-pub(crate) fn collect_use_tree(
+pub(crate) fn imports_of(
+    item: &syn::ItemUse,
+    module_path: &[String],
+    test_only: bool,
+    span: SourceSpan,
+) -> Vec<UseImport> {
+    let mut imports = Vec::new();
+    collect_use_tree(
+        &item.tree,
+        &mut Vec::new(),
+        module_path,
+        &Visibility::new(&item.vis, module_path),
+        test_only,
+        span,
+        &mut imports,
+    );
+    for import in &mut imports {
+        import.is_absolute = item.leading_colon.is_some();
+    }
+    imports
+}
+
+fn collect_use_tree(
     tree: &UseTree,
     prefix: &mut Vec<String>,
     module_path: &[String],
@@ -263,6 +284,7 @@ pub(crate) fn collect_use_tree(
                 target,
                 is_public: *visibility == Visibility::Public,
                 visibility: visibility.clone(),
+                is_absolute: false,
                 is_glob: false,
                 test_only,
                 type_only: name.ident == "self",
@@ -277,6 +299,7 @@ pub(crate) fn collect_use_tree(
                 target,
                 is_public: *visibility == Visibility::Public,
                 visibility: visibility.clone(),
+                is_absolute: false,
                 is_glob: false,
                 test_only,
                 type_only: rename.ident == "self",
@@ -290,6 +313,7 @@ pub(crate) fn collect_use_tree(
                 target: prefix.clone(),
                 is_public: *visibility == Visibility::Public,
                 visibility: visibility.clone(),
+                is_absolute: false,
                 is_glob: true,
                 test_only,
                 type_only: false,

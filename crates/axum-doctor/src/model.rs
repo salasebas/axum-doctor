@@ -237,6 +237,8 @@ pub struct UseImport {
     #[serde(skip)]
     pub(crate) type_only: bool,
     #[serde(skip)]
+    pub(crate) is_absolute: bool,
+    #[serde(skip)]
     pub(crate) visibility: Visibility,
 }
 
@@ -305,6 +307,7 @@ pub struct FunctionInfo {
 pub(crate) struct ConstantInfo {
     pub(crate) name: String,
     pub(crate) module_path: Vec<String>,
+    pub(crate) visibility: Visibility,
     pub(crate) test_only: bool,
 }
 

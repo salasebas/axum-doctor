@@ -9,7 +9,7 @@ use crate::model::{
 
 use super::model::{FunctionSymbolKey, HandlerReference};
 use super::names::{Module, NameResolver};
-use super::paths::candidate_paths;
+use super::paths::{candidate_paths, rooted_target};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct HandlerResolution {
@@ -68,7 +68,10 @@ impl FunctionSymbolIndex {
             }
             for import in &file.uses {
                 let module = modules.entry(import.module_path.clone()).or_default();
-                module.imports.push(import.clone());
+                module.imports.push(UseImport {
+                    target: rooted_target(import),
+                    ..import.clone()
+                });
             }
             for declaration in &file.modules {
                 let path = &declaration.module_path;

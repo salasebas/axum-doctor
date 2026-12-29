@@ -3,9 +3,9 @@ use syn::spanned::Spanned;
 use syn::{Expr, ExprCall, ExprMethodCall, Lit, Pat, Path};
 
 use crate::config::DoctorConfig;
-use crate::model::{Confidence, HttpMethod, SourceFile, SourceSpan};
+use crate::model::{Confidence, HttpMethod, SourceFile, SourceSpan, UseImport};
 
-use super::model::{HandlerReference, MethodRouterCall};
+use super::model::{HandlerReference, MethodRouterCall, Scope};
 
 pub(super) fn router_binding(pat: &Pat, value: &Expr) -> Option<String> {
     match pat {
@@ -74,16 +74,20 @@ pub(crate) fn route_path_literal(expr: &Expr) -> Option<String> {
     }
 }
 
-pub(super) fn method_router_calls(expr: &Expr, config: &DoctorConfig) -> Vec<MethodRouterCall> {
+pub(super) fn method_router_calls(
+    expr: &Expr,
+    scope: &Scope,
+    config: &DoctorConfig,
+) -> Vec<MethodRouterCall> {
     match expr {
-        Expr::Call(call) => method_router_function_call(call, config)
+        Expr::Call(call) => method_router_function_call(call, scope, config)
             .into_iter()
             .collect(),
         Expr::MethodCall(method_call) => {
-            let mut calls = method_router_calls(&method_call.receiver, config);
+            let mut calls = method_router_calls(&method_call.receiver, scope, config);
             let argument = method_call.args.first();
             if let Some(method) = http_method_ident(&method_call.method) {
-                calls.push(method_router_call(method, argument, config));
+                calls.push(method_router_call(method, argument, scope, config));
             } else if method_call.method == "layer" || method_call.method == "route_layer" {
                 let markers = argument
                     .map(|expr| auth_markers(expr, config))
@@ -94,28 +98,33 @@ pub(super) fn method_router_calls(expr: &Expr, config: &DoctorConfig) -> Vec<Met
             }
             calls
         }
-        Expr::Group(group) => method_router_calls(&group.expr, config),
-        Expr::Paren(paren) => method_router_calls(&paren.expr, config),
+        Expr::Group(group) => method_router_calls(&group.expr, scope, config),
+        Expr::Paren(paren) => method_router_calls(&paren.expr, scope, config),
         _ => Vec::new(),
     }
 }
 
-fn method_router_function_call(call: &ExprCall, config: &DoctorConfig) -> Option<MethodRouterCall> {
+fn method_router_function_call(
+    call: &ExprCall,
+    scope: &Scope,
+    config: &DoctorConfig,
+) -> Option<MethodRouterCall> {
     let Expr::Path(function) = call.func.as_ref() else {
         return None;
     };
     let method = http_method_ident(&function.path.segments.last()?.ident)?;
-    Some(method_router_call(method, call.args.first(), config))
+    Some(method_router_call(method, call.args.first(), scope, config))
 }
 
 fn method_router_call(
     method: HttpMethod,
     handler: Option<&Expr>,
+    scope: &Scope,
     config: &DoctorConfig,
 ) -> MethodRouterCall {
     MethodRouterCall {
         method,
-        handler: handler.and_then(HandlerReference::from_expr),
+        handler: handler.and_then(|expr| HandlerReference::from_expr(expr, scope)),
         auth_markers: handler
             .map(|expr| auth_markers(expr, config))
             .unwrap_or_default(),
@@ -155,6 +164,24 @@ pub(crate) fn path_segments(path: &Path) -> Option<Vec<String>> {
     (!segments.is_empty()).then_some(segments)
 }
 
+pub(crate) const ABSOLUTE: &str = "";
+
+pub(crate) fn rooted_segments(path: &Path) -> Vec<String> {
+    let segments = path_segments(path).unwrap_or_default();
+    rooted(path.leading_colon.is_some(), segments)
+}
+
+pub(crate) fn rooted_target(import: &UseImport) -> Vec<String> {
+    rooted(import.is_absolute, import.target.clone())
+}
+
+fn rooted(is_absolute: bool, mut path: Vec<String>) -> Vec<String> {
+    if is_absolute {
+        path.insert(0, ABSOLUTE.to_owned());
+    }
+    path
+}
+
 pub(crate) fn candidate_paths(current_module: &[String], segments: &[String]) -> Vec<Vec<String>> {
     let Some(first) = segments.first() else {
         return Vec::new();
@@ -162,7 +189,7 @@ pub(crate) fn candidate_paths(current_module: &[String], segments: &[String]) ->
 
     let mut candidates = Vec::new();
     match first.as_str() {
-        "crate" => push_non_empty_path(&mut candidates, &segments[1..]),
+        ABSOLUTE | "crate" => push_non_empty_path(&mut candidates, &segments[1..]),
         "self" => {
             let mut path = current_module.to_vec();
             path.extend_from_slice(&segments[1..]);
