@@ -55,6 +55,25 @@ fn source_checks_use_the_callers_ids_paths_and_in_memory_text(
 }
 
 #[test]
+fn hardcoded_bind_skips_port_zero_and_reports_the_first_remaining_bind_per_line() {
+    let rule = metadata(hardcoded_bind::spec("APP02"));
+    let file = source(
+        r#"TcpListener::bind("0.0.0.0:0");
+TcpListener::bind("127.0.0.1:0"); TcpListener::bind("127.0.0.1:8080"); TcpListener::bind("0.0.0.0:80");
+SocketAddr::from(([0, 0, 0, 0], 0));
+SocketAddr::from(([127, 0, 0, 1], 0u16));
+SocketAddr::from(([0, 0, 0, 0], 8080u16));
+SocketAddr::from(([127, 0, 0, 1], 0 + port));"#,
+    );
+    let findings = hardcoded_bind::check(&rule, file);
+    assert_eq!(
+        findings.into_iter().map(|d| d.span).collect::<Vec<_>>(),
+        [(2, 35), (5, 1), (6, 1)]
+            .map(|(line, column)| Some(SourceSpan::new(file.path, line, column)))
+    );
+}
+
+#[test]
 fn debug_macros_are_reported_only_where_production_code_invokes_them(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let rule = metadata(dbg_macro::spec("DBG"));
