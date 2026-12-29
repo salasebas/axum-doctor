@@ -1,0 +1,42 @@
+[
+  {
+    "name": "crates.io",
+    "url": "https://github.com/rust-lang/crates.io.git",
+    "sha": "18ce7c5c148b2719a4818378d3dc9ae680a829c0",
+    "manifest": "Cargo.toml",
+    "profile": "prod",
+    "license": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "docs.rs",
+    "url": "https://github.com/rust-lang/docs.rs.git",
+    "sha": "a1c8ecc45c11d4f261c999c5cee0432ab4c13269",
+    "manifest": "Cargo.toml",
+    "profile": "prod",
+    "license": "MIT"
+  },
+  {
+    "name": "atuin",
+    "url": "https://github.com/atuinsh/atuin.git",
+    "sha": "aa65fb1f58a079ca7f5f22d400b18f676f9b8117",
+    "manifest": "Cargo.toml",
+    "profile": "prod",
+    "license": "MIT"
+  },
+  {
+    "name": "chroma",
+    "url": "https://github.com/chroma-core/chroma.git",
+    "sha": "de23e66316caa9edbc571427c9d9e617a8abf458",
+    "manifest": "Cargo.toml",
+    "profile": "prod",
+    "license": "Apache-2.0"
+  },
+  {
+    "name": "kanidm",
+    "url": "https://github.com/kanidm/kanidm.git",
+    "sha": "41018fad2b2d2c00177d61dda3280fae23e5055f",
+    "manifest": "Cargo.toml",
+    "profile": "prod",
+    "license": "MPL-2.0"
+  }
+]
