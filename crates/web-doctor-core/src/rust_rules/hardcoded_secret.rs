@@ -27,12 +27,12 @@ pub fn check<M>(
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     for assignment in hardcoded_secret_assignments(syntax) {
-        let line = assignment.line;
+        let (line, column) = (assignment.line, assignment.column);
         diagnostics.push(
             metadata
                 .diagnostic_builder()
                 .package(file.package)
-                .span(crate::SourceSpan::new(file.path, line, assignment.column))
+                .span(crate::SourceSpan::new(file.path, line, column))
                 .message("A hardcoded secret-like value was detected.")
                 .evidence(
                     "rule",
@@ -44,7 +44,7 @@ pub fn check<M>(
                     "Move secrets to environment/configuration and avoid committing secret values.",
                 )
                 .fingerprint(format!(
-                    "{}:{}:{}:{line}",
+                    "{}:{}:{}:{line}:{column}",
                     metadata.id, file.package, file.path
                 ))
                 .build(),
