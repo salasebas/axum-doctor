@@ -270,6 +270,8 @@ fn parse_rule_and_reason(rest: &str) -> Option<(String, Option<String>)> {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
     use camino::Utf8PathBuf;
 
@@ -279,10 +281,11 @@ mod tests {
         SourceFile {
             package: "fixture".to_string(),
             path: Utf8PathBuf::from("src/lib.rs"),
+            scanned_path: Utf8PathBuf::from("src/lib.rs"),
             relative_path: Utf8PathBuf::from("src/lib.rs"),
             module_path: Vec::new(),
             text: text.to_string(),
-            syntax: syn::parse_str(text),
+            syntax: Rc::new(syn::parse_str(text)),
             modules: Vec::new(),
             uses: Vec::new(),
             functions: Vec::new(),

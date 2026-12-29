@@ -84,8 +84,11 @@ or network constraints. The `ci` subcommand enables `--locked` by default.
 
 Source scanning is bounded by canonical filesystem paths. Candidate Rust files
 are read only after their canonical target remains inside the discovered
-workspace root. A symlinked file that resolves inside the workspace is scanned;
-a symlinked file that resolves outside the workspace is skipped. In-memory file
+workspace root. A symlinked file that resolves inside its package is scanned;
+a symlinked file that resolves to another package or outside the workspace is
+skipped. All paths that lead to one file share a single read and parse. Findings
+use the real path, which stays the same when links are added or removed, and
+module resolution uses every scanned path. In-memory file
 overlays are package-root relative unless absolute, and absolute overlays are
 accepted only when they remain inside the package and workspace boundaries.
 

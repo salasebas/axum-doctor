@@ -177,6 +177,32 @@ fn handlers_resolve_through_the_symlink() -> TestResult {
 }
 
 #[test]
+fn a_symlinked_module_prefers_its_own_names_over_a_glob() -> TestResult {
+    let own_function = format!("use crate::other::*;\n{HANDLER}");
+    let own_module = format!("use crate::other::*;\npub mod inner {{ {HANDLER} }}");
+    for (items, path) in [(own_function, "h"), (own_module, "inner::h")] {
+        let project = Project::new(
+            &[
+                ("src/lib.rs", "mod alias; mod other;"),
+                (
+                    "src/other.rs",
+                    "pub async fn h() {}\npub mod inner { pub async fn h() {} }",
+                ),
+                (
+                    "shared/admin.rs",
+                    &format!("{items}\n{ROUTER}.route(\"/a\", get({path})) }}"),
+                ),
+            ],
+            &[("src/alias.rs", "../shared/admin.rs")],
+        )?;
+        let findings = project.findings()?;
+        let handler = "AXD8002 shared/admin.rs:2".to_owned();
+        assert!(findings.contains(&handler), "{path} {findings:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_file_is_test_only_when_only_tests_reach_it_by_any_path() -> TestResult {
     let admin = "AXD4004 src/admin.rs:1";
     let kid = "AXD4004 src/alias/kid.rs:1";
@@ -385,6 +411,25 @@ fn a_symlink_adds_no_duplicate_route_and_hides_none() -> TestResult {
             .collect::<Vec<_>>();
         assert_eq!(duplicates, expected, "{nested}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_symlinked_file_that_does_not_parse_is_listed_once() -> TestResult {
+    let project = Project::new(
+        &[
+            ("src/lib.rs", "mod admin; mod alias;"),
+            ("src/admin.rs", "fn broken( {"),
+        ],
+        &[("src/alias.rs", "admin.rs")],
+    )?;
+    assert_eq!(project.findings()?, ["AXD0008 src/admin.rs:1"]);
+    let output = Command::cargo_bin("cargo-axum-doctor")?
+        .current_dir(&project.root)
+        .args(["baseline", "--write", "-p", "app", "--offline"])
+        .output()?;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert_eq!(stderr.matches(".rs:1:").count(), 1, "{stderr}");
     Ok(())
 }
 

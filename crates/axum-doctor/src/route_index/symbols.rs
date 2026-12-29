@@ -30,8 +30,8 @@ pub(crate) struct Caller<'a> {
 pub(super) struct ModuleScope {
     pub(super) functions: Vec<FunctionSymbol>,
     pub(super) constants: Vec<(Utf8PathBuf, ConstantInfo)>,
-    pub(super) imports: Vec<UseImport>,
-    pub(super) modules: Vec<ModuleDeclaration>,
+    pub(super) imports: Vec<(Utf8PathBuf, UseImport)>,
+    pub(super) modules: Vec<(Utf8PathBuf, ModuleDeclaration)>,
     is_test: bool,
 }
 
@@ -53,7 +53,7 @@ impl FunctionSymbolIndex {
                 let symbol = FunctionSymbol {
                     package: file.package.clone(),
                     qualified_path,
-                    file: file.relative_path.clone(),
+                    file: file.scanned_path.clone(),
                     start_line: function.range.start.line,
                     name: function.name.clone(),
                     visibility: function.visibility.clone(),
@@ -64,27 +64,29 @@ impl FunctionSymbolIndex {
             }
             for constant in &file.constants {
                 let module = modules.entry(constant.module_path.clone()).or_default();
-                let constant = (file.relative_path.clone(), constant.clone());
+                let constant = (file.scanned_path.clone(), constant.clone());
                 module.constants.push(constant);
             }
             for import in &file.uses {
                 let module = modules.entry(import.module_path.clone()).or_default();
-                module.imports.push(UseImport {
+                let import = UseImport {
                     target: rooted_target(import),
                     ..import.clone()
-                });
+                };
+                module.imports.push((file.scanned_path.clone(), import));
             }
             for declaration in &file.modules {
                 let path = &declaration.module_path;
                 modules.entry(path.clone()).or_default();
                 let parent = path[..path.len().saturating_sub(1)].to_vec();
                 let module = modules.entry(parent).or_default();
-                module.modules.push(declaration.clone());
+                let declaration = (file.scanned_path.clone(), declaration.clone());
+                module.modules.push(declaration);
             }
         }
         for modules in packages.values_mut() {
             let mut only_in_tests = BTreeMap::new();
-            for declaration in modules.values().flat_map(|module| &module.modules) {
+            for (_, declaration) in modules.values().flat_map(|module| &module.modules) {
                 *only_in_tests
                     .entry(declaration.module_path.clone())
                     .or_insert(true) &= declaration.test_only;
@@ -232,7 +234,7 @@ impl FunctionSymbolIndex {
         let mut matches = Vec::new();
         let search = Search { in_tests, depth: 0 };
         self.push_resolved_path(module, segments, search, &mut matches);
-        for import in self
+        for (_, import) in self
             .module(module)
             .into_iter()
             .flat_map(|scope| &scope.imports)
@@ -303,9 +305,9 @@ impl FunctionSymbolIndex {
         let targets = scope
             .imports
             .iter()
-            .filter(|import| import.is_public && (search.in_tests || !import.test_only))
-            .filter(|import| import.binds(std::slice::from_ref(name)))
-            .map(|import| import.target.as_slice())
+            .filter(|(_, import)| import.is_public && (search.in_tests || !import.test_only))
+            .filter(|(_, import)| import.binds(std::slice::from_ref(name)))
+            .map(|(_, import)| import.target.as_slice())
             .collect::<BTreeSet<_>>();
         for target in targets {
             self.push_resolved_path(module, target, next, matches);
@@ -382,6 +384,6 @@ fn same_symbol(left: &FunctionSymbol, right: &FunctionSymbol) -> bool {
 }
 
 fn is_test_file(file: &SourceFile) -> bool {
-    let syntax = file.syntax.as_ref();
-    !file.module_path.is_empty() && syntax.is_ok_and(|syntax| is_test_only(&syntax.attrs))
+    let syntax = file.parsed();
+    !file.module_path.is_empty() && syntax.is_some_and(|syntax| is_test_only(&syntax.attrs))
 }

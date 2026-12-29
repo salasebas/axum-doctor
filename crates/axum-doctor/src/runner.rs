@@ -135,7 +135,7 @@ fn analyze(
     let raw_diagnostics = registry.run(&context);
     let stats = crate::model::RunStats {
         packages_selected: snapshot.workspace.selected_packages.len(),
-        source_files_scanned: snapshot.source_index.files.len(),
+        source_files_scanned: snapshot.source_index.distinct_files().count(),
         routes_detected: snapshot.route_index.routes.len(),
     };
     let changed_ranges = if options.introduced_only {
@@ -297,7 +297,8 @@ fn build_cache_key(
         .iter()
         .map(|file| FileCacheKey {
             package: file.package.clone(),
-            path: file.relative_path.clone(),
+            path: file.scanned_path.clone(),
+            real_path: file.relative_path.clone(),
             content_hash: file.content_hash.clone(),
             overlay_version: file.overlay_version.clone(),
         })

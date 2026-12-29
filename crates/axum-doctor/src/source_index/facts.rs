@@ -1,4 +1,6 @@
+use std::collections::BTreeSet;
 use std::fs;
+use std::rc::Rc;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use proc_macro2::Span;
@@ -16,57 +18,70 @@ use crate::model::{
 };
 use crate::{DoctorError, DoctorResult};
 
-pub(super) fn read_source_file(
+pub(super) fn read_source_views(
     package: &PackageInfo,
-    path: &Utf8Path,
+    real_path: &Utf8Path,
+    paths: BTreeSet<Utf8PathBuf>,
     overlay: Option<&FileOverlay>,
-) -> DoctorResult<SourceFile> {
+) -> DoctorResult<Vec<SourceFile>> {
     let text = if let Some(overlay) = overlay {
         overlay.text.clone()
     } else {
-        fs::read_to_string(path).map_err(|source| DoctorError::Io {
-            message: format!("failed to read source file `{path}`"),
+        fs::read_to_string(real_path).map_err(|source| DoctorError::Io {
+            message: format!("failed to read source file `{real_path}`"),
             source: source.to_string(),
         })?
     };
     let content_hash = stable_hash(&text);
     let overlay_version = overlay.map(|overlay| overlay.version.clone());
-    let relative_path = path
-        .strip_prefix(&package.package_root)
-        .map(Utf8Path::to_path_buf)
-        .unwrap_or_else(|_| path.to_path_buf());
-
-    let module_path = file_module_path(&relative_path);
+    let relative_to_package = |path: &Utf8Path| {
+        path.strip_prefix(&package.package_root)
+            .unwrap_or(path)
+            .to_path_buf()
+    };
+    let relative_path = relative_to_package(real_path);
     #[expect(
         clippy::disallowed_methods,
         reason = "the source index owns the only parse of each file"
     )]
-    let syntax = syn::parse_file(&text);
-    let (facts, server_ranges) = match &syntax {
-        Ok(file) => {
-            let facts = collect_source_facts(&text, file, &relative_path, &module_path);
-            let server_ranges = server_ranges(file, &module_path, &facts.uses);
-            (facts, server_ranges)
-        }
-        Err(_) => (SourceFacts::default(), Vec::new()),
+    let syntax = Rc::new(syn::parse_file(&text));
+    let diagnostic_scopes = match syntax.as_ref() {
+        Ok(file) => super::scopes::collect(file, &file_module_path(&relative_path)),
+        Err(_) => Vec::new(),
     };
 
-    Ok(SourceFile {
-        package: package.name.clone(),
-        path: path.to_path_buf(),
-        relative_path,
-        module_path,
-        text,
-        syntax,
-        modules: facts.modules,
-        uses: facts.uses,
-        functions: facts.functions,
-        constants: facts.constants,
-        diagnostic_scopes: facts.diagnostic_scopes,
-        server_ranges,
-        overlay_version,
-        content_hash,
-    })
+    Ok(paths
+        .into_iter()
+        .map(|path| {
+            let scanned_path = relative_to_package(&path);
+            let module_path = file_module_path(&scanned_path);
+            let (facts, server_ranges) = match syntax.as_ref() {
+                Ok(file) => {
+                    let facts = collect_source_facts(&text, file, &relative_path, &module_path);
+                    let server_ranges = server_ranges(file, &module_path, &facts.uses);
+                    (facts, server_ranges)
+                }
+                Err(_) => (SourceFacts::default(), Vec::new()),
+            };
+            SourceFile {
+                package: package.name.clone(),
+                path,
+                scanned_path,
+                relative_path: relative_path.clone(),
+                module_path,
+                text: text.clone(),
+                syntax: Rc::clone(&syntax),
+                modules: facts.modules,
+                uses: facts.uses,
+                functions: facts.functions,
+                constants: facts.constants,
+                diagnostic_scopes: diagnostic_scopes.clone(),
+                server_ranges,
+                overlay_version: overlay_version.clone(),
+                content_hash: content_hash.clone(),
+            }
+        })
+        .collect())
 }
 
 fn collect_source_facts(
@@ -84,7 +99,6 @@ fn collect_source_facts(
         facts: SourceFacts::default(),
     };
     collector.visit_file(file);
-    collector.facts.diagnostic_scopes = super::scopes::collect(file, module_path);
     collector.facts
 }
 
@@ -94,7 +108,6 @@ struct SourceFacts {
     uses: Vec<UseImport>,
     functions: Vec<FunctionInfo>,
     constants: Vec<ConstantInfo>,
-    diagnostic_scopes: Vec<crate::model::DiagnosticScope>,
 }
 
 struct SourceCollector<'a> {

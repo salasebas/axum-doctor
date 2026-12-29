@@ -1165,8 +1165,7 @@ fn scanner_skips_rust_symlink_targets_outside_workspace() -> Result<(), Box<dyn 
         .iter()
         .any(|file| file.relative_path.as_str() == "src/main.rs"));
     assert!(!snapshot.source_index.files.iter().any(|file| {
-        file.relative_path.as_str() == "src/outside_link.rs"
-            || file.text.contains("outside_secret_marker")
+        file.scanned_path == "src/outside_link.rs" || file.text.contains("outside_secret_marker")
     }));
     Ok(())
 }
@@ -1192,8 +1191,9 @@ fn scanner_reads_symlink_targets_inside_workspace() -> Result<(), Box<dyn std::e
         .source_index
         .files
         .iter()
-        .find(|file| file.relative_path.as_str() == "src/inside_link.rs")
+        .find(|file| file.scanned_path == "src/inside_link.rs")
         .ok_or("inside-workspace symlink was not scanned")?;
+    assert_eq!(linked_file.relative_path, "src/inside.rs");
     assert!(linked_file.text.contains("inside_workspace_marker"));
     Ok(())
 }
@@ -1293,7 +1293,7 @@ fn scanner_ignores_overlay_for_symlink_escape() -> Result<(), Box<dyn std::error
     })?;
 
     assert!(!snapshot.source_index.files.iter().any(|file| {
-        file.relative_path.as_str() == "src/overlay_link.rs"
+        file.scanned_path == "src/overlay_link.rs"
             || file.overlay_version.as_deref() == Some("editor-escape")
             || file.text.contains("overlay_escape_marker")
             || file.text.contains("outside_overlay_target")

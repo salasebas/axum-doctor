@@ -79,7 +79,7 @@ impl<'p> FunctionIndex<'p> {
             names: BTreeSet::new(),
         };
         for file in production_files(project) {
-            if let Ok(syntax) = &file.syntax {
+            if let Some(syntax) = file.parsed() {
                 if !is_test_only(&syntax.attrs) {
                     index.add_items(file, &syntax.items, &mut file.module_path.clone());
                 }
@@ -94,7 +94,7 @@ impl<'p> FunctionIndex<'p> {
                 Item::Fn(function) if !is_test_only(&function.attrs) => {
                     let key = FunctionSymbolKey {
                         package: file.package.clone(),
-                        file: file.relative_path.clone(),
+                        file: file.scanned_path.clone(),
                         start_line: function.span().start().line.max(1),
                         name: function.sig.ident.to_string(),
                     };

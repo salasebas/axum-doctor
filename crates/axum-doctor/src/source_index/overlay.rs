@@ -8,7 +8,11 @@ use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use crate::model::{FileOverlay, PackageInfo, WorkspaceInfo};
 use crate::{DoctorError, DoctorResult};
 
-pub(super) type PackageOverlays<'a> = BTreeMap<Utf8PathBuf, &'a FileOverlay>;
+pub(super) struct SourceOverlay<'a> {
+    pub(super) path: Utf8PathBuf,
+    pub(super) real_path: Utf8PathBuf,
+    pub(super) overlay: &'a FileOverlay,
+}
 
 pub(super) struct SourceBoundary<'a> {
     workspace_root: Utf8PathBuf,
@@ -32,27 +36,32 @@ impl<'a> SourceBoundary<'a> {
         })
     }
 
-    fn owns(&self, root: &Utf8Path, canonical_path: &Utf8Path) -> bool {
-        canonical_path.starts_with(&self.workspace_root)
-            && canonical_path
-                .ancestors()
-                .find_map(|p| self.canonical_roots.get(p).copied())
-                == Some(root)
+    fn owned_path(&self, root: &Utf8Path, canonical_path: &Utf8Path) -> Option<Utf8PathBuf> {
+        let (canonical_root, owner) = canonical_path
+            .ancestors()
+            .find_map(|p| self.canonical_roots.get_key_value(p))?;
+        if *owner != root || !canonical_path.starts_with(&self.workspace_root) {
+            return None;
+        }
+        let relative_path = canonical_path.strip_prefix(canonical_root).ok()?;
+        Some(root.join(relative_path))
     }
 
-    pub(super) fn owns_source(&self, package: &PackageInfo, path: &Utf8Path) -> DoctorResult<bool> {
-        Ok(self.owns(
-            &package.package_root,
-            &canonicalize_utf8(path, "source file")?,
-        ))
+    pub(super) fn real_path(
+        &self,
+        package: &PackageInfo,
+        path: &Utf8Path,
+    ) -> DoctorResult<Option<Utf8PathBuf>> {
+        let canonical_path = canonicalize_utf8(path, "source file")?;
+        Ok(self.owned_path(&package.package_root, &canonical_path))
     }
 
     pub(super) fn group_overlays<'buf>(
         &self,
         base: &Utf8Path,
         overlays: &'buf [FileOverlay],
-    ) -> DoctorResult<BTreeMap<Utf8PathBuf, PackageOverlays<'buf>>> {
-        let mut groups = BTreeMap::new();
+    ) -> DoctorResult<BTreeMap<Utf8PathBuf, Vec<SourceOverlay<'buf>>>> {
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
         for overlay in overlays {
             if has_parent_dir(&overlay.path) {
                 continue;
@@ -64,11 +73,15 @@ impl<'a> SourceBoundary<'a> {
             else {
                 continue;
             };
-            if self.owns(owner, &canonical_existing_ancestor(&path)?) {
+            if let Some(real_path) = self.owned_path(owner, &canonical_overlay_path(&path)?) {
                 groups
                     .entry(owner.to_owned())
-                    .or_insert_with(PackageOverlays::new)
-                    .insert(path, overlay);
+                    .or_default()
+                    .push(SourceOverlay {
+                        path,
+                        real_path,
+                        overlay,
+                    });
             }
         }
         Ok(groups)
@@ -86,11 +99,13 @@ fn canonicalize_utf8(path: &Utf8Path, label: &str) -> DoctorResult<Utf8PathBuf> 
     })
 }
 
-fn canonical_existing_ancestor(path: &Utf8Path) -> DoctorResult<Utf8PathBuf> {
+fn canonical_overlay_path(path: &Utf8Path) -> DoctorResult<Utf8PathBuf> {
     let mut candidate = path;
     loop {
         if candidate.exists() {
-            return canonicalize_utf8(candidate, "overlay path");
+            let mut canonical_path = canonicalize_utf8(candidate, "overlay path")?;
+            canonical_path.extend(path.strip_prefix(candidate).into_iter().flatten());
+            return Ok(canonical_path);
         }
         let Some(parent) = candidate.parent() else {
             return Err(DoctorError::Io {

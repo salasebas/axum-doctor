@@ -29,7 +29,7 @@ pub fn build_route_index(source_index: &mut SourceIndex, config: &DoctorConfig) 
 
     for handler_key in &topology.handler_keys {
         for file in source_index.files.iter_mut().filter(|file| {
-            file.package == handler_key.package && file.relative_path == handler_key.file
+            file.package == handler_key.package && file.scanned_path == handler_key.file
         }) {
             for function in &mut file.functions {
                 if function.range.start.line == handler_key.start_line

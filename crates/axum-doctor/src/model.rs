@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::rc::Rc;
 
 use camino::Utf8PathBuf;
 use proc_macro2::LineColumn;
@@ -121,10 +122,17 @@ impl SourceIndex {
             .filter(move |file| file.package == package)
     }
 
-    pub(crate) fn unparsed(&self) -> impl Iterator<Item = (&SourceFile, &syn::Error)> {
+    /// One entry for each real file, however many symlinks lead to it.
+    pub(crate) fn distinct_files(&self) -> impl Iterator<Item = &SourceFile> {
+        let mut seen = BTreeSet::new();
         self.files
             .iter()
-            .filter_map(|file| Some((file, file.syntax.as_ref().err()?)))
+            .filter(move |file| seen.insert((&file.package, &file.relative_path)))
+    }
+
+    pub(crate) fn unparsed(&self) -> impl Iterator<Item = (&SourceFile, &syn::Error)> {
+        self.distinct_files()
+            .filter_map(|file| Some((file, (*file.syntax).as_ref().err()?)))
     }
 
     #[must_use]
@@ -134,14 +142,20 @@ impl SourceIndex {
     }
 }
 
-/// One source file.
+/// One source file as the module at one of its paths.
+///
+/// A file with symlinks to it has one entry per scanned path. The entries share a single parse.
 pub struct SourceFile {
     pub package: String,
+    /// Absolute path the scan found, which can be a symlink.
     pub path: Utf8PathBuf,
+    /// `path` from the package root. It identifies the entry within the package.
+    pub scanned_path: Utf8PathBuf,
+    /// Path of the real file from the package root. Findings use it.
     pub relative_path: Utf8PathBuf,
     pub module_path: Vec<String>,
     pub text: String,
-    pub(crate) syntax: syn::Result<syn::File>,
+    pub(crate) syntax: Rc<syn::Result<syn::File>>,
     pub modules: Vec<ModuleDeclaration>,
     pub uses: Vec<UseImport>,
     pub functions: Vec<FunctionInfo>,
@@ -180,10 +194,14 @@ impl SourceFile {
         }
     }
 
+    pub(crate) fn parsed(&self) -> Option<&syn::File> {
+        (*self.syntax).as_ref().ok()
+    }
+
     pub(crate) fn parsed_source(
         &self,
     ) -> Option<(web_doctor_core::rust_rules::Source<'_>, &syn::File)> {
-        Some((self.rust_source(), self.syntax.as_ref().ok()?))
+        Some((self.rust_source(), self.parsed()?))
     }
 
     #[cfg(feature = "unstable-api")]
@@ -345,6 +363,7 @@ pub struct ScanCacheKey {
 pub struct FileCacheKey {
     pub package: String,
     pub path: Utf8PathBuf,
+    pub real_path: Utf8PathBuf,
     pub content_hash: String,
     pub overlay_version: Option<String>,
 }

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::model::{Confidence, UseImport, Visibility};
 
@@ -228,19 +228,24 @@ impl<'a> NameResolver<'a> {
             Namespace::Module => {
                 if let Some(module) = self.index.child(owner, name) {
                     let item = Binding::Item(Item::Module(module), Confidence::High);
-                    let mut declarations =
-                        scope.modules.iter().filter(|m| m.name == name).peekable();
+                    let mut declarations = scope
+                        .modules
+                        .iter()
+                        .filter(|(_, module)| module.name == name)
+                        .peekable();
                     if declarations.peek().is_none() {
                         declare(Utf8Path::new(""), &Visibility::Public, item);
                     }
-                    for module in declarations.filter(|m| self.in_tests || !m.test_only) {
-                        declare(&module.span.file, &module.visibility, item);
+                    for (file, module) in declarations {
+                        if self.in_tests || !module.test_only {
+                            declare(file, &module.visibility, item);
+                        }
                     }
                 }
             }
         }
 
-        for import in self.imports(owner) {
+        for (file, import) in self.imports(owner) {
             let binds = !import.is_glob
                 && import.alias == name
                 && (namespace == Namespace::Module || !import.type_only);
@@ -252,9 +257,7 @@ impl<'a> NameResolver<'a> {
                 Binding::Unbound => Binding::Unresolved,
                 binding => binding,
             };
-            let declared = files
-                .entry(import.span.file.as_path())
-                .or_insert(Binding::Unbound);
+            let declared = files.entry(file.as_path()).or_insert(Binding::Unbound);
             if is_importable(import, owner, viewer) {
                 *declared = declared.or_conflict(binding);
             }
@@ -287,8 +290,8 @@ impl<'a> NameResolver<'a> {
         declared: &BTreeMap<&'a Utf8Path, Binding<'a>>,
     ) -> BTreeMap<&'a Utf8Path, Binding<'a>> {
         let mut files = BTreeMap::new();
-        for import in self.imports(owner) {
-            let is_shadowed = declared.contains_key(import.span.file.as_path());
+        for (file, import) in self.imports(owner) {
+            let is_shadowed = declared.contains_key(file.as_path());
             if !import.is_glob || is_shadowed || !is_importable(import, owner, viewer) {
                 continue;
             }
@@ -300,20 +303,18 @@ impl<'a> NameResolver<'a> {
             let binding = self
                 .lookup(target, name, namespace, viewer)
                 .at_most(Confidence::Medium);
-            let provided = files
-                .entry(import.span.file.as_path())
-                .or_insert(Binding::Unbound);
+            let provided = files.entry(file.as_path()).or_insert(Binding::Unbound);
             *provided = provided.or_conflict(binding);
         }
         files
     }
 
-    fn imports(&self, owner: Module<'a>) -> Vec<&'a UseImport> {
+    fn imports(&self, owner: Module<'a>) -> Vec<&'a (Utf8PathBuf, UseImport)> {
         self.index
             .module(owner)
             .into_iter()
             .flat_map(|scope| &scope.imports)
-            .filter(|import| self.in_tests || !import.test_only)
+            .filter(|(_, import)| self.in_tests || !import.test_only)
             .collect()
     }
 }
