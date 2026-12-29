@@ -213,6 +213,14 @@ pub struct UseImport {
     pub span: SourceSpan,
     #[serde(skip)]
     pub(crate) test_only: bool,
+    #[serde(skip)]
+    pub(crate) type_only: bool,
+}
+
+impl UseImport {
+    pub(crate) fn binds(&self, path: &[String]) -> bool {
+        !self.is_glob && path.first() == Some(&self.alias) && (path.len() > 1 || !self.type_only)
+    }
 }
 
 /// Function-level source information.

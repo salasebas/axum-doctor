@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use camino::Utf8PathBuf;
 
@@ -144,57 +144,70 @@ impl FunctionSymbolIndex {
         current_module: &[String],
         segments: &[String],
     ) -> Vec<ResolvedFunctionSymbol<'a>> {
-        let mut matches = Vec::new();
-        for candidate_path in candidate_paths(current_module, segments) {
-            self.push_resolved_qualified_path(
-                package,
-                &candidate_path,
-                Confidence::High,
-                0,
-                &mut matches,
-            );
+        let direct = self.search_segments(package, current_module, segments, false);
+        if direct.is_empty() {
+            self.search_segments(package, current_module, segments, true)
+        } else {
+            direct
         }
+    }
+
+    fn search_segments<'a>(
+        &'a self,
+        package: &str,
+        current_module: &[String],
+        segments: &[String],
+        follows_modules: bool,
+    ) -> Vec<ResolvedFunctionSymbol<'a>> {
+        let mut matches = Vec::new();
+        let search = Search {
+            confidence: Confidence::High,
+            follows_modules,
+            is_root_guess: false,
+            depth: 0,
+        };
+        self.push_resolved_path(package, current_module, segments, search, &mut matches);
 
         let Some(first) = segments.first() else {
             return matches;
         };
 
-        for import in self.imports.iter().filter(|import| {
+        for IndexedUseImport { import, .. } in self.imports.iter().filter(|import| {
             import.package == package && import.import.module_path == current_module
         }) {
-            if import.import.is_glob {
-                if segments.len() == 1 {
-                    let mut target = import.import.target.clone();
-                    target.push(first.clone());
-                    self.push_import_target(package, &import.import, &target, &mut matches);
-                }
+            let (confidence, rest) = if import.is_glob && segments.len() == 1 {
+                (Confidence::Medium, std::slice::from_ref(first))
+            } else if import.binds(segments) {
+                (Confidence::High, &segments[1..])
+            } else {
                 continue;
-            }
-
-            if import.import.alias == first.as_str() {
-                let mut target = import.import.target.clone();
-                target.extend_from_slice(&segments[1..]);
-                self.push_import_target(package, &import.import, &target, &mut matches);
-            }
+            };
+            let target = [import.target.as_slice(), rest].concat();
+            let search = Search {
+                confidence,
+                ..search
+            };
+            self.push_resolved_path(package, current_module, &target, search, &mut matches);
         }
 
         matches
     }
 
-    fn push_import_target<'a>(
+    fn push_resolved_path<'a>(
         &'a self,
         package: &str,
-        import: &UseImport,
-        target: &[String],
+        module: &[String],
+        segments: &[String],
+        search: Search,
         matches: &mut Vec<ResolvedFunctionSymbol<'a>>,
     ) {
-        let confidence = if import.is_glob {
-            Confidence::Medium
-        } else {
-            Confidence::High
-        };
-        for candidate_path in candidate_paths(&import.module_path, target) {
-            self.push_resolved_qualified_path(package, &candidate_path, confidence, 0, matches);
+        let candidates = candidate_paths(module, segments);
+        for (candidate, is_root_guess) in candidates.iter().zip([false, true]) {
+            let search = Search {
+                is_root_guess,
+                ..search
+            };
+            self.push_resolved_qualified_path(package, candidate, search, matches);
         }
     }
 
@@ -202,11 +215,10 @@ impl FunctionSymbolIndex {
         &'a self,
         package: &str,
         qualified_path: &[String],
-        confidence: Confidence,
-        depth: usize,
+        search: Search,
         matches: &mut Vec<ResolvedFunctionSymbol<'a>>,
     ) {
-        if depth > 8 {
+        if search.depth > 8 {
             return;
         }
 
@@ -215,30 +227,66 @@ impl FunctionSymbolIndex {
             .iter()
             .filter(|symbol| symbol.package == package && symbol.qualified_path == qualified_path)
         {
-            push_resolved_symbol(matches, symbol, confidence);
+            push_resolved_symbol(matches, symbol, search.confidence);
         }
 
+        let next = Search {
+            is_root_guess: false,
+            depth: search.depth + 1,
+            ..search
+        };
         if let Some((name, path)) = qualified_path.split_first() {
             if let Some(package) = self.packages_by_crate.get(name) {
-                self.push_resolved_qualified_path(package, path, confidence, depth + 1, matches);
+                self.push_resolved_qualified_path(package, path, next, matches);
             }
         }
 
-        let Some((alias, module_path)) = qualified_path.split_last() else {
-            return;
-        };
-        for import in self.imports.iter().filter(|import| {
-            import.package == package
-                && import.import.is_public
-                && !import.import.is_glob
-                && import.import.module_path == module_path
-                && import.import.alias == alias.as_str()
-        }) {
-            for target in candidate_paths(&import.import.module_path, &import.import.target) {
-                self.push_resolved_qualified_path(package, &target, confidence, depth + 1, matches);
+        for (module, targets) in self.reexport_targets(package, qualified_path) {
+            let rest = &qualified_path[module.len() + 1..];
+            let follows_module =
+                search.follows_modules && !search.is_root_guess && targets.len() == 1;
+            if !rest.is_empty() && !follows_module {
+                continue;
+            }
+            for target in targets {
+                let path = [target, rest].concat();
+                self.push_resolved_path(package, module, &path, next, matches);
             }
         }
     }
+
+    fn reexport_targets(
+        &self,
+        package: &str,
+        path: &[String],
+    ) -> BTreeMap<&[String], BTreeSet<&[String]>> {
+        let mut targets = BTreeMap::<_, BTreeSet<_>>::new();
+        for IndexedUseImport { import, .. } in self
+            .imports
+            .iter()
+            .filter(|indexed| indexed.import.is_public && indexed.package == package)
+        {
+            let module = import.module_path.as_slice();
+            if path
+                .strip_prefix(module)
+                .is_some_and(|path| import.binds(path))
+            {
+                targets
+                    .entry(module)
+                    .or_default()
+                    .insert(import.target.as_slice());
+            }
+        }
+        targets
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Search {
+    confidence: Confidence,
+    follows_modules: bool,
+    is_root_guess: bool,
+    depth: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

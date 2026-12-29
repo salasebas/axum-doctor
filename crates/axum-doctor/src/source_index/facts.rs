@@ -226,21 +226,23 @@ pub(crate) fn collect_use_tree(
             prefix.pop();
         }
         UseTree::Name(name) => {
-            let mut target = prefix.clone();
-            target.push(name.ident.to_string());
+            let target = import_target(prefix, &name.ident);
+            let Some(alias) = target.last().cloned() else {
+                return;
+            };
             uses.push(UseImport {
                 module_path: module_path.to_vec(),
-                alias: name.ident.to_string(),
+                alias,
                 target,
                 is_public,
                 is_glob: false,
                 test_only,
+                type_only: name.ident == "self",
                 span,
             });
         }
         UseTree::Rename(rename) => {
-            let mut target = prefix.clone();
-            target.push(rename.ident.to_string());
+            let target = import_target(prefix, &rename.ident);
             uses.push(UseImport {
                 module_path: module_path.to_vec(),
                 alias: rename.rename.to_string(),
@@ -248,6 +250,7 @@ pub(crate) fn collect_use_tree(
                 is_public,
                 is_glob: false,
                 test_only,
+                type_only: rename.ident == "self",
                 span,
             });
         }
@@ -259,6 +262,7 @@ pub(crate) fn collect_use_tree(
                 is_public,
                 is_glob: true,
                 test_only,
+                type_only: false,
                 span,
             });
         }
@@ -276,6 +280,14 @@ pub(crate) fn collect_use_tree(
             }
         }
     }
+}
+
+fn import_target(prefix: &[String], name: &syn::Ident) -> Vec<String> {
+    let mut target = prefix.to_vec();
+    if name != "self" {
+        target.push(name.to_string());
+    }
+    target
 }
 
 fn file_module_path(relative_path: &Utf8Path) -> Vec<String> {

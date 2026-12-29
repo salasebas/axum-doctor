@@ -126,7 +126,8 @@ impl<'p> FunctionIndex<'p> {
                         let mut alias = module.clone();
                         alias.push(item.ident.to_string());
                         let path = segments(&target.path);
-                        let target = match module_import(file, module, &path) {
+                        let import = module_imports(file, module, &path).next();
+                        let target = match import {
                             Some(import) => imported_path(import, &path),
                             None => path,
                         };
@@ -192,7 +193,11 @@ impl<'p> FunctionIndex<'p> {
     }
 
     pub(super) fn resolve(&self, caller: &Function<'p>, path: &Path) -> Option<usize> {
-        if let [name] = segments(path).as_slice() {
+        let names = segments(path);
+        if self.imports_conflicting_modules(caller, &names) {
+            return None;
+        }
+        if let [name] = names.as_slice() {
             if self
                 .enclosing_scopes(caller)
                 .any(|scope| scope.nested.contains(name))
@@ -220,6 +225,28 @@ impl<'p> FunctionIndex<'p> {
         }
     }
 
+    fn imports_conflicting_modules(&self, caller: &Function<'p>, path: &[String]) -> bool {
+        let [_, rest @ ..] = path else {
+            return false;
+        };
+        let targets = module_imports(caller.file, &caller.module, path)
+            .map(|import| import.target.as_slice())
+            .collect::<BTreeSet<_>>();
+        if rest.is_empty() || targets.len() < 2 {
+            return false;
+        }
+        let is_function = |path: &[String]| {
+            self.symbols
+                .resolve_function(&caller.file.package, &caller.module, path)
+                .is_some()
+        };
+        targets
+            .into_iter()
+            .filter(|target| is_function(&[target, rest].concat()) || !is_function(target))
+            .count()
+            > 1
+    }
+
     fn enclosing_scopes<'a>(
         &'a self,
         function: &'a Function<'p>,
@@ -236,9 +263,9 @@ impl<'p> FunctionIndex<'p> {
             .flat_map(|scope| &scope.imports)
             .filter(|local| local.block.contains(&path.span().start()))
             .map(|local| &local.import)
-            .filter(|import| !import.is_glob && names.first() == Some(&import.alias))
+            .filter(|import| import.binds(&names))
             .collect::<Vec<_>>();
-        imports.extend(module_import(caller.file, &caller.module, &names));
+        imports.extend(module_imports(caller.file, &caller.module, &names).next());
         let is_ambiguous = imports
             .windows(2)
             .any(|imports| imports[0].target != imports[1].target);
@@ -280,16 +307,13 @@ impl<'p> FunctionIndex<'p> {
     }
 }
 
-fn module_import<'a>(
+fn module_imports<'a>(
     file: &'a SourceFile,
-    module: &[String],
-    path: &[String],
-) -> Option<&'a UseImport> {
-    file.uses.iter().find(|import| {
-        !import.is_glob
-            && !import.test_only
-            && import.module_path == module
-            && path.first() == Some(&import.alias)
+    module: &'a [String],
+    path: &'a [String],
+) -> impl Iterator<Item = &'a UseImport> {
+    file.uses.iter().filter(move |import| {
+        !import.test_only && import.module_path == module && import.binds(path)
     })
 }
 

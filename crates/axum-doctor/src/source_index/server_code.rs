@@ -17,7 +17,9 @@ pub(super) fn server_lines(
         module_path: module_path.to_vec(),
         serve_imports: uses
             .iter()
-            .filter(|import| !import.test_only && import.target == ["axum", "serve"])
+            .filter(|import| {
+                !import.test_only && !import.type_only && import.target == ["axum", "serve"]
+            })
             .collect(),
         shutdown_functions: BTreeSet::new(),
         functions: Vec::new(),
