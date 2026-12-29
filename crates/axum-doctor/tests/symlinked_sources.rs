@@ -418,18 +418,19 @@ fn a_symlink_adds_no_duplicate_route_and_hides_none() -> TestResult {
 fn a_symlinked_file_that_does_not_parse_is_listed_once() -> TestResult {
     let project = Project::new(
         &[
-            ("src/lib.rs", "mod admin; mod alias;"),
-            ("src/admin.rs", "fn broken( {"),
+            ("src/lib.rs", "mod real; mod alias;"),
+            ("src/real.rs", "fn broken( {"),
         ],
-        &[("src/alias.rs", "admin.rs")],
+        &[("src/alias.rs", "real.rs")],
     )?;
-    assert_eq!(project.findings()?, ["AXD0008 src/admin.rs:1"]);
+    assert_eq!(project.findings()?, ["AXD0008 src/real.rs:1"]);
     let output = Command::cargo_bin("cargo-axum-doctor")?
         .current_dir(&project.root)
         .args(["baseline", "--write", "-p", "app", "--offline"])
         .output()?;
     let stderr = String::from_utf8(output.stderr)?;
     assert_eq!(stderr.matches(".rs:1:").count(), 1, "{stderr}");
+    assert!(stderr.contains("src/real.rs:1:"), "{stderr}");
     Ok(())
 }
 

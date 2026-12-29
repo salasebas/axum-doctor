@@ -77,7 +77,7 @@ pub fn run_editor(options: &CheckOptions) -> DoctorResult<DoctorReport> {
 /// Runs diagnostics for the baseline commands, which need every finding.
 pub(crate) fn run_for_baseline(options: &CheckOptions) -> DoctorResult<DoctorReport> {
     let (snapshot, config) = build_project_snapshot(options)?;
-    let unparsed = unparsed_files(&snapshot.source_index);
+    let unparsed = unparsed_files(&snapshot);
     if !unparsed.is_empty() {
         return Err(DoctorError::Cli {
             message: format!(
@@ -97,12 +97,22 @@ pub(crate) fn run_with_config(options: &CheckOptions) -> DoctorResult<CheckRun> 
 }
 
 /// Lists each file that failed to parse with its position and parser message.
-pub(crate) fn unparsed_files(source_index: &SourceIndex) -> Vec<String> {
-    source_index
+pub(crate) fn unparsed_files(snapshot: &ProjectSnapshot) -> Vec<String> {
+    snapshot
+        .source_index
         .unparsed()
         .map(|(file, error)| {
             let span = unparsed_source::span(file.rust_source(), error);
-            format!("{}:{}:{}: {error}", file.path, span.line, span.column)
+            let path = snapshot
+                .workspace
+                .packages
+                .iter()
+                .find(|package| package.name == file.package)
+                .map_or_else(
+                    || file.path.clone(),
+                    |package| package.package_root.join(&file.relative_path),
+                );
+            format!("{path}:{}:{}: {error}", span.line, span.column)
         })
         .collect()
 }

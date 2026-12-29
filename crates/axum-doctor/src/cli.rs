@@ -694,7 +694,7 @@ fn inspect_routes(args: ScanArgs) -> DoctorResult<ExitCode> {
 }
 
 fn warn_about_unparsed_files(snapshot: &ProjectSnapshot) {
-    for file in unparsed_files(&snapshot.source_index) {
+    for file in unparsed_files(snapshot) {
         eprintln!("warning: could not parse {file}");
     }
 }
