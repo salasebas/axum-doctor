@@ -57,7 +57,12 @@ cargo axum-doctor inspect public-api
 
 The default command is equivalent to `cargo axum-doctor check`.
 
-### Partial route coverage
+### Route coverage
+
+`check` and `inspect routes` exclude routes defined only in Cargo test targets,
+`#[cfg(test)]` code, `#[test]` functions and `#[tokio::test]` functions.
+Files shared with production still count. A test that mounts the application
+under a different path does not change the reported production paths.
 
 `cargo axum-doctor inspect routes` marks a package as partial when the
 analyzer finds registrations it cannot resolve. Each `UNRESOLVED` entry

@@ -124,6 +124,29 @@ With `AXD9001` enabled, the fingerprint for `POST /v1/service_account/` now
 includes the trailing slash. Previously, the report counted it as a second
 occurrence of the path without the slash.
 
+## Test-only routes and binds
+
+On the same five pinned commits, `python3 benchmarks/run.py` scanned 608 files
+both before and after [#57](https://github.com/salasebas/web-doctor/issues/57).
+Each project's five runs produced identical diagnostics for each version.
+
+| Application | Before (`b8fde1b`) | After |
+| --- | ---: | ---: |
+| crates.io | 11 | 8 |
+| docs.rs | 6 | 2 |
+| Atuin | 10 | 10 |
+| Chroma | 38 | 38 |
+| Kanidm | 114 | 114 |
+| Total | 179 | 172 |
+
+In crates.io, one AXD9001 and two AXD1004 findings came from tests.
+Across the five projects, AXD9001 went from 107 to 106 and AXD1004 from 3 to 1.
+
+In docs.rs, only test routers had triggered AXD2001, AXD3002, AXD3004 and
+AXD4001. The route index still misses the production `AxumRouter` alias
+([#68](https://github.com/salasebas/web-doctor/issues/68)). The lower count
+does not establish that the production router passes those checks.
+
 ## Review the diagnostics
 
 Classify each finding as `true_positive`, `false_positive`, or
