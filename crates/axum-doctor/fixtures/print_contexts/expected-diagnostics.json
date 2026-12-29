@@ -1,13 +1,15 @@
 {
   "version": 1,
   "expect": [
-    { "id": "AXD4003", "severity": "info", "file_suffix": "src/main.rs", "line": 26 },
-    { "id": "AXD4003", "severity": "info", "file_suffix": "src/main.rs", "line": 31 },
-    { "id": "AXD4003", "severity": "info", "file_suffix": "src/main.rs", "line": 38 },
-    { "id": "AXD4003", "severity": "info", "file_suffix": "src/main.rs", "line": 54 },
-    { "id": "AXD4003", "severity": "info", "file_suffix": "src/main.rs", "line": 60 },
-    { "id": "AXD4004", "severity": "warn", "file_suffix": "src/main.rs", "line": 59 },
-    { "id": "AXD4004", "severity": "warn", "file_suffix": "src/admin.rs", "line": 2 }
+    { "id": "AXD4003", "severity": "info", "file_suffix": "src/main.rs", "line": 29 },
+    { "id": "AXD4003", "severity": "info", "file_suffix": "src/main.rs", "line": 34 },
+    { "id": "AXD4003", "severity": "info", "file_suffix": "src/main.rs", "line": 41 },
+    { "id": "AXD4003", "severity": "info", "file_suffix": "src/main.rs", "line": 57 },
+    { "id": "AXD4003", "severity": "info", "file_suffix": "src/main.rs", "line": 63 },
+    { "id": "AXD4003", "severity": "info", "file_suffix": "src/main.rs", "line": 96 },
+    { "id": "AXD4004", "severity": "warn", "file_suffix": "src/main.rs", "line": 62 },
+    { "id": "AXD4004", "severity": "warn", "file_suffix": "src/admin.rs", "line": 2 },
+    { "id": "AXD4004", "severity": "warn", "file_suffix": "src/tests/mod.rs", "line": 3 }
   ],
   "allow_extra_diagnostics": false
 }

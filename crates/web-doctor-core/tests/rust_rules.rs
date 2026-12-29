@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use camino::Utf8Path;
 use web_doctor_core::rust_rules::{
-    debug_prints, docker_debug_build, docker_latest, duplicate_runtime_crates, hardcoded_bind,
-    hardcoded_secret,
+    dbg_macro, debug_prints, docker_debug_build, docker_latest, duplicate_runtime_crates,
+    hardcoded_bind, hardcoded_secret,
     missing_lockfile::{self, Lockfile},
     missing_tracing_subscriber, reqwest_client_without_timeout, suppression_missing_reason,
     unused_suppression, workspace_resolver, Function, HandlerRule, Source,
@@ -36,9 +36,9 @@ fn function(body: &str) -> Function<'_> {
 
 #[test]
 fn source_checks_use_the_callers_ids_paths_and_in_memory_text() {
-    let debug = metadata(debug_prints::spec("APP01"));
+    let debug = metadata(dbg_macro::spec("APP01"));
     let file = source("fn run() {\n    dbg!(value);\n}");
-    let findings = debug_prints::check(&debug, file);
+    let findings = dbg_macro::check(&debug, file);
     assert_eq!(findings.len(), 1);
     let diagnostic = &findings[0];
     assert_eq!(diagnostic.id, "APP01");
@@ -48,14 +48,6 @@ fn source_checks_use_the_callers_ids_paths_and_in_memory_text() {
         diagnostic.docs_url.as_deref(),
         Some("https://example.org/server/docs/rules/APP01.md")
     );
-    assert!(debug_prints::check(
-        &debug,
-        Source {
-            path: Utf8Path::new("server/tests/api.rs"),
-            ..file
-        }
-    )
-    .is_empty());
 
     let bind = metadata(hardcoded_bind::spec("APP02"));
     assert_eq!(
@@ -63,6 +55,109 @@ fn source_checks_use_the_callers_ids_paths_and_in_memory_text() {
         1
     );
     assert!(hardcoded_bind::check(&bind, source("TcpListener::bind(settings.address)")).is_empty());
+}
+
+#[test]
+fn debug_macros_are_reported_only_where_production_code_invokes_them() {
+    let rule = metadata(dbg_macro::spec("DBG"));
+    let lines = |text: &str| {
+        dbg_macro::check(&rule, source(text))
+            .into_iter()
+            .filter_map(|diagnostic| diagnostic.span.map(|span| span.line))
+            .collect::<Vec<_>>()
+    };
+    for (invocation, expected) in [
+        ("dbg!(value);", 1),
+        ("dbg ! [value];", 1),
+        ("::std::dbg!(value);", 1),
+        ("dbg!(dbg!(value));", 1),
+        ("tokio::select! { v = next() => { std::dbg!(v); } }", 1),
+        (r#"json!({ "id": dbg!(id) })"#, 1),
+        ("// dbg!(value)", 0),
+        ("/* dbg!(value) */", 0),
+        (r##"call("dbg!(value)", r#"dbg!(value)"#);"##, 0),
+        (r#"println!("dbg!(value)");"#, 0),
+        ("stringify!(dbg!(value));", 0),
+        ("info!(sql = stringify!(dbg!(value)));", 0),
+        ("custom::dbg!(value);", 0),
+        ("assert!(custom::dbg!(value));", 0),
+        ("my_dbg!(value);", 0),
+        ("dbg(value);", 0),
+        ("#[cfg(test)] dbg!(value);", 0),
+        ("#[cfg(test)] { dbg!(value); }", 0),
+        (r#"#[cfg(feature = "debug")] dbg!(value);"#, 1),
+        ("show!({ #[cfg(test)] dbg!(value); 1 });", 0),
+        ("show!({ #[cfg(test)] log(); dbg!(value) });", 1),
+        (
+            "show!({ #[cfg(test)] let v: Result<u8, u8> = dbg!(value); 1 });",
+            0,
+        ),
+        (
+            "show!({ #[cfg(test)] if a { log(); } else { dbg!(value); } 1 });",
+            0,
+        ),
+        (
+            "show! { match v { #[cfg(test)] 1 => dbg!(1), _ => log() } }",
+            0,
+        ),
+        (
+            "show! { match v { #[cfg(test)] 1 => log(), _ => dbg!(2) } }",
+            1,
+        ),
+        (
+            "cfg_if! { if #[cfg(test)] { dbg!(1); } else { log(); } }",
+            0,
+        ),
+        (
+            "cfg_if! { if #[cfg(test)] { log(); } else { dbg!(1); } }",
+            1,
+        ),
+        (
+            "cfg_if! { if #[cfg(unix)] { macro_rules! show { () => { dbg!(1) }; } } }",
+            0,
+        ),
+    ] {
+        let text = format!("fn run() {{ {invocation}\n }}");
+        assert_eq!(lines(&text).len(), expected, "{invocation}");
+    }
+    assert_eq!(
+        lines(
+            "#[cfg(test)]\nmod tests { fn a() { dbg!(1); } }\n\
+             #[tokio::test]\nasync fn b() { dbg!(2); }\n\
+             macro_rules! show { ($v:expr) => { dbg!($v) }; }\n\
+             #[cfg(test)]\nthread_local! { static A: u8 = dbg!(3); }\n\
+             fn c() {\n    log(\n        dbg!(4),\n    );\n}\n\
+             impl D { #[cfg(test)] const E: u8 = dbg!(5); }\n\
+             trait F { #[cfg(test)] const G: u8 = dbg!(6); }\n\
+             thread_local! { #[cfg(test)] static H: u8 = dbg!(7); static I: u8 = 8; }"
+        ),
+        [10]
+    );
+    assert!(lines("#![cfg(test)]\nfn run() { dbg!(1); }").is_empty());
+}
+
+#[test]
+fn prints_are_reported_only_on_the_lines_the_analyzer_marks_as_server_code() {
+    let rule = metadata(debug_prints::spec("PRINT"));
+    let file = source(
+        r#"fn cli() {
+    println!("result");
+}
+fn serve() {
+    println!("listening");
+    std::eprintln! { "failed" }
+    print_table("println!(example)");
+    dbg!(state);
+    #[cfg(test)]
+    println!("test");
+}"#,
+    );
+    assert!(debug_prints::check(&rule, file, &[]).is_empty());
+    let findings = debug_prints::check(&rule, file, &[4..=5, 6..=11]);
+    assert_eq!(
+        findings.into_iter().map(|d| d.span).collect::<Vec<_>>(),
+        [5, 6].map(|line| Some(SourceSpan::new(file.path, line, 1)))
+    );
 }
 
 #[test]

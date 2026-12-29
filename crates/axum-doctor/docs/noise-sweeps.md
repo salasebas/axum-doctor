@@ -72,6 +72,11 @@ No critical findings appeared. Two rules account for 224 of 315 diagnostics.
 `AXD4003` produced 138 and `AXD9001` produced 86, including 83 in Kanidm.
 `AXD7003` accounts for 16 of 23 errors. These findings still need review.
 
+`AXD4003` has since moved from text matching to macro calls in server code,
+and `dbg!` moved to `AXD4004`. On the same pinned commits, `AXD4003` went from
+123 findings just before that change to 2, both in Atuin's shutdown handler.
+`AXD4004` reports nothing there because the scanned files contain no `dbg!`.
+
 ## Review the diagnostics
 
 Classify each finding as `true_positive`, `false_positive`, or

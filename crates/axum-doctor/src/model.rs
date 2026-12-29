@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 
 use camino::Utf8PathBuf;
 use semver::Version;
@@ -139,6 +140,7 @@ pub struct SourceFile {
     pub modules: Vec<ModuleDeclaration>,
     pub uses: Vec<UseImport>,
     pub functions: Vec<FunctionInfo>,
+    pub(crate) server_lines: Vec<RangeInclusive<usize>>,
     pub overlay_version: Option<String>,
     pub content_hash: String,
 }
@@ -209,6 +211,8 @@ pub struct UseImport {
     pub is_public: bool,
     pub is_glob: bool,
     pub span: SourceSpan,
+    #[serde(skip)]
+    pub(crate) test_only: bool,
 }
 
 /// Function-level source information.

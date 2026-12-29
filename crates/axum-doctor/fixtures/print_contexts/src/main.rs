@@ -1,6 +1,7 @@
 use axum::{routing::get, serve, Router};
 
 mod admin;
+mod tests;
 #[cfg(test)]
 mod checks;
 
@@ -12,6 +13,8 @@ async fn main() -> Result<(), Error> {
     match std::env::args().nth(1).as_deref() {
         Some("--version") => println!("print-contexts 0.1.0"),
         Some("admin") => admin::run(),
+        Some("report") => cli::report(),
+        Some("tests") => tests::run(),
         Some("serve") => run_server().await?,
         _ => eprintln!("usage: print-contexts serve | admin"),
     }
@@ -69,8 +72,35 @@ async fn not_found() -> &'static str {
     "not found"
 }
 
+mod cli {
+    #[cfg(test)]
+    use axum::serve as run_command;
+
+    pub fn report() {
+        println!("report ready");
+        run_command();
+        println!("done");
+        shutdown_signal();
+    }
+
+    fn run_command() {}
+
+    fn shutdown_signal() {
+        println!("server stopped");
+    }
+}
+
+mod metrics {
+    pub async fn launch() {
+        axum::serve(listener(), super::app()).await;
+        println!("metrics server stopped")
+    }
+}
+
 #[cfg(test)]
-mod tests {
+mod unit {
+    use axum::serve;
+
     #[test]
     fn prints() {
         println!("test output");

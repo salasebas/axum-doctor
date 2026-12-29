@@ -1,7 +1,97 @@
-use syn::punctuated::Punctuated;
-use syn::{Attribute, Expr, Item, Meta, Token};
+use std::ops::Range;
 
-pub(super) fn test_only_item(item: &Item) -> bool {
+use proc_macro2::{LineColumn, Span};
+use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
+use syn::visit::Visit;
+use syn::{Attribute, Expr, ImplItem, Item, Meta, Token, TraitItem};
+
+pub(super) struct TestCode(Vec<Range<LineColumn>>);
+
+impl TestCode {
+    pub(super) fn find(file: &syn::File) -> Self {
+        let mut code = Self(Vec::new());
+        code.skip_or(is_test_only(&file.attrs), file, |code| {
+            syn::visit::visit_file(code, file);
+        });
+        code
+    }
+
+    pub(super) fn contains(&self, span: Span) -> bool {
+        self.0.iter().any(|range| range.contains(&span.start()))
+    }
+
+    fn skip_or(&mut self, test_only: bool, node: &impl Spanned, visit: impl FnOnce(&mut Self)) {
+        if test_only {
+            let span = node.span();
+            self.0.push(span.start()..span.end());
+        } else {
+            visit(self);
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for TestCode {
+    fn visit_item(&mut self, item: &'ast Item) {
+        self.skip_or(test_only_item(item), item, |code| {
+            syn::visit::visit_item(code, item);
+        });
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast ImplItem) {
+        let attrs = match item {
+            ImplItem::Const(item) => item.attrs.as_slice(),
+            ImplItem::Fn(item) => &item.attrs,
+            ImplItem::Macro(item) => &item.attrs,
+            _ => &[],
+        };
+        self.skip_or(is_test_only(attrs), item, |code| {
+            syn::visit::visit_impl_item(code, item);
+        });
+    }
+
+    fn visit_trait_item(&mut self, item: &'ast TraitItem) {
+        let attrs = match item {
+            TraitItem::Const(item) => item.attrs.as_slice(),
+            TraitItem::Fn(item) => &item.attrs,
+            TraitItem::Macro(item) => &item.attrs,
+            _ => &[],
+        };
+        self.skip_or(is_test_only(attrs), item, |code| {
+            syn::visit::visit_trait_item(code, item);
+        });
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        self.skip_or(is_test_only(&local.attrs), local, |code| {
+            syn::visit::visit_local(code, local);
+        });
+    }
+
+    fn visit_stmt_macro(&mut self, statement: &'ast syn::StmtMacro) {
+        self.skip_or(is_test_only(&statement.attrs), statement, |_| {});
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        self.skip_or(test_only_expr(expr), expr, |code| {
+            syn::visit::visit_expr(code, expr);
+        });
+    }
+
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        self.skip_or(is_test_only(&arm.attrs), arm, |code| {
+            syn::visit::visit_arm(code, arm);
+        });
+    }
+
+    fn visit_field_value(&mut self, field: &'ast syn::FieldValue) {
+        self.skip_or(is_test_only(&field.attrs), field, |code| {
+            syn::visit::visit_field_value(code, field);
+        });
+    }
+}
+
+fn test_only_item(item: &Item) -> bool {
     let attrs = match item {
         Item::Mod(item) => &item.attrs,
         Item::Fn(item) => &item.attrs,
@@ -9,12 +99,13 @@ pub(super) fn test_only_item(item: &Item) -> bool {
         Item::Trait(item) => &item.attrs,
         Item::Const(item) => &item.attrs,
         Item::Static(item) => &item.attrs,
+        Item::Macro(item) => &item.attrs,
         _ => return false,
     };
     is_test_only(attrs)
 }
 
-pub(super) fn test_only_expr(expr: &Expr) -> bool {
+fn test_only_expr(expr: &Expr) -> bool {
     let attrs = match expr {
         Expr::Assign(node) => return is_test_only(&node.attrs) || test_only_expr(&node.left),
         Expr::Binary(node) => return is_test_only(&node.attrs) || test_only_expr(&node.left),

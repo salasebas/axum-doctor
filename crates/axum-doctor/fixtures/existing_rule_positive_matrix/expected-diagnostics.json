@@ -69,7 +69,7 @@
       "id": "AXD4003",
       "severity": "info",
       "file_suffix": "src/main.rs",
-      "message_contains": "Debug-style printing"
+      "message_contains": "Server code logs"
     },
     {
       "id": "AXD6002",
