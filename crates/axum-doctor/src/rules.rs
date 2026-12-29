@@ -376,7 +376,7 @@ mod tests {
                 mode: RuleExecutionMode::RouteIndex,
                 tags: &["router"],
                 docs_url_present: true,
-                explanation: "Reports duplicate routes by package, HTTP method, and canonical path.",
+                explanation: "Reports duplicate routes by router, HTTP method, and canonical path.",
                 remediation: "Remove or rename duplicate route registrations so each method and canonical path is unique.",
             },
             ExpectedRule {

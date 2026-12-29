@@ -290,33 +290,15 @@ pub(super) fn expr_reference(expr: &Expr) -> String {
 }
 
 pub(super) fn join_paths(prefix: &str, path: &str) -> String {
-    let normalized_prefix = normalize_path(prefix);
-    let normalized_path = normalize_path(path);
-    if normalized_prefix == "/" {
-        return normalized_path;
+    if prefix.is_empty() {
+        path.to_owned()
+    } else if prefix.ends_with('/') {
+        format!("{prefix}{}", path.trim_start_matches('/'))
+    } else if path == "/" {
+        prefix.to_owned()
+    } else {
+        format!("{prefix}{path}")
     }
-    if normalized_path == "/" {
-        return normalized_prefix;
-    }
-    format!(
-        "{}/{}",
-        normalized_prefix.trim_end_matches('/'),
-        normalized_path.trim_start_matches('/')
-    )
-}
-
-fn normalize_path(path: &str) -> String {
-    if path.is_empty() {
-        return "/".to_string();
-    }
-    let mut normalized = path.to_string();
-    if !normalized.starts_with('/') {
-        normalized.insert(0, '/');
-    }
-    while normalized.len() > 1 && normalized.ends_with('/') {
-        normalized.pop();
-    }
-    normalized
 }
 
 pub(super) fn min_confidence(left: Confidence, right: Confidence) -> Confidence {
@@ -350,39 +332,24 @@ fn span_snippet(span: Span) -> String {
 /// Canonicalize an Axum route path for duplicate detection.
 #[must_use]
 pub fn canonicalize_route(path: &str) -> String {
-    let mut normalized = String::new();
-    let mut previous_slash = false;
-    for character in path.chars() {
-        if character == '/' {
-            if !previous_slash {
-                normalized.push(character);
-            }
-            previous_slash = true;
-        } else {
-            normalized.push(character);
-            previous_slash = false;
-        }
+    if path.is_empty() {
+        return "/".to_owned();
     }
 
-    if normalized.is_empty() {
-        normalized.push('/');
-    }
-
-    normalized
-        .split('/')
+    path.split('/')
         .map(|segment| {
             if segment.starts_with('{') && segment.ends_with('}') {
                 if segment.starts_with("{*") {
-                    "{*}".to_string()
+                    "{*}"
                 } else {
-                    "{}".to_string()
+                    "{}"
                 }
             } else if segment.starts_with(':') {
-                "{}".to_string()
+                "{}"
             } else if segment.starts_with('*') {
-                "{*}".to_string()
+                "{*}"
             } else {
-                segment.to_string()
+                segment
             }
         })
         .collect::<Vec<_>>()

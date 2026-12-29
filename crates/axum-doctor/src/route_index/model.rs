@@ -85,6 +85,7 @@ impl Scope {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum RouterOperation {
     Route(RouteCall),
+    Service,
     Nest(NestCall),
     Merge(MergeCall),
     Fallback(FallbackCall),
