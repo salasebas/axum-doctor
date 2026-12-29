@@ -286,6 +286,7 @@ mod tests {
             modules: Vec::new(),
             uses: Vec::new(),
             functions: Vec::new(),
+            constants: Vec::new(),
             diagnostic_scopes: Vec::new(),
             server_lines: Vec::new(),
             overlay_version: None,

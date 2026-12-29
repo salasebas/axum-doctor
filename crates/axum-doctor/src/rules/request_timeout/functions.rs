@@ -8,8 +8,8 @@ use syn::visit::Visit;
 use syn::{Block, ImplItem, Item, ItemFn, Path, Signature, TraitItem, Type};
 use web_doctor_core::rust_rules::is_test_only;
 
-use crate::model::{ProjectSnapshot, SourceFile, SourceSpan, UseImport};
-use crate::route_index::{candidate_paths, FunctionSymbolIndex, FunctionSymbolKey};
+use crate::model::{ProjectSnapshot, SourceFile, SourceSpan, UseImport, Visibility};
+use crate::route_index::{candidate_paths, Caller, FunctionSymbolIndex, FunctionSymbolKey};
 use crate::rules::production::production_files;
 
 use crate::source_index::collect_use_tree;
@@ -27,6 +27,16 @@ pub(super) struct Function<'p> {
     imports: Vec<LocalImport>,
     nested: BTreeSet<String>,
     enclosing: Option<usize>,
+}
+
+impl Function<'_> {
+    fn position(&self) -> Caller<'_> {
+        Caller {
+            package: &self.file.package,
+            module: &self.module,
+            test_only: false,
+        }
+    }
 }
 
 struct LocalImport {
@@ -211,13 +221,7 @@ impl<'p> FunctionIndex<'p> {
             }
         }
         let canonical = self.canonical_path(caller, path);
-        let name = canonical.last()?;
-        if !self.names.contains(name) {
-            return None;
-        }
-        let key = self
-            .symbols
-            .resolve_function(&caller.file.package, &caller.module, &canonical);
+        let key = self.symbols.resolve_function(caller.position(), &canonical);
         if let Some(id) = key.and_then(|key| self.free.get(&key)) {
             return Some(*id);
         }
@@ -242,7 +246,7 @@ impl<'p> FunctionIndex<'p> {
         }
         let is_function = |path: &[String]| {
             self.symbols
-                .resolve_function(&caller.file.package, &caller.module, path)
+                .resolve_function(caller.position(), path)
                 .is_some()
         };
         targets
@@ -361,7 +365,7 @@ impl<'p> Visit<'p> for LocalItems<'p> {
                     &item.tree,
                     &mut Vec::new(),
                     &[],
-                    false,
+                    &Visibility::Private,
                     false,
                     SourceSpan::new(self.file.relative_path.clone(), 1, 1),
                     &mut imports,

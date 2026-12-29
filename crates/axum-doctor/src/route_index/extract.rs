@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use proc_macro2::Span;
 use syn::spanned::Spanned;
 use syn::{Expr, ExprCall, ExprMethodCall, ExprPath, Item, ItemFn, Stmt};
+use web_doctor_core::rust_rules::is_test_only;
 
 use crate::config::DoctorConfig;
 use crate::model::{Confidence, SourceFile, SourceSpan, UnresolvedRouteReferenceKind};
@@ -17,7 +18,7 @@ use super::paths::{
     method_span, path_segments, qualified_function_key, registers_routes_macro, route_path_literal,
     router_binding, router_id, span_start,
 };
-use super::symbols::FunctionSymbolIndex;
+use super::symbols::{Caller, FunctionSymbolIndex};
 
 pub(super) fn extract_topology(
     file: &SourceFile,
@@ -103,6 +104,7 @@ impl<'a> FileRouteCollector<'a> {
                 file: self.file,
                 config: self.config,
                 module_path,
+                test_only: is_test_only(&function.attrs),
                 collector: self,
                 env: BTreeMap::new(),
                 candidate_roots: Vec::new(),
@@ -125,11 +127,15 @@ impl<'a> FileRouteCollector<'a> {
     fn resolve_router(
         &mut self,
         module_path: &[String],
+        test_only: bool,
         segments: &[String],
     ) -> Option<RouterSummary> {
-        let (key, _) =
-            self.symbols
-                .resolve_function_path(&self.file.package, module_path, segments)?;
+        let caller = Caller {
+            package: &self.file.package,
+            module: module_path,
+            test_only,
+        };
+        let (key, _) = self.symbols.resolve_function_path(caller, segments)?;
         self.collect_function(&key);
         self.function_routers.get(&key).cloned()
     }
@@ -173,6 +179,7 @@ struct FunctionRouteAnalyzer<'a, 'file> {
     file: &'a SourceFile,
     config: &'a DoctorConfig,
     module_path: Vec<String>,
+    test_only: bool,
     collector: &'a mut FileRouteCollector<'file>,
     env: BTreeMap<String, RouterSummary>,
     candidate_roots: Vec<RouterSummary>,
@@ -302,7 +309,8 @@ impl FunctionRouteAnalyzer<'_, '_> {
             return self.env.get(segments.first()?).cloned();
         }
 
-        self.collector.resolve_router(&self.module_path, &segments)
+        self.collector
+            .resolve_router(&self.module_path, self.test_only, &segments)
     }
 
     fn router_from_function_call(&mut self, call: &ExprCall) -> Option<RouterSummary> {
@@ -313,9 +321,9 @@ impl FunctionRouteAnalyzer<'_, '_> {
             return None;
         };
         let segments = path_segments(&function.path)?;
-        let mut summary = self
-            .collector
-            .resolve_router(&self.module_path, &segments)?;
+        let mut summary =
+            self.collector
+                .resolve_router(&self.module_path, self.test_only, &segments)?;
         self.collector.referenced_router_ids.insert(summary.id);
         let start = span_start(call.span());
         summary.span = self.file.span_at(start.line, start.column + 1);
@@ -330,6 +338,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
             id: router_id(self.file, &source_span),
             package: self.file.package.clone(),
             module_path: self.module_path.clone(),
+            test_only: self.test_only,
             label: None,
             span: source_span,
             operations: Vec::new(),

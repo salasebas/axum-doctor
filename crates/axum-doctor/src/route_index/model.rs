@@ -7,6 +7,7 @@ use crate::model::{
 };
 
 use super::paths::path_segments;
+use super::symbols::Caller;
 
 #[derive(Debug, Default)]
 pub(super) struct ExtractedTopology {
@@ -31,10 +32,21 @@ pub(super) struct RouterSummary {
     pub(super) id: String,
     pub(super) package: String,
     pub(super) module_path: Vec<String>,
+    pub(super) test_only: bool,
     pub(super) label: Option<String>,
     pub(super) span: SourceSpan,
     pub(super) operations: Vec<RouterOperation>,
     pub(super) initial_confidence: Confidence,
+}
+
+impl RouterSummary {
+    pub(super) fn caller(&self) -> Caller<'_> {
+        Caller {
+            package: &self.package,
+            module: &self.module_path,
+            test_only: self.test_only,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

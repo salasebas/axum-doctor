@@ -145,6 +145,7 @@ pub struct SourceFile {
     pub modules: Vec<ModuleDeclaration>,
     pub uses: Vec<UseImport>,
     pub functions: Vec<FunctionInfo>,
+    pub(crate) constants: Vec<ConstantInfo>,
     pub(crate) diagnostic_scopes: Vec<DiagnosticScope>,
     pub(crate) server_lines: Vec<RangeInclusive<usize>>,
     pub overlay_version: Option<String>,
@@ -209,6 +210,8 @@ pub struct ModuleDeclaration {
     #[serde(skip)]
     pub(crate) inline_dir: Utf8PathBuf,
     #[serde(skip)]
+    pub(crate) visibility: Visibility,
+    #[serde(skip)]
     pub(crate) test_only: bool,
 }
 
@@ -233,11 +236,51 @@ pub struct UseImport {
     pub(crate) test_only: bool,
     #[serde(skip)]
     pub(crate) type_only: bool,
+    #[serde(skip)]
+    pub(crate) visibility: Visibility,
 }
 
 impl UseImport {
     pub(crate) fn binds(&self, path: &[String]) -> bool {
         !self.is_glob && path.first() == Some(&self.alias) && (path.len() > 1 || !self.type_only)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum Visibility {
+    Public,
+    Restricted(Vec<String>),
+    #[default]
+    Private,
+}
+
+impl Visibility {
+    pub(crate) fn new(visibility: &syn::Visibility, module: &[String]) -> Self {
+        let restricted = match visibility {
+            syn::Visibility::Public(_) => return Self::Public,
+            syn::Visibility::Inherited => return Self::Private,
+            syn::Visibility::Restricted(restricted) => restricted,
+        };
+        let mut scope = module.to_vec();
+        for segment in &restricted.path.segments {
+            match segment.ident.to_string().as_str() {
+                "crate" => scope.clear(),
+                "self" => {}
+                "super" => {
+                    scope.pop();
+                }
+                name => scope.push(name.to_owned()),
+            }
+        }
+        Self::Restricted(scope)
+    }
+
+    pub(crate) fn reaches(&self, module: &[String], owner: &[String]) -> bool {
+        match self {
+            Self::Public => true,
+            Self::Restricted(scope) => module.starts_with(scope),
+            Self::Private => module.starts_with(owner),
+        }
     }
 }
 
@@ -252,6 +295,17 @@ pub struct FunctionInfo {
     pub body: String,
     pub signature: String,
     pub is_handler: bool,
+    #[serde(skip)]
+    pub(crate) visibility: Visibility,
+    #[serde(skip)]
+    pub(crate) test_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ConstantInfo {
+    pub(crate) name: String,
+    pub(crate) module_path: Vec<String>,
+    pub(crate) test_only: bool,
 }
 
 #[cfg(feature = "unstable-api")]

@@ -1,10 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use camino::Utf8PathBuf;
+use web_doctor_core::rust_rules::is_test_only;
 
-use crate::model::{Confidence, SourceIndex, UseImport};
+use crate::model::{
+    Confidence, ConstantInfo, ModuleDeclaration, SourceFile, SourceIndex, UseImport, Visibility,
+};
 
 use super::model::{FunctionSymbolKey, HandlerReference};
+use super::names::{Module, NameResolver};
 use super::paths::candidate_paths;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,47 +18,100 @@ pub(super) struct HandlerResolution {
     pub(super) confidence: Confidence,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Caller<'a> {
+    pub(crate) package: &'a str,
+    pub(crate) module: &'a [String],
+    pub(crate) test_only: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct ModuleScope {
+    pub(super) functions: Vec<FunctionSymbol>,
+    pub(super) constants: Vec<(Utf8PathBuf, ConstantInfo)>,
+    pub(super) imports: Vec<UseImport>,
+    pub(super) modules: Vec<ModuleDeclaration>,
+    is_test: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FunctionSymbolIndex {
-    symbols: Vec<FunctionSymbol>,
-    imports: Vec<IndexedUseImport>,
+    packages: BTreeMap<String, BTreeMap<Vec<String>, ModuleScope>>,
     packages_by_crate: BTreeMap<String, String>,
 }
 
 impl FunctionSymbolIndex {
     pub(crate) fn new(source_index: &SourceIndex) -> Self {
-        let symbols = source_index
-            .files
-            .iter()
-            .flat_map(|file| {
-                file.functions.iter().map(|function| {
-                    let mut qualified_path = function.module_path.clone();
-                    qualified_path.push(function.name.clone());
-                    FunctionSymbol {
-                        package: file.package.clone(),
-                        qualified_path,
-                        file: file.relative_path.clone(),
-                        start_line: function.start_line,
-                        name: function.name.clone(),
-                    }
-                })
-            })
-            .collect();
-        let imports = source_index
-            .files
-            .iter()
-            .flat_map(|file| {
-                file.uses.iter().cloned().map(|import| IndexedUseImport {
+        let mut packages = BTreeMap::<_, BTreeMap<_, ModuleScope>>::new();
+        for file in &source_index.files {
+            let modules = packages.entry(file.package.clone()).or_default();
+            modules.entry(file.module_path.clone()).or_default().is_test |= is_test_file(file);
+            for function in &file.functions {
+                let mut qualified_path = function.module_path.clone();
+                qualified_path.push(function.name.clone());
+                let symbol = FunctionSymbol {
                     package: file.package.clone(),
-                    import,
-                })
-            })
-            .collect();
+                    qualified_path,
+                    file: file.relative_path.clone(),
+                    start_line: function.start_line,
+                    name: function.name.clone(),
+                    visibility: function.visibility.clone(),
+                    test_only: function.test_only,
+                };
+                let module = modules.entry(function.module_path.clone()).or_default();
+                module.functions.push(symbol);
+            }
+            for constant in &file.constants {
+                let module = modules.entry(constant.module_path.clone()).or_default();
+                let constant = (file.relative_path.clone(), constant.clone());
+                module.constants.push(constant);
+            }
+            for import in &file.uses {
+                let module = modules.entry(import.module_path.clone()).or_default();
+                module.imports.push(import.clone());
+            }
+            for declaration in &file.modules {
+                let path = &declaration.module_path;
+                modules.entry(path.clone()).or_default();
+                let parent = path[..path.len().saturating_sub(1)].to_vec();
+                let module = modules.entry(parent).or_default();
+                module.modules.push(declaration.clone());
+            }
+        }
+        for modules in packages.values_mut() {
+            let mut only_in_tests = BTreeMap::new();
+            for declaration in modules.values().flat_map(|module| &module.modules) {
+                *only_in_tests
+                    .entry(declaration.module_path.clone())
+                    .or_insert(true) &= declaration.test_only;
+            }
+            for (path, only_in_tests) in only_in_tests {
+                modules.entry(path).or_default().is_test |= only_in_tests;
+            }
+        }
         Self {
-            symbols,
-            imports,
+            packages,
             packages_by_crate: BTreeMap::new(),
         }
+    }
+
+    pub(super) fn module(&self, module: Module<'_>) -> Option<&ModuleScope> {
+        self.packages.get(module.package)?.get(module.path)
+    }
+
+    pub(super) fn child<'a>(&'a self, parent: Module<'_>, name: &str) -> Option<Module<'a>> {
+        let (package, modules) = self.packages.get_key_value(parent.package)?;
+        let path = [parent.path, &[name.to_owned()]].concat();
+        let (path, _) = modules.get_key_value(&path)?;
+        Some(Module { package, path })
+    }
+
+    fn is_test_module(&self, module: Module<'_>) -> bool {
+        (0..=module.path.len()).any(|end| {
+            let path = &module.path[..end];
+            self.module(Module { path, ..module })
+                .is_some_and(|module| module.is_test)
+        })
     }
 
     pub(crate) fn with_crates(mut self, packages_by_crate: BTreeMap<String, String>) -> Self {
@@ -68,11 +125,10 @@ impl FunctionSymbolIndex {
 
     pub(super) fn resolve(
         &self,
-        package: &str,
-        current_module: &[String],
+        caller: Caller<'_>,
         handler: &HandlerReference,
     ) -> HandlerResolution {
-        let matches = self.resolve_segments(package, current_module, &handler.segments);
+        let matches = self.resolve_segments(caller, &handler.segments);
 
         if matches.len() == 1 {
             let resolved = &matches[0];
@@ -86,9 +142,12 @@ impl FunctionSymbolIndex {
         if matches.is_empty() && handler.is_bare() {
             let mut bare_matches = Vec::new();
             for symbol in self
-                .symbols
-                .iter()
-                .filter(|symbol| symbol.package == package && symbol.name == handler.display_name)
+                .packages
+                .get(caller.package)
+                .into_iter()
+                .flat_map(BTreeMap::values)
+                .flat_map(|module| &module.functions)
+                .filter(|symbol| symbol.name == handler.display_name)
             {
                 push_unique_symbol(&mut bare_matches, symbol);
             }
@@ -112,11 +171,10 @@ impl FunctionSymbolIndex {
 
     pub(super) fn resolve_function_path(
         &self,
-        package: &str,
-        current_module: &[String],
+        caller: Caller<'_>,
         segments: &[String],
     ) -> Option<(String, Confidence)> {
-        let matches = self.resolve_segments(package, current_module, segments);
+        let matches = self.resolve_segments(caller, segments);
         (matches.len() == 1).then(|| {
             let resolved = &matches[0];
             (resolved.symbol.qualified_name(), resolved.confidence)
@@ -125,14 +183,10 @@ impl FunctionSymbolIndex {
 
     pub(crate) fn resolve_function(
         &self,
-        package: &str,
-        current_module: &[String],
+        caller: Caller<'_>,
         segments: &[String],
     ) -> Option<FunctionSymbolKey> {
-        match self
-            .resolve_segments(package, current_module, segments)
-            .as_slice()
-        {
+        match self.resolve_segments(caller, segments).as_slice() {
             [resolved] => Some(resolved.symbol.key()),
             _ => None,
         }
@@ -140,74 +194,62 @@ impl FunctionSymbolIndex {
 
     fn resolve_segments<'a>(
         &'a self,
-        package: &str,
-        current_module: &[String],
-        segments: &[String],
+        caller: Caller<'a>,
+        segments: &'a [String],
     ) -> Vec<ResolvedFunctionSymbol<'a>> {
-        let direct = self.search_segments(package, current_module, segments, false);
-        if direct.is_empty() {
-            self.search_segments(package, current_module, segments, true)
-        } else {
-            direct
+        let module = Module {
+            package: caller.package,
+            path: caller.module,
+        };
+        let in_tests = caller.test_only || self.is_test_module(module);
+        let mut names = NameResolver::new(self, in_tests);
+        let mut matches = self.search_segments(module, segments, in_tests);
+        if matches.is_empty() {
+            let function = names.function(module, segments);
+            return function
+                .map(|(symbol, confidence)| ResolvedFunctionSymbol { symbol, confidence })
+                .into_iter()
+                .collect();
         }
+        if let [name] = segments {
+            for (symbol, confidence) in names.functions_from_globs(module, name) {
+                push_resolved_symbol(&mut matches, symbol, confidence);
+            }
+        }
+        matches
     }
 
     fn search_segments<'a>(
         &'a self,
-        package: &str,
-        current_module: &[String],
+        module: Module<'_>,
         segments: &[String],
-        follows_modules: bool,
+        in_tests: bool,
     ) -> Vec<ResolvedFunctionSymbol<'a>> {
         let mut matches = Vec::new();
-        let search = Search {
-            confidence: Confidence::High,
-            follows_modules,
-            is_root_guess: false,
-            depth: 0,
-        };
-        self.push_resolved_path(package, current_module, segments, search, &mut matches);
-
-        let Some(first) = segments.first() else {
-            return matches;
-        };
-
-        for IndexedUseImport { import, .. } in self.imports.iter().filter(|import| {
-            import.package == package && import.import.module_path == current_module
-        }) {
-            let (confidence, rest) = if import.is_glob && segments.len() == 1 {
-                (Confidence::Medium, std::slice::from_ref(first))
-            } else if import.binds(segments) {
-                (Confidence::High, &segments[1..])
-            } else {
-                continue;
-            };
-            let target = [import.target.as_slice(), rest].concat();
-            let search = Search {
-                confidence,
-                ..search
-            };
-            self.push_resolved_path(package, current_module, &target, search, &mut matches);
+        let search = Search { in_tests, depth: 0 };
+        self.push_resolved_path(module, segments, search, &mut matches);
+        for import in self
+            .module(module)
+            .into_iter()
+            .flat_map(|scope| &scope.imports)
+        {
+            if import.binds(segments) && (in_tests || !import.test_only) {
+                let target = [import.target.as_slice(), &segments[1..]].concat();
+                self.push_resolved_path(module, &target, search, &mut matches);
+            }
         }
-
         matches
     }
 
     fn push_resolved_path<'a>(
         &'a self,
-        package: &str,
-        module: &[String],
+        module: Module<'_>,
         segments: &[String],
         search: Search,
         matches: &mut Vec<ResolvedFunctionSymbol<'a>>,
     ) {
-        let candidates = candidate_paths(module, segments);
-        for (candidate, is_root_guess) in candidates.iter().zip([false, true]) {
-            let search = Search {
-                is_root_guess,
-                ..search
-            };
-            self.push_resolved_qualified_path(package, candidate, search, matches);
+        for candidate in candidate_paths(module.path, segments) {
+            self.push_resolved_qualified_path(module.package, &candidate, search, matches);
         }
     }
 
@@ -221,17 +263,7 @@ impl FunctionSymbolIndex {
         if search.depth > 8 {
             return;
         }
-
-        for symbol in self
-            .symbols
-            .iter()
-            .filter(|symbol| symbol.package == package && symbol.qualified_path == qualified_path)
-        {
-            push_resolved_symbol(matches, symbol, search.confidence);
-        }
-
         let next = Search {
-            is_root_guess: false,
             depth: search.depth + 1,
             ..search
         };
@@ -241,58 +273,38 @@ impl FunctionSymbolIndex {
             }
         }
 
-        for (module, targets) in self.reexport_targets(package, qualified_path) {
-            let rest = &qualified_path[module.len() + 1..];
-            let follows_module =
-                search.follows_modules && !search.is_root_guess && targets.len() == 1;
-            if !rest.is_empty() && !follows_module {
-                continue;
-            }
-            for target in targets {
-                let path = [target, rest].concat();
-                self.push_resolved_path(package, module, &path, next, matches);
+        let Some((name, path)) = qualified_path.split_last() else {
+            return;
+        };
+        let module = Module { package, path };
+        let Some(scope) = self.module(module) else {
+            return;
+        };
+        if self.is_test_module(module) && !search.in_tests {
+            return;
+        }
+        for symbol in &scope.functions {
+            if symbol.name == *name && (search.in_tests || !symbol.test_only) {
+                push_resolved_symbol(matches, symbol, Confidence::High);
             }
         }
-    }
-
-    fn reexport_targets(
-        &self,
-        package: &str,
-        path: &[String],
-    ) -> BTreeMap<&[String], BTreeSet<&[String]>> {
-        let mut targets = BTreeMap::<_, BTreeSet<_>>::new();
-        for IndexedUseImport { import, .. } in self
+        let targets = scope
             .imports
             .iter()
-            .filter(|indexed| indexed.import.is_public && indexed.package == package)
-        {
-            let module = import.module_path.as_slice();
-            if path
-                .strip_prefix(module)
-                .is_some_and(|path| import.binds(path))
-            {
-                targets
-                    .entry(module)
-                    .or_default()
-                    .insert(import.target.as_slice());
-            }
+            .filter(|import| import.is_public && (search.in_tests || !import.test_only))
+            .filter(|import| import.binds(std::slice::from_ref(name)))
+            .map(|import| import.target.as_slice())
+            .collect::<BTreeSet<_>>();
+        for target in targets {
+            self.push_resolved_path(module, target, next, matches);
         }
-        targets
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 struct Search {
-    confidence: Confidence,
-    follows_modules: bool,
-    is_root_guess: bool,
+    in_tests: bool,
     depth: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct IndexedUseImport {
-    package: String,
-    import: UseImport,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -302,12 +314,14 @@ struct ResolvedFunctionSymbol<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct FunctionSymbol {
+pub(super) struct FunctionSymbol {
     package: String,
     qualified_path: Vec<String>,
-    file: Utf8PathBuf,
+    pub(super) file: Utf8PathBuf,
     start_line: usize,
-    name: String,
+    pub(super) name: String,
+    pub(super) visibility: Visibility,
+    pub(super) test_only: bool,
 }
 
 impl FunctionSymbol {
@@ -353,4 +367,9 @@ fn same_symbol(left: &FunctionSymbol, right: &FunctionSymbol) -> bool {
         && left.file == right.file
         && left.start_line == right.start_line
         && left.name == right.name
+}
+
+fn is_test_file(file: &SourceFile) -> bool {
+    let syntax = file.syntax.as_ref();
+    !file.module_path.is_empty() && syntax.is_ok_and(|syntax| is_test_only(&syntax.attrs))
 }
