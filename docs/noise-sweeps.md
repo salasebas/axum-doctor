@@ -1,76 +1,82 @@
-# Manual Noise Sweeps
+# Benchmark Axum applications
 
-## Purpose
+Run this command from a clean checkout with Git, stable Rust, Python 3.11 or
+later, and network access.
 
-A noise sweep runs `axum-doctor` against real public Axum repositories and
-asks whether each diagnostic is useful. It is a human review of default-rule
-quality, not a compilation check or an automated release gate.
-
-## Corpus
-
-Use this minimum 0.1.0 corpus:
-
-- `tokio-rs/axum`
-- `launchbadge/realworld-axum-sqlx`
-- `sheroz/axum-rest-api-sample`
-- `JoeyMckenzie/realworld-rust-axum-sqlx`
-- `Riktastic/Axium`
-
-The fallback repositories are:
-
-- `tanakh/axum-yew-shuttle-realworld-example-app`
-- `jeremychone-channel/rust-axum-course`
-
-An analyzable manifest from a fallback repository replaces an unavailable
-minimum-corpus repository. Separately, `tokio-rs/axum`'s `examples/todos`
-manifest is an additional application-style example, not a replacement for one
-of the five repositories. Record the selected manifests in the sanitized
-summary.
-
-## Artifacts
-
-Clone repositories outside the axum-doctor checkout, for example under
-`${TMPDIR:-/tmp}/axum-doctor-noise-sweep/repos`, so Cargo does not associate
-their manifests with the axum-doctor workspace. Keep raw reports and triage
-sidecars under the ignored `.tmp/axum-doctor-noise-sweep/` directory.
-
-Committed documentation may contain only sanitized summaries and
-fixture-derived lessons. Do not commit cloned repositories, raw reports, or
-triage sidecars.
-
-## Run
-
-For each selected repository, write its report to the ignored artifact path:
-
-```bash
-repo_root="${TMPDIR:-/tmp}/axum-doctor-noise-sweep/repos"
-cargo run -p axum-doctor --bin cargo-axum-doctor -- check \
-  --manifest-path "$repo_root/<slug>/Cargo.toml" \
-  --profile prod \
-  --format json \
-  --fail-on off \
-  --output .tmp/axum-doctor-noise-sweep/reports/<slug>.json
+```sh
+python3 benchmarks/run.py
 ```
 
-Classify every diagnostic as one of:
+[The manifest](../benchmarks/projects.json) pins the repository, commit,
+license, Cargo manifest, and profile for each application. All five projects
+are public, unarchived, and active in December 2026. The Rust project
+maintains the first two services.
 
-- `true_positive`
-- `false_positive`
-- `technically_true_but_noisy`
+| Application | Why include it | Production example | Tracked Rust files |
+| --- | --- | --- | ---: |
+| crates.io | Package publishing and downloads | [Rust registry](https://crates.io/) | 546 |
+| docs.rs | Documentation delivery behind a CDN | [Rust infrastructure report](https://blog.rust-lang.org/inside-rust/2026/01/13/infrastructure-team-q4-2025-recap-and-q1-2026-plan/#crates-io-index-and-docs-rs-served-via-fastly) | 303 |
+| Atuin | History sync across devices | [Hosted sync API](https://docs.atuin.sh/latest/reference/sync/) | 1,145 |
+| Chroma | Database with multiple Axum packages | [Mintlify search](https://www.trychroma.com/customers/mintlify-case-study) | 762 |
+| Kanidm | Identity server with a large route set | [Hackeriet member sign-in](https://wiki.hackeriet.no/infra/services/hacker-id) | 469 |
 
-## Decisions
+The benchmark scans source code locally. It sends no traffic to these services.
+The CLI selects packages with a direct Axum dependency.
+The default paths miss Chroma's `rust/frontend/src` and Kanidm's `server/core/src`.
+With zero source files scanned, the CLI still reports four diagnostics for
+Chroma and none for Kanidm. The [benchmark configuration](../benchmarks/paths.toml)
+includes nested `src` directories and disables Git exclusions so local settings
+cannot hide tracked sources. The default rules stay unchanged.
 
-False positives require detection fixes and strict fixtures. A diagnostic that
-is technically true but noisy should be lowered, made configurable,
-documented, or split only when the sweep justifies the change. True positives
-should remain enabled.
+## Read the results
 
-Every code calibration from a sweep must add a strict fixture with
-`allow_extra_diagnostics: false`, unless the maintainer records why a fixture
-is impossible.
+The script builds the release binary once. For each temporary checkout outside
+this repository, it runs [Cargo metadata](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html)
+with `--locked` and warms up the CLI once. It then times five sequential
+`check --profile prod --locked --offline --fail-on off` runs. Each time
+includes the CLI's offline Cargo metadata calls and JSON output.
+Build time, downloads, warmup, and report comparison are excluded.
 
-## Sensitive Findings
+Open the printed `.tmp/benchmark-*/` directory. Each project has five JSON
+reports. A failed command, zero scanned files, or any difference in the
+diagnostics stops the benchmark with a nonzero exit. Only a complete run
+writes `summary.json` with the tool commit, environment, pins, file counts,
+individual times, medians, and counts by observed rule and severity. Its `elapsed_ms`
+includes setup and all projects.
 
-Never copy secret values into reports, triage, fixtures, or committed
-documentation. Refer only to the file, line, and credential type. When a real
-secret is found, recommend that its owner rotate it.
+## Baseline
+
+On 2026-12-29 UTC, we ran `cb3a02c76e23bbf2b628bbc479c15014719284b7`
+twice on an 18-core Apple M5 Pro with macOS 26.7.3 and Cargo 1.100.1.
+With cached dependencies, the script took 79.37 s from a clean checkout
+and 61.40 s with the binary already built. Initial one-minute load averages
+were 5.99 and 15.48. Cargo reported cache lock waits during the second run.
+Use the times as local observations only.
+
+Each median covers five scans. The range covers all ten. Both runs produced
+identical diagnostics for each application. Counts represent one scan.
+
+| Application | Files scanned | Median 1 (ms) | Median 2 (ms) | Range (ms) | Errors | Warnings | Info | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| crates.io | 503 | 2,102 | 1,634 | 1,294 to 2,292 | 14 | 15 | 83 | 112 |
+| docs.rs | 47 | 705 | 831 | 641 to 920 | 3 | 6 | 4 | 13 |
+| Atuin | 36 | 573 | 935 | 536 to 1,175 | 0 | 6 | 3 | 9 |
+| Chroma | 102 | 2,851 | 852 | 805 to 3,316 | 4 | 35 | 8 | 47 |
+| Kanidm | 60 | 1,551 | 1,299 | 1,286 to 2,151 | 2 | 91 | 41 | 134 |
+
+No critical findings appeared. Two rules account for 224 of 315 diagnostics.
+`AXD4003` produced 138 and `AXD9001` produced 86, including 83 in Kanidm.
+`AXD7003` accounts for 16 of 23 errors. These findings still need review.
+
+## Review the diagnostics
+
+Classify each finding as `true_positive`, `false_positive`, or
+`technically_true_but_noisy`. Counts alone cannot establish rule quality.
+Keep raw reports, clones, and triage notes out of Git. Share only sanitized
+counts and fixture-derived lessons. For suspected credentials, record only
+the file, line, and credential type. Recommend rotation for confirmed leaks.
+
+Keep useful rules enabled. Fix false positives and add strict fixtures.
+For noisy findings, consider adjusting severity, configuration, or guidance.
+Every rule change needs a fixture with `allow_extra_diagnostics: false`
+unless the maintainer records why a fixture is impossible.
