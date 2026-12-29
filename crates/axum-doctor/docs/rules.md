@@ -17,7 +17,9 @@ cargo axum-doctor explain AXD3005 --format json
 
 Both commands show whether a rule is on by default. In JSON the field is
 `enabled_by_default`. The `rules` command returns an array. The `explain`
-command returns the matching object.
+command returns the matching object for an active rule. For a
+[retired ID](#retired-ids), it returns `id`, `retired: true`, and the
+historical `explanation`.
 
 The MVP includes project, runtime, router, middleware, observability, database,
 HTTP client, config, error handling, security, deployment, and dependency

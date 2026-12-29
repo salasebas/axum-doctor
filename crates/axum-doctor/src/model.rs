@@ -35,7 +35,6 @@ pub struct WorkspaceInfo {
     pub packages: Vec<PackageInfo>,
     pub selected_packages: Vec<String>,
     pub cargo_lock_exists: bool,
-    pub workspace_resolver: Option<String>,
 }
 
 impl WorkspaceInfo {

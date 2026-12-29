@@ -1,4 +1,5 @@
 use crate::model::{SourceFile, Suppression};
+use crate::rules::retired_rule;
 
 pub(super) fn parse_suppressions(file: &SourceFile) -> Vec<Suppression> {
     let mut suppressions = Vec::new();
@@ -258,14 +259,16 @@ fn raw_string_hashes_close(bytes: &[u8], quote_index: usize, hash_count: usize) 
 }
 
 fn parse_rule_and_reason(rest: &str) -> Option<(String, Option<String>)> {
-    let mut parts = rest.split_whitespace();
-    let rule_id = parts.next()?.to_string();
+    let rule_id = rest.split_whitespace().next()?;
+    if retired_rule(rule_id).is_some() {
+        return None;
+    }
     let reason = rest
         .split("reason=")
         .nth(1)
         .map(|value| value.trim().trim_matches('"').to_string())
         .filter(|value| !value.is_empty());
-    Some((rule_id, reason))
+    Some((rule_id.to_string(), reason))
 }
 
 #[cfg(test)]
