@@ -206,9 +206,18 @@ fn adding_a_debug_call_on_an_accepted_line_reports_the_extra_call() -> TestResul
 
 #[test]
 fn only_server_prints_count_on_a_line_shared_with_a_command() -> TestResult {
-    let before = r#"fn start() { println!("up"); axum::serve(t, app); } fn cli() { println!("result"); }"#;
-    let after = before.replace("axum::serve", r#"eprintln!("ready"); axum::serve"#);
-    assert_new_findings("AXD4003", before, &after, &[1])
+    for before in [
+        r#"fn start() { println!("up"); axum::serve(t, app); } fn cli() { println!("result"); }"#,
+        r#"fn cli() { println!("result"); } async fn handle() { println!("up"); }
+fn app() -> Router { Router::new().route("/", get(handle)) }"#,
+    ] {
+        let after = before.replace(
+            r#"println!("up");"#,
+            r#"println!("up"); eprintln!("ready");"#,
+        );
+        assert_new_findings("AXD4003", before, &after, &[1])?;
+    }
+    Ok(())
 }
 
 #[test]

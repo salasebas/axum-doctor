@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 
 use camino::Utf8Path;
+use syn::spanned::Spanned;
 use web_doctor_core::rust_rules::{
     dbg_macro, debug_prints, docker_debug_build, docker_latest, duplicate_runtime_crates,
     hardcoded_bind, hardcoded_secret,
@@ -163,7 +164,7 @@ fn debug_macros_are_reported_only_where_production_code_invokes_them(
 }
 
 #[test]
-fn prints_are_reported_only_on_the_lines_the_analyzer_marks_as_server_code(
+fn prints_are_reported_only_in_the_ranges_the_analyzer_marks_as_server_code(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let rule = metadata(debug_prints::spec("PRINT"));
     let file = source(
@@ -181,7 +182,8 @@ fn serve() {
     );
     let syntax = syn::parse_file(file.text)?;
     assert!(debug_prints::check(&rule, file, &syntax, &[]).is_empty());
-    let findings = debug_prints::check(&rule, file, &syntax, &[4..=5, 6..=11]);
+    let server = syntax.items[1].span();
+    let findings = debug_prints::check(&rule, file, &syntax, &[server.start()..server.end()]);
     assert_eq!(
         findings.into_iter().map(|d| d.span).collect::<Vec<_>>(),
         [(5, 5), (5, 28), (6, 5)]

@@ -8,7 +8,7 @@ use syn::visit::Visit;
 use syn::UseTree;
 use web_doctor_core::rust_rules::is_test_only;
 
-use super::server_code::server_lines;
+use super::server_code::server_ranges;
 use crate::cache::stable_hash;
 use crate::model::{
     ConstantInfo, FileOverlay, FunctionInfo, ModuleDeclaration, ModuleKind, PackageInfo,
@@ -42,11 +42,11 @@ pub(super) fn read_source_file(
         reason = "the source index owns the only parse of each file"
     )]
     let syntax = syn::parse_file(&text);
-    let (facts, server_lines) = match &syntax {
+    let (facts, server_ranges) = match &syntax {
         Ok(file) => {
             let facts = collect_source_facts(&text, file, &relative_path, &module_path);
-            let server_lines = server_lines(file, &module_path, &facts.uses);
-            (facts, server_lines)
+            let server_ranges = server_ranges(file, &module_path, &facts.uses);
+            (facts, server_ranges)
         }
         Err(_) => (SourceFacts::default(), Vec::new()),
     };
@@ -63,7 +63,7 @@ pub(super) fn read_source_file(
         functions: facts.functions,
         constants: facts.constants,
         diagnostic_scopes: facts.diagnostic_scopes,
-        server_lines,
+        server_ranges,
         overlay_version,
         content_hash,
     })
@@ -125,9 +125,9 @@ impl SourceCollector<'_> {
 impl<'ast> Visit<'ast> for SourceCollector<'_> {
     fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
         let span = function.span();
-        let block_span = function.block.span();
-        let start = span_start(span).line.max(1);
-        let end = span_end(block_span).line.max(start);
+        let range = span.start()..span.end();
+        let start = range.start.line;
+        let end = range.end.line;
         let body = line_range(self.text, start, end);
         let signature = line_range(self.text, start, start)
             .split('{')
@@ -140,8 +140,7 @@ impl<'ast> Visit<'ast> for SourceCollector<'_> {
             name: function.sig.ident.to_string(),
             module_path: self.module_path.clone(),
             is_async: function.sig.asyncness.is_some(),
-            start_line: start,
-            end_line: end,
+            range,
             body,
             signature,
             is_handler: false,
@@ -374,10 +373,6 @@ fn file_module_path(relative_path: &Utf8Path) -> Vec<String> {
 
 fn span_start(span: Span) -> proc_macro2::LineColumn {
     span.start()
-}
-
-fn span_end(span: Span) -> proc_macro2::LineColumn {
-    span.end()
 }
 
 fn line_range(text: &str, start: usize, end: usize) -> String {

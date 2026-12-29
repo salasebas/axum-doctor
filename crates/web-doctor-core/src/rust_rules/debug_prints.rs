@@ -1,4 +1,6 @@
-use std::ops::RangeInclusive;
+use std::ops::Range;
+
+use proc_macro2::LineColumn;
 
 use super::{macro_calls, Source};
 use crate::{Category, Confidence, Diagnostic, RuleMetadata, RuleMetadataSpec, Severity};
@@ -17,21 +19,21 @@ pub const fn spec(id: &'static str) -> RuleMetadataSpec {
     }
 }
 
-/// Reports prints on the one-based lines that the analyzer knows run in a
-/// server. Prints elsewhere may be intentional command output.
+/// Reports prints whose start falls in a server code range. Each range runs
+/// from a syntax span's start up to, but excluding, its end.
 #[must_use]
 pub fn check<M>(
     metadata: &RuleMetadata<M>,
     file: Source<'_>,
     syntax: &syn::File,
-    server_lines: &[RangeInclusive<usize>],
+    server_ranges: &[Range<LineColumn>],
 ) -> Vec<Diagnostic> {
-    if server_lines.is_empty() {
+    if server_ranges.is_empty() {
         return Vec::new();
     }
     macro_calls::production_calls(file, syntax, &["println", "eprintln"])
         .into_iter()
-        .filter(|(line, _)| server_lines.iter().any(|lines| lines.contains(line)))
+        .filter(|position| server_ranges.iter().any(|range| range.contains(position)))
         .map(|position| {
             macro_calls::diagnostic(metadata, file, position)
                 .message("Server code logs with `println!` or `eprintln!`.")

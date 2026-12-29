@@ -1,4 +1,4 @@
-use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, LineColumn, Span, TokenStream, TokenTree};
 use syn::parse::{Parse, ParseStream, Parser};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
@@ -20,7 +20,7 @@ pub(super) fn production_calls(
     file: Source<'_>,
     syntax: &syn::File,
     names: &[&str],
-) -> Vec<(usize, usize)> {
+) -> Vec<LineColumn> {
     if !names.iter().any(|name| file.text.contains(name)) {
         return Vec::new();
     }
@@ -34,18 +34,17 @@ pub(super) fn production_calls(
         .spans
         .into_iter()
         .filter(|span| !test_code.contains(*span))
-        .map(|span| {
-            let start = span.start();
-            (start.line, start.column + 1)
-        })
+        .map(|span| span.start())
         .collect()
 }
 
 pub(super) fn diagnostic<M>(
     metadata: &RuleMetadata<M>,
     file: Source<'_>,
-    (line, column): (usize, usize),
+    position: LineColumn,
 ) -> DiagnosticBuilder {
+    let line = position.line;
+    let column = position.column + 1;
     let text = file.text.lines().nth(line - 1).unwrap_or_default();
     metadata
         .diagnostic_builder()
