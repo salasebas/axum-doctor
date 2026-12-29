@@ -2016,7 +2016,6 @@ max_warnings = {max_warnings}
 format = "json"
 
 [rules]
-AXD0005 = "off"
 AXD2001 = "off"
 AXD2007 = "off"
 AXD3001 = "off"
@@ -2038,7 +2037,6 @@ fail_on = "warn"
 format = "json"
 
 [rules]
-AXD0005 = "off"
 AXD2001 = "off"
 AXD2007 = "off"
 AXD3001 = "off"

@@ -75,6 +75,62 @@ impl Project {
     }
 }
 
+#[test]
+fn retired_ids_leave_active_suppressions_and_baselines_intact() -> TestResult {
+    let project = Project::new(
+        r#"// axum-doctor: ignore AXD1001
+// web-doctor: begin-ignore AXD0002 reason="old policy"
+fn run() {
+    dbg!(1);
+    // web-doctor: ignore AXD4004 reason="intentional"
+    dbg!(2);
+}
+// web-doctor: end-ignore AXD0002
+"#,
+    )?;
+    let root = project.dir.path();
+    fs::write(
+        root.join("axum-doctor.toml"),
+        r#"[rules]
+AXD11002 = "off"
+[rules.AXD0005]
+enabled = true
+severity = "error"
+"#,
+    )?;
+    fs::write(
+        root.join("baseline.json"),
+        r#"{"version":1,"created_at":"unix:0","tool_version":"0.0.1","items":[
+            {"rule_id":"AXD0005","fingerprint":"AXD0005:workspace:workspace:fact-Cargo-toml-workspace-resolver-missing:workspace-resolver-not-configured"},
+            {"rule_id":"AXD4004","fingerprint":"AXD4004:fingerprints:src/lib.rs:symbol-run:dbg-in-production-code"}
+        ]}"#,
+    )?;
+    let output = Command::cargo_bin("cargo-axum-doctor")?
+        .current_dir(root)
+        .args([
+            "check",
+            "--offline",
+            "--baseline",
+            "baseline.json",
+            "--format",
+            "json",
+            "--fail-on",
+            "info",
+        ])
+        .output()?;
+    let stderr = std::str::from_utf8(&output.stderr)?;
+    assert!(output.status.success(), "{stderr}");
+    for id in ["AXD11002", "AXD0005"] {
+        assert_eq!(stderr.matches(id).count(), 1, "{stderr}");
+    }
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(report["diagnostics"], serde_json::json!([]));
+    assert_eq!(report["summary"]["suppressed"], 1);
+    assert_eq!(report["summary"]["baseline_ignored"], 1);
+    assert_eq!(report["summary"]["baseline_stale"], 1);
+    Ok(())
+}
+
 fn lines(report: &ScanReport, rule: &str) -> Vec<usize> {
     report
         .diagnostics

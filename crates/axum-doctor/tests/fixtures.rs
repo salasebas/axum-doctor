@@ -324,6 +324,54 @@ fn missing_lockfile_fixture_expectation_matches() -> Result<(), Box<dyn std::err
 }
 
 #[test]
+fn verbose_scan_lists_only_selected_packages() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/workspace_rule_findings");
+    copy_dir(&fixture, temp.path())?;
+    for args in [&[][..], &["--exclude", "workspace-rule-app-one"]] {
+        let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+            .current_dir(temp.path())
+            .args([
+                "check",
+                "--offline",
+                "--profile",
+                "ci",
+                "--workspace",
+                "--verbose",
+            ])
+            .args(args)
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout)?;
+        assert!(stdout.contains("workspace-rule-app-two"), "{stdout}");
+        assert_eq!(
+            stdout.contains("workspace-rule-app-one"),
+            args.is_empty(),
+            "{stdout}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn retired_ids_are_explainable_but_never_reused() -> Result<(), Box<dyn std::error::Error>> {
+    let catalog = built_in_rule_ids()?;
+    for id in ["AXD0002", "AXD0005", "AXD1001", "AXD11002"] {
+        assert!(!catalog.contains(id), "{id}");
+        let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+            .args(["explain", id])
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        let explanation = String::from_utf8(output.stdout)?;
+        assert!(
+            explanation.contains(id) && explanation.contains("Retired"),
+            "{explanation}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn fixture_inventory_covers_built_in_rule_ids() -> Result<(), Box<dyn std::error::Error>> {
     let fixtures_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     let expected_ids = fixture_expected_rule_ids(&fixtures_root)?;
