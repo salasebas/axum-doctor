@@ -227,6 +227,31 @@ fn a_file_is_test_only_when_only_tests_reach_it_by_any_path() -> TestResult {
 }
 
 #[test]
+fn local_and_explicit_modules_start_in_the_source_directory() -> TestResult {
+    let project = Project::new(
+        &[
+            ("src/lib.rs", "mod foo;"),
+            (
+                "src/foo.rs",
+                r#"
+                #[test] fn check() { mod local { #[path = "x.rs"] mod x; } }
+                #[cfg(test)] #[path = "custom"] mod named { mod y; }
+                mod live { #[path = "x.rs"] mod x; }
+                #[cfg(test)] mod after;
+            "#,
+            ),
+            ("src/local/x.rs", DBG),
+            ("src/custom/y.rs", DBG),
+            ("src/foo/live/x.rs", DBG),
+            ("src/foo/after.rs", DBG),
+        ],
+        &[],
+    )?;
+    assert_eq!(project.findings()?, ["AXD4004 src/foo/live/x.rs:1"]);
+    Ok(())
+}
+
+#[test]
 fn path_attributes_start_from_the_directory_of_the_symlink() -> TestResult {
     let reported = ["AXD4004 shared/admin.rs:1", "AXD4004 src/nested/kid.rs:1"];
     for (attribute, expected) in [("", &reported[..]), ("#[cfg(test)]", &[])] {

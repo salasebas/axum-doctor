@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
+use proc_macro2::Span;
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
@@ -58,16 +59,21 @@ pub(super) fn classify_targets(workspace: &WorkspaceInfo, files: &mut [SourceFil
         let Some(syntax) = file.parsed() else {
             continue;
         };
-        let mut modules = ModuleFiles::default();
+        let Some(parent) = file.path.parent() else {
+            continue;
+        };
+        let mut modules = ModuleFiles {
+            directory: parent.to_owned(),
+            implicit_dir: Some(&directory),
+            declarations: Vec::new(),
+        };
         modules.visit_file(syntax);
-        for (inline_dir, module) in modules.declarations {
-            if let Some((child, dir)) =
-                resolve_module(&by_path, file, &directory, &inline_dir, module)
-            {
+        for (path, span) in modules.declarations {
+            if let Some((child, dir)) = path.resolve(&by_path) {
                 pending.push((
                     child,
                     dir,
-                    if file.test_code.contains(module.ident.span()) {
+                    if file.test_code.contains(span) {
                         SourceTarget::Test
                     } else {
                         kind
@@ -82,7 +88,13 @@ pub(super) fn classify_targets(workspace: &WorkspaceInfo, files: &mut [SourceFil
             origins
                 .get(file.path.as_path())
                 .copied()
-                .unwrap_or(file.target)
+                .unwrap_or_else(|| {
+                    if tests.contains(&(&file.package, &file.relative_path)) {
+                        SourceTarget::Test
+                    } else {
+                        file.target
+                    }
+                })
         })
         .collect();
     for (file, target) in files.iter_mut().zip(targets) {
@@ -90,28 +102,60 @@ pub(super) fn classify_targets(workspace: &WorkspaceInfo, files: &mut [SourceFil
     }
 }
 
-#[derive(Default)]
-struct ModuleFiles<'ast> {
-    inline_dir: Utf8PathBuf,
-    declarations: Vec<(Utf8PathBuf, &'ast syn::ItemMod)>,
+struct ModuleFiles<'dir> {
+    directory: Utf8PathBuf,
+    implicit_dir: Option<&'dir Utf8Path>,
+    declarations: Vec<(ModulePath, Span)>,
 }
 
-impl<'ast> Visit<'ast> for ModuleFiles<'ast> {
+impl<'ast> Visit<'ast> for ModuleFiles<'_> {
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        let implicit_dir = self.implicit_dir.take();
+        syn::visit::visit_block(self, block);
+        self.implicit_dir = implicit_dir;
+    }
+
     fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        let path = match module.attrs.iter().find_map(path_attribute) {
+            Some(path) => ModulePath::Explicit(join_module_path(&self.directory, &path)),
+            None => ModulePath::ByName(
+                self.implicit_dir
+                    .unwrap_or(&self.directory)
+                    .join(module.ident.unraw().to_string()),
+            ),
+        };
         if module.content.is_none() {
-            self.declarations.push((self.inline_dir.clone(), module));
+            self.declarations.push((path, module.ident.span()));
             return;
         }
-        let parent = self.inline_dir.clone();
-        self.inline_dir.push(
-            module
-                .attrs
-                .iter()
-                .find_map(path_attribute)
-                .unwrap_or_else(|| module.ident.unraw().to_string().into()),
-        );
+        let implicit_dir = self.implicit_dir.take();
+        let (ModulePath::Explicit(dir) | ModulePath::ByName(dir)) = path;
+        let parent = std::mem::replace(&mut self.directory, dir);
         syn::visit::visit_item_mod(self, module);
-        self.inline_dir = parent;
+        self.directory = parent;
+        self.implicit_dir = implicit_dir;
+    }
+}
+
+enum ModulePath {
+    Explicit(Utf8PathBuf),
+    ByName(Utf8PathBuf),
+}
+
+impl ModulePath {
+    fn resolve<'a>(
+        self,
+        files: &BTreeMap<&Utf8Path, &'a SourceFile>,
+    ) -> Option<(&'a SourceFile, Utf8PathBuf)> {
+        match self {
+            Self::Explicit(path) => Some((*files.get(path.as_path())?, path.parent()?.to_owned())),
+            Self::ByName(dir) => {
+                let source = files
+                    .get(dir.with_extension("rs").as_path())
+                    .or_else(|| files.get(dir.join("mod.rs").as_path()))?;
+                Some((*source, dir))
+            }
+        }
     }
 }
 
@@ -125,30 +169,6 @@ fn path_attribute(attr: &syn::Attribute) -> Option<Utf8PathBuf> {
         return None;
     };
     meta.path.is_ident("path").then(|| path.value().into())
-}
-
-fn resolve_module<'a>(
-    files: &BTreeMap<&Utf8Path, &'a SourceFile>,
-    file: &SourceFile,
-    directory: &Utf8Path,
-    inline_dir: &Utf8Path,
-    module: &syn::ItemMod,
-) -> Option<(&'a SourceFile, Utf8PathBuf)> {
-    let mut child = join_module_path(directory, inline_dir);
-    if let Some(path) = module.attrs.iter().find_map(path_attribute) {
-        let base = if inline_dir.as_str().is_empty() {
-            file.path.parent()?
-        } else {
-            &child
-        };
-        let child = join_module_path(base, &path);
-        return Some((*files.get(child.as_path())?, child.parent()?.to_owned()));
-    }
-    child.push(module.ident.unraw().to_string());
-    let source = files
-        .get(child.with_extension("rs").as_path())
-        .or_else(|| files.get(child.join("mod.rs").as_path()))?;
-    Some((*source, child))
 }
 
 fn join_module_path(base: &Utf8Path, path: &Utf8Path) -> Utf8PathBuf {
