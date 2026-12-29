@@ -43,8 +43,9 @@ adapter over that core.
 
 Editor mode has the same current limitations as the static scanner: it does not
 expand macros, run rust-analyzer, execute build scripts, or run application
-code. Overlays are parsed as Rust source when possible; parse failures produce
-the same degraded source facts as normal scans.
+code. A file that cannot be parsed, whether an overlay or saved on disk, is
+reported as [`AXD0008`](rules/AXD0008.md) with `info` severity. A severity you
+configure for that rule takes precedence.
 
 ## Introduced-Only CI
 

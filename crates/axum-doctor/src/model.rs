@@ -121,6 +121,12 @@ impl SourceIndex {
             .filter(move |file| file.package == package)
     }
 
+    pub(crate) fn unparsed(&self) -> impl Iterator<Item = (&SourceFile, &syn::Error)> {
+        self.files
+            .iter()
+            .filter_map(|file| Some((file, file.syntax.as_ref().err()?)))
+    }
+
     #[must_use]
     pub fn contains_any(&self, package: &str, needles: &[&str]) -> bool {
         self.package_files(package)

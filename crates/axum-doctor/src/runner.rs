@@ -4,7 +4,7 @@ use std::fs;
 use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::cache::{stable_hash, ROUTE_MODULE_GRAPH_VERSION};
-use crate::config::DoctorConfig;
+use crate::config::{DoctorConfig, RuleSeverity};
 use crate::diagnostic_pipeline::{apply_introduced_only, process_diagnostics};
 use crate::model::{
     DependencyIndex, DoctorReport, FailOn, FileCacheKey, FileOverlay, OutputFormat, Profile,
@@ -13,7 +13,7 @@ use crate::model::{
 use crate::report_schema::JsonReport;
 use crate::route_index::build_route_index;
 use crate::rule::RuleContext;
-use crate::rules::built_in_rules;
+use crate::rules::{built_in_rules, UNPARSED_SOURCE};
 use crate::source_index::build_source_index_with_overlays;
 use crate::workspace::{discover_workspace, DiscoverOptions};
 use crate::{DoctorError, DoctorResult};
@@ -60,39 +60,49 @@ pub fn run(options: &CheckOptions) -> DoctorResult<DoctorReport> {
 
 /// Runs diagnostics for editor integrations using the same scanner and rules as `check`.
 pub fn run_editor(options: &CheckOptions) -> DoctorResult<DoctorReport> {
-    let mut report = run(options)?;
+    let mut report = run_for(options, ScanPurpose::Editor)?.report;
     report.mark_editor();
     Ok(report)
 }
 
 pub(crate) fn run_without_baseline(options: &CheckOptions) -> DoctorResult<DoctorReport> {
-    Ok(run_with_baseline_application(options, BaselineApplication::Disabled)?.report)
+    Ok(run_for(options, ScanPurpose::BaselineMaintenance)?.report)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BaselineApplication {
-    Configured,
-    Disabled,
+enum ScanPurpose {
+    Check,
+    Editor,
+    BaselineMaintenance,
 }
 
 /// Runs diagnostics and returns the resolved config used for the scan.
 pub(crate) fn run_with_config(options: &CheckOptions) -> DoctorResult<CheckRun> {
-    run_with_baseline_application(options, BaselineApplication::Configured)
+    run_for(options, ScanPurpose::Check)
 }
 
-fn run_with_baseline_application(
-    options: &CheckOptions,
-    baseline_application: BaselineApplication,
-) -> DoctorResult<CheckRun> {
-    let (mut snapshot, config) = build_project_snapshot(options)?;
+fn run_for(options: &CheckOptions, purpose: ScanPurpose) -> DoctorResult<CheckRun> {
+    let (mut snapshot, mut config) = build_project_snapshot(options)?;
+    match purpose {
+        ScanPurpose::Check => {}
+        ScanPurpose::Editor => {
+            config
+                .rules
+                .entry(UNPARSED_SOURCE.to_string())
+                .or_default()
+                .severity
+                .get_or_insert(RuleSeverity::Info);
+        }
+        ScanPurpose::BaselineMaintenance => require_every_file_parsed(&snapshot.source_index)?,
+    }
     let registry = built_in_rules();
     let context = RuleContext {
         project: &snapshot,
         config: &config,
     };
     let raw_diagnostics = registry.run(&context);
-    let baseline_path = match baseline_application {
-        BaselineApplication::Configured => {
+    let baseline_path = match purpose {
+        ScanPurpose::Check | ScanPurpose::Editor => {
             if let Some(path) = options.baseline.as_deref() {
                 Some(config.resolve_cli_path(path))
             } else if config.baseline.enabled {
@@ -101,7 +111,7 @@ fn run_with_baseline_application(
                 None
             }
         }
-        BaselineApplication::Disabled => None,
+        ScanPurpose::BaselineMaintenance => None,
     };
     let stats = crate::model::RunStats {
         packages_selected: snapshot.workspace.selected_packages.len(),
@@ -143,6 +153,29 @@ fn run_with_baseline_application(
         config,
         stats,
         empty_packages,
+    })
+}
+
+fn require_every_file_parsed(source_index: &SourceIndex) -> DoctorResult<()> {
+    let files = source_index
+        .unparsed()
+        .map(|(file, error)| {
+            let start = error.span().start();
+            format!(
+                "\n  {}:{}:{}: {error}",
+                file.path,
+                start.line,
+                start.column + 1
+            )
+        })
+        .collect::<String>();
+    if files.is_empty() {
+        return Ok(());
+    }
+    Err(DoctorError::Cli {
+        message: format!(
+            "baseline commands need every source file to parse; fix or exclude these files:{files}"
+        ),
     })
 }
 

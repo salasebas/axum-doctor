@@ -30,6 +30,9 @@ For each selected package with zero eligible Rust files, `check` and `ci` print
 the package name and file count to stderr. This warning leaves diagnostic
 counts, exit thresholds, and JSON and SARIF output unchanged.
 
+A file that cannot be parsed is an [`AXD0008`](rules/AXD0008.md) finding in
+every format. It counts toward the summary and the exit threshold.
+
 `--github-annotations` emits GitHub Actions workflow commands to stderr as an
 additional side channel. It does not replace normal human, JSON, or SARIF output;
 use `--quiet` to suppress normal stdout output when only annotations are needed.

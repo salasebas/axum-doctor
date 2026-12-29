@@ -8,6 +8,7 @@ use crate::model::{
     SourceRange, SourceSpan, Suppression,
 };
 use crate::rule::{built_in_metadata, RuleExecutionMode, RuleMetadata};
+use crate::rules::UNPARSED_SOURCE;
 use web_doctor_core::{DiagnosticPolicy, IntroducedOnlyComparison, ProcessedDiagnostics};
 
 struct ScanContext<'a> {
@@ -26,6 +27,7 @@ pub(crate) fn process_diagnostics(
     baseline: Option<&Baseline>,
     changed_ranges: &[SourceRange],
 ) -> ProcessedDiagnostics {
+    let every_file_parsed = project.source_index.unparsed().next().is_none();
     let scan = ScanContext {
         files: &project.source_index.files,
         workspace_root: &project.workspace.root,
@@ -38,19 +40,25 @@ pub(crate) fn process_diagnostics(
         changed_ranges,
         workspace_root: &project.workspace.root,
     };
-    policy.process(
+    let mut processed = policy.process(
         raw,
         &mut project.source_index.suppressions,
         |diagnostic| stable_fingerprint(diagnostic, &scan),
-        |suppression| Some(unused_suppression_diagnostic(suppression)),
-    )
+        |suppression| every_file_parsed.then(|| unused_suppression_diagnostic(suppression)),
+    );
+    if !every_file_parsed {
+        processed.summary.baseline_stale = 0;
+    }
+    processed
 }
 
 pub(crate) fn apply_introduced_only(
     report: DoctorReport,
     comparison: IntroducedOnlyComparison,
 ) -> DoctorReport {
-    web_doctor_core::apply_introduced_only(report, comparison, diagnostic_has_route_identity)
+    web_doctor_core::apply_introduced_only(report, comparison, |diagnostic| {
+        diagnostic.id == UNPARSED_SOURCE || diagnostic_has_route_identity(diagnostic)
+    })
 }
 
 fn diagnostic_has_route_identity(diagnostic: &Diagnostic) -> bool {
@@ -126,6 +134,9 @@ pub(crate) fn route_anchor(route: &RouteInfo) -> String {
 fn stable_anchor(diagnostic: &Diagnostic, project: &ScanContext<'_>, package: &str) -> String {
     if diagnostic.fingerprint.starts_with(ROUTE_PREFIX) {
         return diagnostic.fingerprint.clone();
+    }
+    if diagnostic.id == UNPARSED_SOURCE {
+        return "file".to_string();
     }
     if let Some((file, span)) = diagnostic.span.as_ref().and_then(|span| {
         source_file_for_span(span, project, Some(package)).map(|file| (file, span))
