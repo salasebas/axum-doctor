@@ -98,7 +98,8 @@ Introduced-only JSON uses `mode = "introduced-only"` and fills `diff` with:
 The primary comparison key is each diagnostic `fingerprint`. The first of
 several identical findings keeps the plain fingerprint. Later ones end in
 `occurrence-2`, `occurrence-3` and so on, in source order. Suppressed findings
-shown by `show_suppressions` end in `suppressed` and are numbered separately.
+shown by `show_suppressions` add `suppressed` before any occurrence suffix and
+are numbered separately.
 
 When an introduced-only run sets `changed_ranges`, findings outside the ranges
 are numbered first, so unchanged code keeps matching the base report. After that
