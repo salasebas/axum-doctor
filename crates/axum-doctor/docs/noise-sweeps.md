@@ -110,7 +110,7 @@ run. It can hide valid findings too.
 
 After the [route registration fix](https://github.com/salasebas/web-doctor/issues/56),
 the five pinned projects produced 14 diagnostics per scan, down from 18
-on `39cb7c5`. Each project produced identical diagnostics across five runs
+on `14d7149`. Each project produced identical diagnostics across five runs
 on each revision. Both revisions scanned the same number of files per project.
 
 - Chroma went from 5 to 4. Counting `route_service` removed its only
