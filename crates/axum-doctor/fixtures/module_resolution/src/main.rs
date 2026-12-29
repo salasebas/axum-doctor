@@ -6,6 +6,7 @@ use axum::{
 mod api;
 mod direct;
 
+pub use crate::api::v1::{self as public_api};
 pub use crate::direct::fallback as public_fallback;
 
 use crate::api::{create_user, list_users as imported_list, nested_health};
@@ -21,5 +22,6 @@ pub fn app() -> Router {
         .route("/local", get(imported_local))
         .route("/detail", get(crate::api::reexported_detail))
         .route("/nested", get(nested_health))
+        .route("/status", get(crate::public_api::status))
         .fallback(public_fallback)
 }

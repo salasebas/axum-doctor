@@ -952,7 +952,7 @@ fn module_index_resolves_imports_reexports_and_duplicate_handlers(
         ..ScanOptions::default()
     })?;
 
-    assert_eq!(snapshot.route_index.routes.len(), 5);
+    assert_eq!(snapshot.route_index.routes.len(), 6);
 
     let users_get = find_route(&snapshot, HttpMethod::Get, "/users")?;
     assert_eq!(
@@ -978,6 +978,12 @@ fn module_index_resolves_imports_reexports_and_duplicate_handlers(
     assert_eq!(
         nested.handler_qualified_path.as_deref(),
         Some("api::users::nested::health")
+    );
+
+    let status = find_route(&snapshot, HttpMethod::Get, "/status")?;
+    assert_eq!(
+        status.handler_qualified_path.as_deref(),
+        Some("api::v1::status")
     );
 
     let fallback = snapshot

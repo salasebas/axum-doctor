@@ -65,7 +65,7 @@ fn diagnostics(root: &Path) -> Result<Vec<Diagnostic>, Box<dyn std::error::Error
 }
 
 fn assert_severities(
-    cases: &[(&str, &str, &[Severity])],
+    cases: &[(&str, impl AsRef<str>, &[Severity])],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut files = Vec::new();
     let mut root = String::new();
@@ -73,7 +73,7 @@ fn assert_severities(
         root.push_str(&format!("mod case_{index};\n"));
         files.push((
             format!("src/case_{index}.rs"),
-            format!("{IMPORTS}\n{source}\nasync fn handler() {{}}"),
+            format!("{IMPORTS}\n{}\nasync fn handler() {{}}", source.as_ref()),
         ));
     }
     files.push(("src/lib.rs".to_owned(), root));
@@ -372,6 +372,15 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
         (
             "router used only by tests",
             r#"#[cfg(test)] mod tests { fn app() -> Router { Router::new().route("/", get(handler)) } }"#,
+            &[],
+        ),
+        (
+            "middleware that imports tokio::time through self",
+            r#"use tokio::time::{self, Instant};
+            fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
+            async fn limit(request: Request, next: Next) -> Response {
+                time::timeout(LIMIT, next.run(request)).await.unwrap_or_else(|_| timed_out())
+            }"#,
             &[],
         ),
     ])
