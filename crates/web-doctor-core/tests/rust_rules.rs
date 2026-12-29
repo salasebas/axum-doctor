@@ -48,7 +48,7 @@ fn source_checks_use_the_callers_ids_paths_and_in_memory_text(
     let diagnostic = &findings[0];
     assert_eq!(diagnostic.id, "APP01");
     assert_eq!(diagnostic.span, Some(SourceSpan::new(file.path, 2, 5)));
-    assert_eq!(diagnostic.fingerprint, "APP01:server:src/main.rs:2");
+    assert_eq!(diagnostic.fingerprint, "APP01:server:src/main.rs:2:5");
     assert_eq!(
         diagnostic.docs_url.as_deref(),
         Some("https://example.org/server/docs/rules/APP01.md")
@@ -78,7 +78,8 @@ fn debug_macros_are_reported_only_where_production_code_invokes_them(
         ("dbg!(value);", 1),
         ("dbg ! [value];", 1),
         ("::std::dbg!(value);", 1),
-        ("dbg!(dbg!(value));", 1),
+        ("dbg!(dbg!(value));", 2),
+        ("dbg!(\n    dbg!(value)\n);", 2),
         ("tokio::select! { v = next() => { std::dbg!(v); } }", 1),
         (r#"json!({ "id": dbg!(id) })"#, 1),
         ("// dbg!(value)", 0),
@@ -170,7 +171,7 @@ fn prints_are_reported_only_on_the_lines_the_analyzer_marks_as_server_code(
     println!("result");
 }
 fn serve() {
-    println!("listening");
+    println!("listening"); eprintln!("ready");
     std::eprintln! { "failed" }
     print_table("println!(example)");
     dbg!(state);
@@ -183,7 +184,8 @@ fn serve() {
     let findings = debug_prints::check(&rule, file, &syntax, &[4..=5, 6..=11]);
     assert_eq!(
         findings.into_iter().map(|d| d.span).collect::<Vec<_>>(),
-        [5, 6].map(|line| Some(SourceSpan::new(file.path, line, 5)))
+        [(5, 5), (5, 28), (6, 5)]
+            .map(|(line, column)| Some(SourceSpan::new(file.path, line, column)))
     );
     Ok(())
 }

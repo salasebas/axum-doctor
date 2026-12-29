@@ -193,6 +193,18 @@ fn anonymous_clients_count_separately() -> TestResult {
 }
 
 #[test]
+fn adding_a_debug_call_on_an_accepted_line_reports_the_extra_call() -> TestResult {
+    let original = "fn run() { dbg!(1); }";
+    for changed in [
+        "fn run() { dbg!(1); dbg!(2); }",
+        "fn run() { dbg!(dbg!(1)); }",
+    ] {
+        assert_new_findings("AXD4004", original, changed, &[1])?;
+    }
+    Ok(())
+}
+
+#[test]
 fn macros_in_compact_methods_survive_line_shifts() -> TestResult {
     let method = "impl App { fn debug() { dbg!(1); } }";
     assert_new_findings("AXD4004", method, &format!("use std::fmt;\n{method}"), &[])
