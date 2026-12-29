@@ -15,8 +15,16 @@ fn assert_new_findings(rule: &str, before: &str, after: &str, lines: &[usize]) -
     fs::create_dir(root.join("src"))?;
     fs::write(
         &manifest,
-        include_str!("../fixtures/hardcoded_secret/Cargo.toml"),
+        "[package]\nname = 'fingerprints'\nversion = '0.1.0'\nedition = '2021'\n\
+         [dependencies]\naxum = { path = 'axum' }\n\
+         [workspace]\nexclude = ['axum']\n",
     )?;
+    fs::create_dir_all(root.join("axum/src"))?;
+    fs::write(
+        root.join("axum/Cargo.toml"),
+        "[package]\nname = 'axum'\nversion = '0.8.0'\nedition = '2021'\n",
+    )?;
+    fs::write(root.join("axum/src/lib.rs"), "")?;
     fs::write(&source, before)?;
 
     let options = ScanOptions {
