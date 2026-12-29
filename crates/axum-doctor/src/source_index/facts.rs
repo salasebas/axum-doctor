@@ -5,14 +5,14 @@ use proc_macro2::Span;
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{UseTree, Visibility};
+use syn::UseTree;
 use web_doctor_core::rust_rules::is_test_only;
 
 use super::server_code::server_lines;
 use crate::cache::stable_hash;
 use crate::model::{
-    FileOverlay, FunctionInfo, ModuleDeclaration, ModuleKind, PackageInfo, SourceFile, SourceSpan,
-    UseImport,
+    ConstantInfo, FileOverlay, FunctionInfo, ModuleDeclaration, ModuleKind, PackageInfo,
+    SourceFile, SourceSpan, UseImport, Visibility,
 };
 use crate::{DoctorError, DoctorResult};
 
@@ -61,6 +61,7 @@ pub(super) fn read_source_file(
         modules: facts.modules,
         uses: facts.uses,
         functions: facts.functions,
+        constants: facts.constants,
         diagnostic_scopes: facts.diagnostic_scopes,
         server_lines,
         overlay_version,
@@ -92,6 +93,7 @@ struct SourceFacts {
     modules: Vec<ModuleDeclaration>,
     uses: Vec<UseImport>,
     functions: Vec<FunctionInfo>,
+    constants: Vec<ConstantInfo>,
     diagnostic_scopes: Vec<crate::model::DiagnosticScope>,
 }
 
@@ -102,6 +104,22 @@ struct SourceCollector<'a> {
     test_only: bool,
     inline_dir: Utf8PathBuf,
     facts: SourceFacts,
+}
+
+impl SourceCollector<'_> {
+    fn push_constant(
+        &mut self,
+        name: &syn::Ident,
+        visibility: &syn::Visibility,
+        attrs: &[syn::Attribute],
+    ) {
+        self.facts.constants.push(ConstantInfo {
+            name: name.to_string(),
+            module_path: self.module_path.clone(),
+            visibility: Visibility::new(visibility, &self.module_path),
+            test_only: self.test_only || is_test_only(attrs),
+        });
+    }
 }
 
 impl<'ast> Visit<'ast> for SourceCollector<'_> {
@@ -127,26 +145,31 @@ impl<'ast> Visit<'ast> for SourceCollector<'_> {
             body,
             signature,
             is_handler: false,
+            visibility: Visibility::new(&function.vis, &self.module_path),
+            test_only: self.test_only || is_test_only(&function.attrs),
         });
     }
 
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        self.push_constant(&item.ident, &item.vis, &item.attrs);
+        syn::visit::visit_item_const(self, item);
+    }
+
+    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+        self.push_constant(&item.ident, &item.vis, &item.attrs);
+        syn::visit::visit_item_static(self, item);
+    }
+
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-        let is_public = matches!(item.vis, Visibility::Public(_));
         let start = span_start(item.span());
         let span = SourceSpan::new(
             self.relative_path.clone(),
             start.line.max(1),
             start.column + 1,
         );
-        collect_use_tree(
-            &item.tree,
-            &mut Vec::new(),
-            &self.module_path,
-            is_public,
-            self.test_only || is_test_only(&item.attrs),
-            span,
-            &mut self.facts.uses,
-        );
+        let test_only = self.test_only || is_test_only(&item.attrs);
+        let imports = imports_of(item, &self.module_path, test_only, span);
+        self.facts.uses.extend(imports);
     }
 
     fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
@@ -156,6 +179,7 @@ impl<'ast> Visit<'ast> for SourceCollector<'_> {
         let test_only = self.test_only || is_test_only(&module.attrs);
         let path_override = module.attrs.iter().find_map(path_attribute);
         self.facts.modules.push(ModuleDeclaration {
+            visibility: Visibility::new(&module.vis, &self.module_path),
             test_only,
             inline_dir: self.inline_dir.clone(),
             path_override: path_override.clone(),
@@ -204,11 +228,33 @@ fn path_attribute(attr: &syn::Attribute) -> Option<Utf8PathBuf> {
     meta.path.is_ident("path").then(|| path.value().into())
 }
 
-pub(crate) fn collect_use_tree(
+pub(crate) fn imports_of(
+    item: &syn::ItemUse,
+    module_path: &[String],
+    test_only: bool,
+    span: SourceSpan,
+) -> Vec<UseImport> {
+    let mut imports = Vec::new();
+    collect_use_tree(
+        &item.tree,
+        &mut Vec::new(),
+        module_path,
+        &Visibility::new(&item.vis, module_path),
+        test_only,
+        span,
+        &mut imports,
+    );
+    for import in &mut imports {
+        import.is_absolute = item.leading_colon.is_some();
+    }
+    imports
+}
+
+fn collect_use_tree(
     tree: &UseTree,
     prefix: &mut Vec<String>,
     module_path: &[String],
-    is_public: bool,
+    visibility: &Visibility,
     test_only: bool,
     span: SourceSpan,
     uses: &mut Vec<UseImport>,
@@ -220,7 +266,7 @@ pub(crate) fn collect_use_tree(
                 &path.tree,
                 prefix,
                 module_path,
-                is_public,
+                visibility,
                 test_only,
                 span,
                 uses,
@@ -236,7 +282,9 @@ pub(crate) fn collect_use_tree(
                 module_path: module_path.to_vec(),
                 alias,
                 target,
-                is_public,
+                is_public: *visibility == Visibility::Public,
+                visibility: visibility.clone(),
+                is_absolute: false,
                 is_glob: false,
                 test_only,
                 type_only: name.ident == "self",
@@ -249,7 +297,9 @@ pub(crate) fn collect_use_tree(
                 module_path: module_path.to_vec(),
                 alias: rename.rename.to_string(),
                 target,
-                is_public,
+                is_public: *visibility == Visibility::Public,
+                visibility: visibility.clone(),
+                is_absolute: false,
                 is_glob: false,
                 test_only,
                 type_only: rename.ident == "self",
@@ -261,7 +311,9 @@ pub(crate) fn collect_use_tree(
                 module_path: module_path.to_vec(),
                 alias: "*".to_string(),
                 target: prefix.clone(),
-                is_public,
+                is_public: *visibility == Visibility::Public,
+                visibility: visibility.clone(),
+                is_absolute: false,
                 is_glob: true,
                 test_only,
                 type_only: false,
@@ -274,7 +326,7 @@ pub(crate) fn collect_use_tree(
                     tree,
                     prefix,
                     module_path,
-                    is_public,
+                    visibility,
                     test_only,
                     span.clone(),
                     uses,

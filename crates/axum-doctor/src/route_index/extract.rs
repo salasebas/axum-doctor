@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::Span;
 use syn::spanned::Spanned;
-use syn::{Expr, ExprCall, ExprMethodCall, ExprPath, Item, ItemFn, Stmt};
+use syn::{Expr, ExprCall, ExprMethodCall, ExprPath, Item, ItemFn, Path, Stmt};
 
 use crate::config::DoctorConfig;
 use crate::model::{Confidence, SourceFile, SourceSpan, UnresolvedRouteReferenceKind};
@@ -10,12 +10,12 @@ use crate::model::{Confidence, SourceFile, SourceSpan, UnresolvedRouteReferenceK
 use super::materialize::TopologyMaterializer;
 use super::model::{
     ExtractedTopology, FallbackCall, HandlerReference, LayerCall, MergeCall, NestCall, RouteCall,
-    RouterOperation, RouterReference, RouterSummary, StateCall, UnresolvedCall,
+    RouterOperation, RouterReference, RouterSummary, Scope, StateCall, UnresolvedCall,
 };
 use super::paths::{
     auth_markers, expr_path_ident, expr_reference, is_router_constructor, method_router_calls,
-    method_span, path_segments, qualified_function_key, registers_routes_macro, route_path_literal,
-    router_binding, router_id, span_start,
+    method_span, path_segments, qualified_function_key, registers_routes_macro, rooted_segments,
+    route_path_literal, router_binding, router_id, span_start,
 };
 use super::symbols::FunctionSymbolIndex;
 
@@ -102,7 +102,7 @@ impl<'a> FileRouteCollector<'a> {
             let mut analyzer = FunctionRouteAnalyzer {
                 file: self.file,
                 config: self.config,
-                module_path,
+                scope: Scope::new(self.file, module_path, function),
                 collector: self,
                 env: BTreeMap::new(),
                 candidate_roots: Vec::new(),
@@ -122,14 +122,10 @@ impl<'a> FileRouteCollector<'a> {
         }
     }
 
-    fn resolve_router(
-        &mut self,
-        module_path: &[String],
-        segments: &[String],
-    ) -> Option<RouterSummary> {
-        let (key, _) =
-            self.symbols
-                .resolve_function_path(&self.file.package, module_path, segments)?;
+    fn resolve_router(&mut self, scope: &Scope, path: &Path) -> Option<RouterSummary> {
+        let segments = rooted_segments(path);
+        let caller = scope.caller(&self.file.package, &segments);
+        let (key, _) = self.symbols.resolve_function_path(caller, &segments)?;
         self.collect_function(&key);
         self.function_routers.get(&key).cloned()
     }
@@ -172,7 +168,7 @@ impl<'a> FileRouteCollector<'a> {
 struct FunctionRouteAnalyzer<'a, 'file> {
     file: &'a SourceFile,
     config: &'a DoctorConfig,
-    module_path: Vec<String>,
+    scope: Scope,
     collector: &'a mut FileRouteCollector<'file>,
     env: BTreeMap<String, RouterSummary>,
     candidate_roots: Vec<RouterSummary>,
@@ -302,7 +298,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
             return self.env.get(segments.first()?).cloned();
         }
 
-        self.collector.resolve_router(&self.module_path, &segments)
+        self.collector.resolve_router(&self.scope, &path.path)
     }
 
     fn router_from_function_call(&mut self, call: &ExprCall) -> Option<RouterSummary> {
@@ -312,10 +308,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
         let Expr::Path(function) = call.func.as_ref() else {
             return None;
         };
-        let segments = path_segments(&function.path)?;
-        let mut summary = self
-            .collector
-            .resolve_router(&self.module_path, &segments)?;
+        let mut summary = self.collector.resolve_router(&self.scope, &function.path)?;
         self.collector.referenced_router_ids.insert(summary.id);
         let start = span_start(call.span());
         summary.span = self.file.span_at(start.line, start.column + 1);
@@ -329,7 +322,6 @@ impl FunctionRouteAnalyzer<'_, '_> {
         RouterSummary {
             id: router_id(self.file, &source_span),
             package: self.file.package.clone(),
-            module_path: self.module_path.clone(),
             label: None,
             span: source_span,
             operations: Vec::new(),
@@ -386,7 +378,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
                 .push(unresolved(UnresolvedRouteReferenceKind::Route, first));
             return;
         };
-        let mut method_calls = method_router_calls(method_router, self.config);
+        let mut method_calls = method_router_calls(method_router, &self.scope, self.config);
         if method_calls.is_empty() {
             summary.operations.push(unresolved(
                 UnresolvedRouteReferenceKind::Route,
@@ -457,7 +449,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
             .args
             .iter()
             .next()
-            .and_then(HandlerReference::from_expr);
+            .and_then(|expr| HandlerReference::from_expr(expr, &self.scope));
         summary
             .operations
             .push(RouterOperation::Fallback(FallbackCall { handler, span }));

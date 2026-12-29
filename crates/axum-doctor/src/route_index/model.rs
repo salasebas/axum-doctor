@@ -1,12 +1,16 @@
 use camino::Utf8PathBuf;
-use syn::{Expr, ExprPath};
+use std::collections::BTreeSet;
+use syn::{Expr, ExprPath, Item, ItemFn, Stmt};
+use web_doctor_core::rust_rules::is_test_only;
 
 use crate::model::{
-    Confidence, HttpMethod, RouteInfo, RouterTopology, SourceSpan, UnresolvedRouteReference,
-    UnresolvedRouteReferenceKind,
+    Confidence, HttpMethod, RouteInfo, RouterTopology, SourceFile, SourceSpan,
+    UnresolvedRouteReference, UnresolvedRouteReferenceKind,
 };
+use crate::source_index::imports_of;
 
-use super::paths::path_segments;
+use super::paths::{path_segments, rooted_segments};
+use super::symbols::Caller;
 
 #[derive(Debug, Default)]
 pub(super) struct ExtractedTopology {
@@ -30,11 +34,52 @@ impl ExtractedTopology {
 pub(super) struct RouterSummary {
     pub(super) id: String,
     pub(super) package: String,
-    pub(super) module_path: Vec<String>,
     pub(super) label: Option<String>,
     pub(super) span: SourceSpan,
     pub(super) operations: Vec<RouterOperation>,
     pub(super) initial_confidence: Confidence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Scope {
+    module_path: Vec<String>,
+    test_only: bool,
+    imported: BTreeSet<String>,
+}
+
+impl Scope {
+    pub(super) fn new(file: &SourceFile, module_path: Vec<String>, function: &ItemFn) -> Self {
+        let test_only = is_test_only(&function.attrs);
+        let imported = function
+            .block
+            .stmts
+            .iter()
+            .filter_map(|statement| match statement {
+                Stmt::Item(Item::Use(item)) if test_only || !is_test_only(&item.attrs) => Some(
+                    imports_of(item, &module_path, test_only, file.span_at(1, 1)),
+                ),
+                _ => None,
+            })
+            .flatten()
+            .map(|import| import.alias)
+            .collect();
+        Self {
+            module_path,
+            test_only,
+            imported,
+        }
+    }
+
+    pub(super) fn caller<'a>(&'a self, package: &'a str, path: &[String]) -> Caller<'a> {
+        Caller {
+            package,
+            module: &self.module_path,
+            test_only: self.test_only,
+            is_shadowed: path
+                .first()
+                .is_some_and(|name| self.imported.contains(name)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,20 +175,21 @@ pub(super) struct HandlerReference {
     pub(super) display_name: String,
     pub(super) source_path: String,
     pub(super) segments: Vec<String>,
+    pub(super) scope: Scope,
 }
 
 impl HandlerReference {
-    pub(super) fn from_expr(expr: &Expr) -> Option<Self> {
+    pub(super) fn from_expr(expr: &Expr, scope: &Scope) -> Option<Self> {
         match expr {
-            Expr::Group(group) => Self::from_expr(&group.expr),
-            Expr::Paren(paren) => Self::from_expr(&paren.expr),
-            Expr::Reference(reference) => Self::from_expr(&reference.expr),
-            Expr::Path(path) => Self::from_expr_path(path),
+            Expr::Group(group) => Self::from_expr(&group.expr, scope),
+            Expr::Paren(paren) => Self::from_expr(&paren.expr, scope),
+            Expr::Reference(reference) => Self::from_expr(&reference.expr, scope),
+            Expr::Path(path) => Self::from_expr_path(path, scope),
             _ => None,
         }
     }
 
-    fn from_expr_path(path: &ExprPath) -> Option<Self> {
+    fn from_expr_path(path: &ExprPath, scope: &Scope) -> Option<Self> {
         if path.qself.is_some() {
             return None;
         }
@@ -152,12 +198,13 @@ impl HandlerReference {
         Some(Self {
             display_name,
             source_path: segments.join("::"),
-            segments,
+            segments: rooted_segments(&path.path),
+            scope: scope.clone(),
         })
     }
 
     pub(super) fn is_bare(&self) -> bool {
-        self.segments.len() == 1
+        !self.source_path.contains("::")
     }
 }
 

@@ -8,11 +8,14 @@ use syn::visit::Visit;
 use syn::{Block, ImplItem, Item, ItemFn, Path, Signature, TraitItem, Type};
 use web_doctor_core::rust_rules::is_test_only;
 
-use crate::model::{ProjectSnapshot, SourceFile, SourceSpan, UseImport};
-use crate::route_index::{candidate_paths, FunctionSymbolIndex, FunctionSymbolKey};
+use crate::model::{ProjectSnapshot, SourceFile, UseImport};
+use crate::route_index::{
+    candidate_paths, rooted_segments, rooted_target, Caller, FunctionSymbolIndex,
+    FunctionSymbolKey, ABSOLUTE,
+};
 use crate::rules::production::production_files;
 
-use crate::source_index::collect_use_tree;
+use crate::source_index::imports_of;
 
 use super::known_calls::segments;
 use super::production_code::visit_production_code;
@@ -27,6 +30,17 @@ pub(super) struct Function<'p> {
     imports: Vec<LocalImport>,
     nested: BTreeSet<String>,
     enclosing: Option<usize>,
+}
+
+impl Function<'_> {
+    fn position(&self) -> Caller<'_> {
+        Caller {
+            package: &self.file.package,
+            module: &self.module,
+            test_only: false,
+            is_shadowed: false,
+        }
+    }
 }
 
 struct LocalImport {
@@ -198,7 +212,7 @@ impl<'p> FunctionIndex<'p> {
     }
 
     pub(super) fn resolve(&self, caller: &Function<'p>, path: &Path) -> Option<usize> {
-        let names = segments(path);
+        let names = rooted_segments(path);
         if self.imports_conflicting_modules(caller, &names) {
             return None;
         }
@@ -210,14 +224,8 @@ impl<'p> FunctionIndex<'p> {
                 return None;
             }
         }
-        let canonical = self.canonical_path(caller, path);
-        let name = canonical.last()?;
-        if !self.names.contains(name) {
-            return None;
-        }
-        let key = self
-            .symbols
-            .resolve_function(&caller.file.package, &caller.module, &canonical);
+        let canonical = self.rooted_path(caller, path);
+        let key = self.symbols.resolve_function(caller.position(), &canonical);
         if let Some(id) = key.and_then(|key| self.free.get(&key)) {
             return Some(*id);
         }
@@ -235,19 +243,21 @@ impl<'p> FunctionIndex<'p> {
             return false;
         };
         let targets = module_imports(caller.file, &caller.module, path)
-            .map(|import| import.target.as_slice())
+            .map(rooted_target)
             .collect::<BTreeSet<_>>();
         if rest.is_empty() || targets.len() < 2 {
             return false;
         }
         let is_function = |path: &[String]| {
             self.symbols
-                .resolve_function(&caller.file.package, &caller.module, path)
+                .resolve_function(caller.position(), path)
                 .is_some()
         };
         targets
             .into_iter()
-            .filter(|target| is_function(&[target, rest].concat()) || !is_function(target))
+            .filter(|target| {
+                is_function(&[target.as_slice(), rest].concat()) || !is_function(target)
+            })
             .count()
             > 1
     }
@@ -262,7 +272,15 @@ impl<'p> FunctionIndex<'p> {
     }
 
     pub(super) fn canonical_path(&self, caller: &Function<'p>, path: &Path) -> Vec<String> {
-        let names = segments(path);
+        let mut path = self.rooted_path(caller, path);
+        if path.first().is_some_and(|name| name == ABSOLUTE) {
+            path.remove(0);
+        }
+        path
+    }
+
+    fn rooted_path(&self, caller: &Function<'p>, path: &Path) -> Vec<String> {
+        let names = rooted_segments(path);
         let mut imports = self
             .enclosing_scopes(caller)
             .flat_map(|scope| &scope.imports)
@@ -289,7 +307,8 @@ impl<'p> FunctionIndex<'p> {
             .into_iter()
             .find_map(|owner| self.type_aliases.get(&(package, owner)))
             .or_else(|| {
-                let (name, owner) = owner.split_first()?;
+                let is_absolute = owner.first().is_some_and(|name| name == ABSOLUTE);
+                let (name, owner) = owner[usize::from(is_absolute)..].split_first()?;
                 let package = self.symbols.package_of_crate(name)?;
                 self.type_aliases.get(&(package, owner.to_vec()))
             });
@@ -323,12 +342,9 @@ fn module_imports<'a>(
 }
 
 fn imported_path(import: &UseImport, path: &[String]) -> Vec<String> {
-    import
-        .target
-        .iter()
-        .chain(path.iter().skip(1))
-        .cloned()
-        .collect()
+    let mut target = rooted_target(import);
+    target.extend(path.iter().skip(1).cloned());
+    target
 }
 
 fn block_range(block: &Block) -> Range<LineColumn> {
@@ -356,16 +372,7 @@ impl<'p> Visit<'p> for LocalItems<'p> {
         match item {
             Item::Fn(function) => self.functions.push(function),
             Item::Use(item) => {
-                let mut imports = Vec::new();
-                collect_use_tree(
-                    &item.tree,
-                    &mut Vec::new(),
-                    &[],
-                    false,
-                    false,
-                    SourceSpan::new(self.file.relative_path.clone(), 1, 1),
-                    &mut imports,
-                );
+                let imports = imports_of(item, &[], false, self.file.span_at(1, 1));
                 let block = &self.block;
                 self.imports
                     .extend(imports.into_iter().map(|import| LocalImport {

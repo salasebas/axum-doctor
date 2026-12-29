@@ -89,6 +89,44 @@ fn middleware_reached_through_a_module_reexport_is_inspected(
             &[],
         ),
         (
+            "function renamed by its re-export",
+            "mod http { pub use super::layers::bounded as limit; }",
+            "http::limit",
+            &[],
+        ),
+        (
+            "glob",
+            "mod http { pub use super::layers::*; }",
+            "http::bounded",
+            &[],
+        ),
+        (
+            "module visible in the crate",
+            "mod http { pub(crate) use super::quiet as server; }",
+            "http::server::bounded",
+            &[Severity::Warn],
+        ),
+        (
+            "another module in tests",
+            "mod http {
+                #[cfg(test)] pub use super::quiet as server;
+                #[cfg(not(test))] pub use super::layers as server;
+            }",
+            "http::server::bounded",
+            &[],
+        ),
+        (
+            "two imports in one function next to a glob",
+            "use quiet::*;
+            fn local() -> Router {
+                #[cfg(feature = \"a\")] use self::layers::bounded as limit;
+                #[cfg(not(feature = \"a\"))] use self::quiet::bounded as limit;
+                Router::new().route(\"/\", get(handler)).layer(from_fn(limit))
+            }",
+            "layers::bounded",
+            unresolved,
+        ),
+        (
             "two targets in the project",
             "mod http {
                 #[cfg(feature = \"a\")] pub use super::layers as server;
@@ -159,32 +197,44 @@ fn an_absolute_path_to_a_dependency_ignores_a_local_reexport(
     let api = "pub mod mw {
         pub async fn limit(request: Request, next: Next) -> Response { next.run(request).await }
     }";
-    let server = format!(
+    let app = "fn app() -> Router {
+        Router::new().route(\"/\", get(handler)).layer(from_fn(::api::mw::limit))
+    }";
+    let in_module = format!(
         "{LAYERS}
         mod deadlines {{ pub use crate::layers::bounded as limit; }}
-        mod app {{
-            mod api {{ pub use crate::deadlines as mw; }}
-            fn app() -> Router {{ Router::new().route(\"/\", get(handler)).layer(from_fn(::api::mw::limit)) }}
-        }}"
+        mod app {{ mod api {{ pub use crate::deadlines as mw; }} {app} }}"
     );
-
-    let temp = tempfile::tempdir()?;
-    fs::write(
-        temp.path().join("Cargo.toml"),
-        "[workspace]\nmembers = [\"api\", \"server\"]\nresolver = \"2\"\n",
-    )?;
-    write_package(&temp.path().join("api"), "api", "", &[("src/lib.rs", api)])?;
-    write_package(
-        &temp.path().join("server"),
-        "server",
-        "api = { path = \"../api\" }\n",
-        &[("src/lib.rs", &server)],
-    )?;
-    let severities = scan(temp.path())?
-        .into_iter()
-        .map(|finding| finding.0)
-        .collect::<Vec<_>>();
-    assert_eq!(severities, [Severity::Warn]);
+    let in_root = format!(
+        "{LAYERS}
+        mod api {{ pub mod mw {{ pub(crate) use crate::layers::bounded as limit; }} }}
+        {app}"
+    );
+    let imported = format!(
+        "{LAYERS}
+        pub mod api {{ pub mod mw {{ pub use crate::layers::bounded as limit; }} }}
+        use ::api::mw::limit;
+        fn app() -> Router {{ Router::new().route(\"/\", get(handler)).layer(from_fn(limit)) }}"
+    );
+    for server in [in_module, in_root, imported] {
+        let temp = tempfile::tempdir()?;
+        fs::write(
+            temp.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"api\", \"server\"]\nresolver = \"2\"\n",
+        )?;
+        write_package(&temp.path().join("api"), "api", "", &[("src/lib.rs", api)])?;
+        write_package(
+            &temp.path().join("server"),
+            "server",
+            "api = { path = \"../api\" }\n",
+            &[("src/lib.rs", &server)],
+        )?;
+        let severities = scan(temp.path())?
+            .into_iter()
+            .map(|finding| finding.0)
+            .collect::<Vec<_>>();
+        assert_eq!(severities, [Severity::Warn], "{server}");
+    }
     Ok(())
 }
 
