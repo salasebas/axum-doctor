@@ -2,7 +2,7 @@ use std::fs;
 use std::process::Command;
 
 use assert_cmd::cargo::CommandCargoExt;
-use axum_doctor::{run_check, FileOverlay, JsonReport, ScanOptions};
+use axum_doctor::{run_check, FileOverlay, JsonReport, ScanOptions, SourceRange};
 use camino::Utf8PathBuf;
 use tempfile::TempDir;
 
@@ -10,8 +10,8 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const SOURCE: &str = "pub fn app() { CorsLayer::permissive(); }";
 const ROOT: &str = "root:src/lib.rs";
-const CHILD: &str = "child:src/lib.rs";
-const API: &str = "api:src/lib.rs";
+const CHILD: &str = "child:crates/child/src/lib.rs";
+const API: &str = "api:services/http/api/src/lib.rs";
 
 fn workspace() -> TestResult<(TempDir, ScanOptions)> {
     let dir = tempfile::tempdir()?;
@@ -82,6 +82,124 @@ fn selecting_the_root_skips_other_members() -> TestResult {
 }
 
 #[test]
+fn selecting_one_member_keeps_workspace_relative_findings() -> TestResult {
+    let (_dir, mut options) = workspace()?;
+    options.package = Some("child".into());
+    assert_eq!(findings(&options)?, [CHILD]);
+    Ok(())
+}
+
+#[test]
+fn an_ignore_only_suppresses_the_finding_in_its_own_member() -> TestResult {
+    let (dir, options) = workspace()?;
+    fs::write(
+        dir.path().join("crates/child/src/lib.rs"),
+        format!(r#"{SOURCE} // web-doctor: ignore AXD3005 reason="local test""#),
+    )?;
+    assert_eq!(findings(&options)?, [API, ROOT]);
+    Ok(())
+}
+
+#[test]
+fn changed_files_and_ranges_select_only_the_matching_workspace_file() -> TestResult {
+    let (dir, mut options) = workspace()?;
+    let root = Utf8PathBuf::try_from(dir.path().canonicalize()?)?;
+    let base = run_check(&options)?;
+    fs::write(
+        root.join("base.json"),
+        serde_json::to_vec(&JsonReport::from(&base))?,
+    )?;
+    for path in [
+        "src/new.rs",
+        "crates/child/src/new.rs",
+        "services/http/api/src/new.rs",
+    ] {
+        fs::write(root.join(path), SOURCE)?;
+    }
+    options.introduced_only = true;
+    options.base_report = Some(root.join("base.json"));
+    for (file, expected) in [
+        ("crates/child/src/new.rs", "child:crates/child/src/new.rs"),
+        ("src/new.rs", "root:src/new.rs"),
+    ] {
+        for path in [Utf8PathBuf::from(file), root.join(file)] {
+            let by_file = ScanOptions {
+                changed_files: vec![path.clone()],
+                ..options.clone()
+            };
+            assert_eq!(findings(&by_file)?, [expected], "changed file {path}");
+            let by_range = ScanOptions {
+                changed_ranges: vec![SourceRange::new(&path, 1, 1, 1, 80, None)],
+                ..options.clone()
+            };
+            assert_eq!(findings(&by_range)?, [expected], "changed range {path}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn inspect_reports_the_absolute_path_of_an_unparsed_member_file() -> TestResult {
+    let (dir, _) = workspace()?;
+    let file = dir.path().canonicalize()?.join("crates/child/src/lib.rs");
+    fs::write(&file, "fn broken( {")?;
+    let output = Command::cargo_bin("cargo-axum-doctor")?
+        .current_dir(dir.path())
+        .args(["inspect", "modules", "--offline"])
+        .output()?;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(&format!("{}:1:", file.display())),
+        "{stderr}"
+    );
+    Ok(())
+}
+
+#[test]
+fn sarif_locations_distinguish_members_with_the_same_source_layout() -> TestResult {
+    let (dir, _) = workspace()?;
+    let output = Command::cargo_bin("cargo-axum-doctor")?
+        .current_dir(dir.path())
+        .args([
+            "check",
+            "--offline",
+            "--format",
+            "sarif",
+            "--fail-on",
+            "off",
+        ])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let sarif: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    let mut uris = sarif["runs"][0]["results"]
+        .as_array()
+        .ok_or("missing SARIF results")?
+        .iter()
+        .filter(|result| result["ruleId"] == "AXD3005")
+        .map(|result| {
+            result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+                .as_str()
+                .ok_or("missing SARIF URI")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    uris.sort_unstable();
+    assert_eq!(
+        uris,
+        [
+            "crates/child/src/lib.rs",
+            "services/http/api/src/lib.rs",
+            "src/lib.rs"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn broad_globs_respect_unselected_members_and_scan_each_owner_once() -> TestResult {
     let (dir, mut options) = workspace()?;
     fs::write(
@@ -130,7 +248,10 @@ fn relative_overlays_resolve_once_per_scan() -> TestResult {
         FileOverlay::new("src/lib.rs", "", "1"),
         FileOverlay::new("services/http/api/src/new.rs", SOURCE, "2"),
     ];
-    assert_eq!(findings(&options)?, [API, "api:src/new.rs", CHILD]);
+    assert_eq!(
+        findings(&options)?,
+        [API, "api:services/http/api/src/new.rs", CHILD]
+    );
 
     options.package = Some("child".into());
     options.overlays = vec![FileOverlay::new("src/lib.rs", "", "3")];
@@ -150,7 +271,10 @@ fn overlays_belong_only_to_their_nested_member() -> TestResult {
         FileOverlay::new(src.join("lib.rs"), "", "1"),
         FileOverlay::new(src.join("new/module.rs"), SOURCE, "2"),
     ];
-    assert_eq!(findings(&options)?, ["api:src/new/module.rs", CHILD, ROOT]);
+    assert_eq!(
+        findings(&options)?,
+        ["api:services/http/api/src/new/module.rs", CHILD, ROOT]
+    );
     Ok(())
 }
 
