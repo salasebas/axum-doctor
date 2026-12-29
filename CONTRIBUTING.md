@@ -1,7 +1,7 @@
 # Contributing
 
-Web Doctor checks Rust web backends. The workspace contains the Cargo CLI,
-shared diagnostics, and the Axum analyzer. See [the design](docs/design.md)
+Web Doctor checks Rust web backends. The workspace contains Cargo commands,
+shared diagnostics, the Axum analyzer, and route checks for other frameworks. See [the design](docs/design.md)
 for package boundaries.
 
 ## Setup

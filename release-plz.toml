@@ -11,7 +11,16 @@ semver_check = false
 name = "web-doctor"
 version_group = "web-doctor"
 changelog_path = "CHANGELOG.md"
-changelog_include = ["axum-doctor", "web-doctor-core"]
+changelog_include = [
+    "axum-doctor",
+    "web-doctor-core",
+    "actix-doctor",
+    "rocket-doctor",
+    "warp-doctor",
+    "salvo-doctor",
+    "laravel-rust-doctor",
+    "laravel-doctor",
+]
 git_tag_enable = true
 git_tag_name = "v{{ version }}"
 git_release_enable = true
@@ -24,5 +33,35 @@ changelog_update = false
 
 [[package]]
 name = "web-doctor-core"
+version_group = "web-doctor"
+changelog_update = false
+
+[[package]]
+name = "actix-doctor"
+version_group = "web-doctor"
+changelog_update = false
+
+[[package]]
+name = "rocket-doctor"
+version_group = "web-doctor"
+changelog_update = false
+
+[[package]]
+name = "warp-doctor"
+version_group = "web-doctor"
+changelog_update = false
+
+[[package]]
+name = "salvo-doctor"
+version_group = "web-doctor"
+changelog_update = false
+
+[[package]]
+name = "laravel-rust-doctor"
+version_group = "web-doctor"
+changelog_update = false
+
+[[package]]
+name = "laravel-doctor"
 version_group = "web-doctor"
 changelog_update = false

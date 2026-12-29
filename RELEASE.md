@@ -58,9 +58,9 @@ cargo package --workspace --list --locked
 cargo publish --workspace --dry-run --locked
 ```
 
-The workspace dry run builds the packages in dependency order. Check that
-the package list contains only the three implemented crates. Framework
-directories without a manifest are outside the workspace.
+The workspace dry run builds the packages in dependency order. Compare
+the package list with the workspace members in `Cargo.toml`. For an initial
+release, select only packages that have not been published yet.
 
 ### First publication
 
@@ -72,6 +72,12 @@ clean, verified commit, publish each new package once in dependency order.
 cargo publish --registry crates-io -p web-doctor-core --locked
 cargo publish --registry crates-io -p axum-doctor --locked
 cargo publish --registry crates-io -p web-doctor --locked
+cargo publish --registry crates-io -p actix-doctor --locked
+cargo publish --registry crates-io -p rocket-doctor --locked
+cargo publish --registry crates-io -p warp-doctor --locked
+cargo publish --registry crates-io -p salvo-doctor --locked
+cargo publish --registry crates-io -p laravel-rust-doctor --locked
+cargo publish --registry crates-io -p laravel-doctor --locked
 ```
 
 If a step fails, check the registry and resume at the first unpublished
@@ -89,7 +95,12 @@ The `axum-doctor` package should include `Cargo.toml`, `LICENSE`, `README.md`,
 Cargo omits the nested fixture packages they require. Check that no local
 scratch files, generated vendor trees or release artifacts are included.
 
-Smoke both installed binaries from the local checkout in an isolated Cargo home:
+After installing `laravel-doctor`, verify the route command with
+`cargo laravel-doctor check '/archive/{year?}/{month?}'`. The command should
+exit with code 0. Adding `/summary` to that pattern should produce `LRV2001`
+and exit with code 1.
+
+Smoke the two workspace scanners from the local checkout in an isolated Cargo home:
 
 ```bash
 (
