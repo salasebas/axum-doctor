@@ -7,7 +7,7 @@ use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, V
 use web_doctor_core::Tool;
 
 use crate::baseline::{read_baseline, write_baseline, write_baseline_file};
-use crate::config::{default_config_toml, DoctorConfig, RuleConfig, RuleSeverity};
+use crate::config::{default_config_toml, DoctorConfig, IncludeBase, RuleConfig, RuleSeverity};
 use crate::model::{AxumDoctor, Confidence, FailOn, OutputFormat, Profile};
 use crate::output::{
     render_github_annotations, render_report_with_runtime_options, render_rule_catalog_sarif,
@@ -335,6 +335,9 @@ fn run_check<T: Tool>(args: CheckArgs) -> DoctorResult<ExitCode> {
     options.introduced_only = args.introduced_only;
     options.base_report = args.base_report;
     let run = run_with_config(&options)?;
+    for package in &run.empty_packages {
+        eprintln!("warning: scanned 0 source files for package `{package}`. Check paths.include and paths.exclude.");
+    }
     let report = run.report.with_tool::<T>();
     let render_options = RenderOptions {
         verbose: (args.verbose && run.config.output.format == OutputFormat::Human).then_some(
@@ -581,17 +584,17 @@ fn run_inspect(args: InspectArgs) -> DoctorResult<ExitCode> {
 fn inspect_config(args: ScanArgs) -> DoctorResult<ExitCode> {
     let discover_options = discover_options_from_scan_args(&args);
     let (workspace, _) = discover_workspace(&discover_options)?;
-    let config = DoctorConfig::load(
+    let (config, include_base) = DoctorConfig::load_with_include_base(
         &workspace.root,
         args.config.as_deref(),
         args.profile.map(Profile::from),
         None,
     )?;
-    print_config(&config);
+    print_config(&config, include_base);
     Ok(ExitCode::SUCCESS)
 }
 
-fn print_config(config: &DoctorConfig) {
+fn print_config(config: &DoctorConfig, include_base: IncludeBase) {
     match &config.origin.config_file {
         Some(path) => println!("origin: {path}"),
         None => println!("origin: workspace defaults"),
@@ -604,6 +607,11 @@ fn print_config(config: &DoctorConfig) {
     println!("include_low_confidence: {}", config.include_low_confidence);
     println!("max_warnings: {}", format_max_warnings(config.max_warnings));
     println!("paths.include: {}", format_list(&config.paths.include));
+    let base = match include_base {
+        IncludeBase::Package => "package",
+        IncludeBase::Workspace => "workspace",
+    };
+    println!("paths.include_base: {base}");
     println!("paths.exclude: {}", format_list(&config.paths.exclude));
     println!("baseline.enabled: {}", config.baseline.enabled);
     println!(

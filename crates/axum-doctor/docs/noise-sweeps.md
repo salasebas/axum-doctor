@@ -22,9 +22,8 @@ maintains the first two services.
 
 The benchmark scans source code locally. It sends no traffic to these services.
 The CLI selects packages with a direct Axum dependency.
-The default paths miss Chroma's `rust/frontend/src` and Kanidm's `server/core/src`.
-With zero source files scanned, the CLI still reports four diagnostics for
-Chroma and none for Kanidm. The [benchmark configuration](https://github.com/salasebas/web-doctor/blob/main/benchmarks/paths.toml)
+The default scan includes Chroma's `rust/frontend/src` and Kanidm's `server/core/src`.
+The [benchmark configuration](https://github.com/salasebas/web-doctor/blob/main/benchmarks/paths.toml)
 includes nested `src` directories and disables Git exclusions so local settings
 cannot hide tracked sources. The default rules stay unchanged.
 
@@ -46,7 +45,10 @@ includes setup and all projects.
 
 ## Baseline
 
-These measurements used `cargo-axum-doctor` before the workspace rename.
+These measurements used `cargo-axum-doctor` before the workspace rename and
+the [package ownership fix](https://github.com/salasebas/web-doctor/issues/5).
+The crates.io counts include files from nested members that the parent package
+no longer scans.
 
 On 2026-12-29 UTC, we ran `cb3a02c76e23bbf2b628bbc479c15014719284b7`
 twice on an 18-core Apple M5 Pro with macOS 26.7.3 and Cargo 1.100.1.

@@ -1,79 +1,77 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 
-use crate::model::{FileOverlay, PackageInfo};
+use crate::model::{FileOverlay, PackageInfo, WorkspaceInfo};
 use crate::{DoctorError, DoctorResult};
 
-#[derive(Debug, Clone)]
-pub(super) struct SourceBoundary {
+pub(super) type PackageOverlays<'a> = BTreeMap<Utf8PathBuf, &'a FileOverlay>;
+
+pub(super) struct SourceBoundary<'a> {
     workspace_root: Utf8PathBuf,
-    package_root: Utf8PathBuf,
+    pub(super) member_roots: Arc<BTreeSet<PathBuf>>,
+    canonical_roots: BTreeMap<Utf8PathBuf, &'a Utf8Path>,
 }
 
-impl SourceBoundary {
-    pub(super) fn new(workspace_root: &Utf8Path, package_root: &Utf8Path) -> DoctorResult<Self> {
+impl<'a> SourceBoundary<'a> {
+    pub(super) fn new(workspace: &'a WorkspaceInfo) -> DoctorResult<Self> {
+        let mut member_roots = BTreeSet::new();
+        let mut canonical_roots = BTreeMap::new();
+        for package in &workspace.packages {
+            let root = package.package_root.as_path();
+            member_roots.insert(root.as_std_path().to_path_buf());
+            canonical_roots.insert(canonicalize_utf8(root, "package root")?, root);
+        }
         Ok(Self {
-            workspace_root: canonicalize_utf8(workspace_root, "workspace root")?,
-            package_root: canonicalize_utf8(package_root, "package root")?,
+            workspace_root: canonicalize_utf8(&workspace.root, "workspace root")?,
+            member_roots: Arc::new(member_roots),
+            canonical_roots,
         })
     }
 
-    pub(super) fn source_path_is_inside_workspace(&self, path: &Utf8Path) -> DoctorResult<bool> {
-        let canonical_path = canonicalize_utf8(path, "source file")?;
-        Ok(is_within(&self.workspace_root, &canonical_path))
+    fn owns(&self, root: &Utf8Path, canonical_path: &Utf8Path) -> bool {
+        canonical_path.starts_with(&self.workspace_root)
+            && canonical_path
+                .ancestors()
+                .find_map(|p| self.canonical_roots.get(p).copied())
+                == Some(root)
     }
 
-    fn overlay_path_is_allowed(&self, path: &Utf8Path) -> DoctorResult<bool> {
-        if has_parent_dir(path) {
-            return Ok(false);
-        }
-        let canonical_ancestor = canonical_existing_ancestor(path)?;
-        Ok(is_within(&self.workspace_root, &canonical_ancestor)
-            && is_within(&self.package_root, &canonical_ancestor))
-    }
-}
-
-pub(super) fn package_overlays<'a>(
-    package: &PackageInfo,
-    overlays: &'a [FileOverlay],
-    boundary: &SourceBoundary,
-) -> DoctorResult<BTreeMap<Utf8PathBuf, &'a FileOverlay>> {
-    let mut package_overlays = BTreeMap::new();
-    for overlay in overlays {
-        if let Some(path) = overlay_path_for_package(package, overlay, boundary)? {
-            package_overlays.insert(path, overlay);
-        }
-    }
-    Ok(package_overlays)
-}
-
-fn overlay_path_for_package(
-    package: &PackageInfo,
-    overlay: &FileOverlay,
-    boundary: &SourceBoundary,
-) -> DoctorResult<Option<Utf8PathBuf>> {
-    if has_parent_dir(&overlay.path) {
-        return Ok(None);
+    pub(super) fn owns_source(&self, package: &PackageInfo, path: &Utf8Path) -> DoctorResult<bool> {
+        Ok(self.owns(
+            &package.package_root,
+            &canonicalize_utf8(path, "source file")?,
+        ))
     }
 
-    if overlay.path.is_absolute() {
-        if !overlay.path.starts_with(&package.package_root) {
-            return Ok(None);
+    pub(super) fn group_overlays<'buf>(
+        &self,
+        base: &Utf8Path,
+        overlays: &'buf [FileOverlay],
+    ) -> DoctorResult<BTreeMap<Utf8PathBuf, PackageOverlays<'buf>>> {
+        let mut groups = BTreeMap::new();
+        for overlay in overlays {
+            if has_parent_dir(&overlay.path) {
+                continue;
+            }
+            let path = base.join(&overlay.path);
+            let Some(owner) = path
+                .ancestors()
+                .find(|p| self.member_roots.contains(p.as_std_path()))
+            else {
+                continue;
+            };
+            if self.owns(owner, &canonical_existing_ancestor(&path)?) {
+                groups
+                    .entry(owner.to_owned())
+                    .or_insert_with(PackageOverlays::new)
+                    .insert(path, overlay);
+            }
         }
-        if boundary.overlay_path_is_allowed(&overlay.path)? {
-            Ok(Some(overlay.path.clone()))
-        } else {
-            Ok(None)
-        }
-    } else {
-        let path = package.package_root.join(&overlay.path);
-        if boundary.overlay_path_is_allowed(&path)? {
-            Ok(Some(path))
-        } else {
-            Ok(None)
-        }
+        Ok(groups)
     }
 }
 
@@ -102,10 +100,6 @@ fn canonical_existing_ancestor(path: &Utf8Path) -> DoctorResult<Utf8PathBuf> {
         };
         candidate = parent;
     }
-}
-
-fn is_within(root: &Utf8Path, path: &Utf8Path) -> bool {
-    path == root || path.starts_with(root)
 }
 
 fn has_parent_dir(path: &Utf8Path) -> bool {

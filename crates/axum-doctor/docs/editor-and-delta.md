@@ -18,6 +18,12 @@ copies those overlays into `CheckOptions.overlays`, and then uses the same
 workspace discovery, source index, route index, rule registry, and diagnostic
 pipeline as `run_check`.
 
+When you select one package, relative overlay paths start at its package root.
+When you select several packages, they start at the workspace root. Use an
+absolute path to target the same file across selections. For example, an
+overlay for `services/api/src/lib.rs` in a multi-package scan affects only
+the package at `services/api`.
+
 Editor reports set JSON `mode = "editor"` and keep `diff = null`. The entry
 point is intentionally report-oriented rather than LSP-oriented: callers can
 convert the returned report through `JsonReport` and publish diagnostics in the

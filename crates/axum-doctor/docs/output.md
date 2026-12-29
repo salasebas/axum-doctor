@@ -26,6 +26,10 @@ labels such as `scan time`, `packages selected`, `source files scanned`,
 `routes detected`, and diagnostic filter counts. Tests assert labels, not exact
 durations.
 
+For each selected package with zero eligible Rust files, `check` and `ci` print
+the package name and file count to stderr. This warning leaves diagnostic
+counts, exit thresholds, and JSON and SARIF output unchanged.
+
 `--github-annotations` emits GitHub Actions workflow commands to stderr as an
 additional side channel. It does not replace normal human, JSON, or SARIF output;
 use `--quiet` to suppress normal stdout output when only annotations are needed.

@@ -10,6 +10,13 @@
       "id": "AXD0005",
       "severity": "info",
       "message_contains": "explicit resolver"
+    },
+    {
+      "id": "AXD0006",
+      "severity": "info",
+      "file_suffix": "src/lib.rs",
+      "line": 1,
+      "message_contains": "Suppression for AXD4003 is missing a reason"
     }
   ],
   "allow_extra_diagnostics": false

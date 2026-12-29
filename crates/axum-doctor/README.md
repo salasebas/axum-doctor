@@ -88,10 +88,10 @@ Implemented foundations:
 rendered reports stay local unless you redirect, upload, or otherwise share the
 output.
 
-The default scan reads Rust source files under the discovered workspace. It
-canonicalizes candidate `.rs` paths before reading them and skips symlink targets
-outside the workspace root. Symlinks that resolve inside the workspace are
-scanned and reported using the workspace-relative path.
+By default, the scanner reads Rust files under each selected package's `src/`
+directory. A nested workspace member owns its own files even when you select
+only the parent. The scanner resolves symlinks before reading files and skips
+targets outside the workspace or in another package.
 
 Workspace discovery runs `cargo metadata`. Normal `check` invocations use
 Cargo's default metadata behavior, which may consult configured registries. Pass
