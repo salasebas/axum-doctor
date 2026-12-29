@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
-use syn::parse::{ParseStream, Parser};
+use syn::parse::{Parse, ParseStream, Parser};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 
@@ -116,12 +116,8 @@ fn gates_test_code(tokens: &[TokenTree]) -> bool {
 }
 
 fn after_gated_code(tokens: &[TokenTree]) -> TokenStream {
-    let after_statement = |input: ParseStream<'_>| {
-        input.parse::<syn::Stmt>()?;
-        input.parse::<TokenStream>()
-    };
-    after_statement
-        .parse2(tokens.iter().cloned().collect())
+    after_syntax::<syn::Stmt>(tokens)
+        .or_else(|_| after_syntax::<syn::Arm>(tokens))
         .unwrap_or_else(|_| {
             tokens
                 .iter()
@@ -130,6 +126,14 @@ fn after_gated_code(tokens: &[TokenTree]) -> TokenStream {
                 .cloned()
                 .collect()
         })
+}
+
+fn after_syntax<T: Parse>(tokens: &[TokenTree]) -> syn::Result<TokenStream> {
+    let rest = |input: ParseStream<'_>| {
+        input.parse::<T>()?;
+        input.parse()
+    };
+    rest.parse2(tokens.iter().cloned().collect())
 }
 
 fn ends_gated_code(token: &TokenTree) -> bool {

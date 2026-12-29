@@ -105,6 +105,22 @@ fn debug_macros_are_reported_only_where_production_code_invokes_them() {
             1,
         ),
         (
+            "show!(match v { #[cfg(test)] E::P { id } => dbg!(id), _ => 1 });",
+            0,
+        ),
+        (
+            "show!(match v { #[cfg(test)] E::P { id } if id > 1 => { dbg!(id) } _ => 1 });",
+            0,
+        ),
+        (
+            "show!(match v { #[cfg(test)] 1 => if a { 1 } else { dbg!(2) }, _ => 1 });",
+            0,
+        ),
+        (
+            "show!(match v { #[cfg(test)] E::P { id } => id, _ => dbg!(1) });",
+            1,
+        ),
+        (
             "cfg_if! { if #[cfg(test)] { dbg!(1); } else { log(); } }",
             0,
         ),
