@@ -1,4 +1,5 @@
 version = 1
+respect_gitignore = false
 
 [paths]
 include = ["**/src/**/*.rs"]

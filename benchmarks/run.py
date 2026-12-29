@@ -1,5 +1,3 @@
-"""Measure the release CLI on the Axum workspaces in projects.json."""
-
 import json
 import os
 import platform
@@ -132,6 +130,8 @@ def benchmark(project: Project, doctor: Path, reports: Path) -> dict[str, object
 
 
 def main() -> None:
+    started_at = datetime.now(UTC)
+    start = perf_counter_ns()
     records = json.loads((HERE / "projects.json").read_bytes())
     projects = [Project(**record) for record in records]
     if (
@@ -147,7 +147,7 @@ def main() -> None:
     output = Path(tempfile.mkdtemp(prefix="benchmark-", dir=scratch))
     print(f"Results in {output}", flush=True)
     summary: dict[str, object] = {
-        "started_at": datetime.now(UTC).isoformat(),
+        "started_at": started_at.isoformat(),
         "tool_commit": run("git", "rev-parse", "HEAD").decode().strip(),
         "dirty": bool(run("git", "status", "--porcelain")),
         "platform": platform.platform(),
@@ -158,6 +158,7 @@ def main() -> None:
         print(f"Scanning {project.name} at {project.sha}", flush=True)
         results.append(benchmark(project, doctor, output / project.name))
     summary["projects"] = results
+    summary["elapsed_ms"] = (perf_counter_ns() - start) / 1_000_000
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 
 
