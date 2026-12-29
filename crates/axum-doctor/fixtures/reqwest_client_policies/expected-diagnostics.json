@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "expect": [
+    { "id": "AXD6002", "severity": "warn", "file_suffix": "src/lib.rs", "line": 23, "message_contains": "total timeout" },
+    { "id": "AXD6002", "severity": "warn", "file_suffix": "src/lib.rs", "line": 28, "message_contains": "total timeout" },
+    { "id": "AXD6002", "severity": "warn", "file_suffix": "src/lib.rs", "line": 41, "message_contains": "total timeout" }
+  ],
+  "allow_extra_diagnostics": false
+}
