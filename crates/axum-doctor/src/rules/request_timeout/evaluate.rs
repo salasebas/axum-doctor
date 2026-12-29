@@ -3,14 +3,15 @@ mod calls;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 
+use proc_macro2::TokenTree;
+use syn::parse::discouraged::Speculative;
+use syn::parse::ParseStream;
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 use syn::{Block, Expr, FnArg, Local, Macro, Pat, Stmt, Token};
 
-use crate::model::SourceSpan;
-
 use super::functions::{Function, FunctionIndex};
-use super::known_calls::{describe, identifiers, last_segment};
+use super::known_calls::{describe, last_segment};
 use super::production_code::{production_arms, production_statements, visit_production_code};
 use super::value::{handed_over, Coverage, Service, Value};
 
@@ -25,7 +26,7 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>) -> Vec<Service> {
         inlined: BTreeSet::new(),
         inlined_calls: 0,
         indirect: BTreeSet::new(),
-        unresolved_methods: BTreeSet::new(),
+        unresolved_methods: BTreeMap::new(),
         active: Vec::new(),
         exposed: Vec::new(),
         frame: Frame::new(0, 0, Vec::new()),
@@ -43,10 +44,14 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>) -> Vec<Service> {
         let name = function.signature.ident.to_string();
         let may_have_caller = (function.exported && function.is_trait_default)
             || evaluator.indirect.contains(&id)
-            || (function.owner.is_some()
-                && evaluator
-                    .unresolved_methods
-                    .contains(&(function.file.package.as_str(), name.clone())));
+            || evaluator
+                .unresolved_methods
+                .get(&name)
+                .is_some_and(|packages| {
+                    let local = packages.contains(function.file.package.as_str());
+                    (function.is_trait_default && local)
+                        || (function.signature.receiver().is_some() && (local || function.exported))
+                });
         let value = if may_have_caller {
             value.unresolved(&format!("a caller of `{name}`"))
         } else {
@@ -55,7 +60,7 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>) -> Vec<Service> {
         collect_services(value, &mut |service| {
             if evaluator.called.contains(&id) {
                 if function.exported || evaluator.indirect.contains(&id) {
-                    factories.push(service);
+                    factories.push((id, service));
                 }
             } else if function.exported || may_have_caller || service.handed_over {
                 services.push(service);
@@ -72,21 +77,19 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>) -> Vec<Service> {
     );
     let mounted = services
         .iter()
+        .chain(factories.iter().map(|(_, service)| service))
         .flat_map(|service| &service.routes)
-        .map(|route| (location(&route.span), route.registration))
+        .flat_map(|route| route.factories.iter().map(|id| (*id, route.registration)))
         .collect::<BTreeSet<_>>();
-    factories.retain_mut(|factory| {
-        factory
+    for (id, mut service) in factories {
+        service
             .routes
-            .retain(|route| !mounted.contains(&(location(&route.span), route.registration)));
-        !factory.routes.is_empty()
-    });
-    services.extend(factories);
+            .retain(|route| !mounted.contains(&(id, route.registration)));
+        if !service.routes.is_empty() {
+            services.push(service);
+        }
+    }
     services
-}
-
-fn location(span: &SourceSpan) -> (&str, usize, usize) {
-    (span.file.as_str(), span.line, span.column)
 }
 
 fn collect_services(value: Value, emit: &mut impl FnMut(Service)) {
@@ -130,7 +133,7 @@ struct Evaluator<'p> {
     inlined: BTreeSet<usize>,
     inlined_calls: usize,
     indirect: BTreeSet<usize>,
-    unresolved_methods: BTreeSet<(&'p str, String)>,
+    unresolved_methods: BTreeMap<String, BTreeSet<&'p str>>,
     active: Vec<usize>,
     exposed: Vec<(usize, Service)>,
     frame: Frame,
@@ -174,12 +177,15 @@ impl<'p> Evaluator<'p> {
             return value;
         }
         self.called.insert(id);
-        if !affects_callee {
-            return self.standalone(id);
-        }
-        self.inlined.insert(id);
-        self.inlined_calls += 1;
-        self.run(id, self.frame.entry_function, args)
+        let mut value = if affects_callee {
+            self.inlined.insert(id);
+            self.inlined_calls += 1;
+            self.run(id, self.frame.entry_function, args)
+        } else {
+            self.standalone(id)
+        };
+        value.returned_by(id);
+        value
     }
 
     fn run(&mut self, id: usize, entry_function: usize, args: Vec<Value>) -> Value {
@@ -406,14 +412,20 @@ impl<'p> Evaluator<'p> {
             .map(|(_, value)| value)
     }
 
+    fn unresolved_method(&mut self, name: String) {
+        let package = self.function().file.package.as_str();
+        self.unresolved_methods
+            .entry(name)
+            .or_default()
+            .insert(package);
+    }
+
     fn indirect_call(&mut self, path: &syn::Path) {
         let caller = self.function();
-        if let Some(id) = self
-            .index
-            .nested(caller, path)
-            .or_else(|| self.index.resolve(caller, path))
-        {
+        if let Some(id) = self.index.nested(caller, path) {
             self.indirect.insert(id);
+        } else {
+            self.indirect.extend(self.index.candidates(caller, path));
         }
     }
 
@@ -551,18 +563,54 @@ impl<'p> Evaluator<'p> {
 
     fn unparsed_macro(&mut self, item: &Macro) {
         let reason = format!("`{}!`", last_segment(&item.path));
-        for ident in identifiers(item.tokens.clone()) {
-            let name = ident.to_string();
-            if let Some(variable) = self.variable(&name) {
-                let value = mem::replace(variable, Value::Moved);
-                self.expose(value.unresolved(&reason));
-            } else {
-                self.unresolved_methods
-                    .insert((&self.function().file.package, name));
-                self.indirect_call(&ident.into());
+        if let Ok(references) = item.parse_body_with(macro_references) {
+            for reference in references {
+                let path = match reference {
+                    MacroReference::Method(name) => {
+                        self.unresolved_method(name);
+                        continue;
+                    }
+                    MacroReference::Path(path) => path,
+                };
+                if let Some(name) = path.get_ident() {
+                    if let Some(variable) = self.variable(&name.to_string()) {
+                        let value = mem::replace(variable, Value::Moved);
+                        self.expose(value.unresolved(&reason));
+                        continue;
+                    }
+                }
+                self.indirect_call(&path);
             }
         }
     }
+}
+
+enum MacroReference {
+    Path(syn::Path),
+    Method(String),
+}
+
+fn macro_references(input: ParseStream<'_>) -> syn::Result<Vec<MacroReference>> {
+    use syn::parse::Parser;
+
+    let mut references = Vec::new();
+    while !input.is_empty() {
+        if input.peek(Token![.]) && input.peek2(syn::Ident) && input.peek3(syn::token::Paren) {
+            input.parse::<Token![.]>()?;
+            references.push(MacroReference::Method(
+                input.parse::<syn::Ident>()?.to_string(),
+            ));
+            continue;
+        }
+        let fork = input.fork();
+        if let Ok(path) = syn::Path::parse_mod_style(&fork) {
+            input.advance_to(&fork);
+            references.push(MacroReference::Path(path));
+        } else if let TokenTree::Group(group) = input.parse()? {
+            references.extend(macro_references.parse2(group.stream())?);
+        }
+    }
+    Ok(references)
 }
 
 impl Branch<'_> {

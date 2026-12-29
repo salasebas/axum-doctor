@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::model::SourceSpan;
 
 use super::wait::Wait;
@@ -13,6 +15,7 @@ pub(in crate::rules) enum Coverage {
 pub(in crate::rules) struct Route {
     pub(in crate::rules) label: String,
     pub(in crate::rules) span: SourceSpan,
+    pub(super) factories: BTreeSet<usize>,
     pub(super) registration: (usize, proc_macro2::LineColumn),
     pub(in crate::rules) wait: Wait,
     pub(in crate::rules) coverage: Coverage,
@@ -47,6 +50,7 @@ pub(super) fn join_routes(
                 && known.wait == route.wait
         });
         if let Some(known) = known {
+            known.factories.extend(route.factories);
             known.coverage = pick(known.coverage.clone(), route.coverage);
         } else {
             routes.push(route);
@@ -66,6 +70,22 @@ pub(super) enum Value {
 }
 
 impl Value {
+    pub(super) fn returned_by(&mut self, id: usize) {
+        match self {
+            Self::Service(service) => {
+                for route in &mut service.routes {
+                    route.factories.insert(id);
+                }
+            }
+            Self::Tuple(values) => {
+                for value in values {
+                    value.returned_by(id);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn join(self, other: Self) -> Self {
         match (self, other) {
             (Self::Moved, _) | (_, Self::Moved) => Self::Moved,

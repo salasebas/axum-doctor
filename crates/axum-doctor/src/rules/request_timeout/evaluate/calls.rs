@@ -81,8 +81,8 @@ impl Evaluator<'_> {
                 .collect(),
             ),
             Some(KnownCall::Constructor) if !args.iter().any(Value::holds_service) => {
-                self.unresolved_methods
-                    .insert((&caller.file.package, last_segment(&function.path)));
+                self.indirect_call(&function.path);
+                self.unresolved_method(last_segment(&function.path));
                 Value::Component(Coverage::Missing)
             }
             Some(KnownCall::Constructor | KnownCall::Wrapper | KnownCall::MiddlewareFn) | None => {
@@ -176,6 +176,7 @@ impl Evaluator<'_> {
             },
             Value::MethodRouter(methods) => self.method_router_method(methods, name, call),
             Value::Component(coverage) => {
+                self.unresolved_method(name.clone());
                 let mut args = self.arguments(&call.args);
                 if name == "layer" && args.first().is_some_and(Value::holds_service) {
                     return wrap(args.remove(0), &coverage);
@@ -221,8 +222,7 @@ impl Evaluator<'_> {
     }
 
     fn opaque_method(&mut self, receiver: Value, name: &str, call: &ExprMethodCall) -> Value {
-        self.unresolved_methods
-            .insert((&self.function().file.package, name.to_owned()));
+        self.unresolved_method(name.to_owned());
         if matches!(name, "map" | "then" | "and_then") {
             if let Some(Expr::Closure(closure)) = call.args.first() {
                 self.expose(receiver);
@@ -360,6 +360,7 @@ impl Evaluator<'_> {
         })?;
         Some(Route {
             label: method.to_owned(),
+            factories: Default::default(),
             registration: (self.frame.function, span.start()),
             span: self.span(span),
             wait,

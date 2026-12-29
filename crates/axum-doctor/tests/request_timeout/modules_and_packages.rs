@@ -376,3 +376,60 @@ fn type_aliases_resolve_across_targets_and_packages() -> Result<(), Box<dyn std:
     assert_eq!((findings[0].0, findings[0].2), (Severity::Warn, 5));
     Ok(())
 }
+
+#[test]
+fn workspace_factories_keep_their_callers_coverage() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    fs::write(
+        temp.path().join("Cargo.toml"),
+        r#"[workspace]
+members = ["core_api", "users", "server"]
+resolver = "2"
+"#,
+    )?;
+    write_package(
+        &temp.path().join("core_api"),
+        "core_api",
+        "",
+        &[(
+            "src/lib.rs",
+            "pub trait Module { fn router(&self) -> Router; }",
+        )],
+    )?;
+    let routes = r#"use core_api::Module;
+pub struct Users;
+impl Module for Users {
+    fn router(&self) -> Router { Router::new().route("/dyn", get(handler)) }
+}
+impl Users {
+    pub fn app() -> Router { Router::new().route("/static", get(handler)) }
+}
+pub fn api() -> Router { Router::new().route("/macro", get(handler)) }
+async fn handler() { db().await; }"#;
+    write_package(
+        &temp.path().join("users"),
+        "users",
+        "core_api = { path = \"../core_api\" }",
+        &[("src/lib.rs", routes)],
+    )?;
+    let main = r#"async fn main(ms: Vec<Box<dyn core_api::Module>>) {
+        let mut app = users::Users::app().layer(TimeoutLayer::new(LIMIT));
+        for m in ms { app = app.merge(m.router()); }
+        axum::serve(l, app).await;
+        tokio::select! { r = axum::serve(l, users::api()) => r, _ = stop() => Ok(()) }
+    }"#;
+    write_package(
+        &temp.path().join("server"),
+        "server",
+        "core_api = { path = \"../core_api\" }\nusers = { path = \"../users\" }",
+        &[("src/main.rs", main)],
+    )?;
+    let mut actual = scan(temp.path())?;
+    actual.sort_by_key(|finding| finding.2);
+    let severities = actual
+        .iter()
+        .map(|(severity, _, line)| (*severity, *line))
+        .collect::<Vec<_>>();
+    assert_eq!(severities, [(Severity::Info, 4), (Severity::Info, 9)]);
+    Ok(())
+}

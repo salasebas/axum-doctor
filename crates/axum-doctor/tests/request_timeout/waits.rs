@@ -341,3 +341,128 @@ fn routes_macro_checks_the_named_handlers() -> Result<(), Box<dyn std::error::Er
         ),
     ])
 }
+
+#[test]
+fn an_openapi_consumer_does_not_change_the_outer_factory_policy(
+) -> Result<(), Box<dyn std::error::Error>> {
+    assert_severities(&[
+        (
+            "only the outer factory covers the route",
+            r#"pub fn users() -> Router { Router::new().route("/", get(handler)) }
+            pub fn app() -> Router { Router::new().nest("/u", users()).layer(TimeoutLayer::new(LIMIT)) }
+            pub fn spec() -> Api { let (_, api) = app().split_for_parts(); api }"#,
+            &[],
+        ),
+        (
+            "a nested factory contributes one warning",
+            r#"pub fn app() -> Router { Router::new().nest("/u", users()) }
+            pub fn users() -> Router { Router::new().route("/", get(handler)) }
+            pub fn spec() -> Api { let (_, api) = app().split_for_parts(); api }"#,
+            &[Severity::Warn],
+        ),
+        (
+            "a dropped sibling can be exposed independently",
+            r#"fn users() -> Router { Router::new().route("/", get(handler)) }
+            pub fn covered() -> Router { users().layer(TimeoutLayer::new(LIMIT)) }
+            pub fn exposed() -> Router { users() }
+            pub fn dump() { let _ = exposed(); }"#,
+            &[Severity::Warn],
+        ),
+    ])
+}
+
+#[test]
+fn qualified_factory_calls_inside_select_are_uncertain() -> Result<(), Box<dyn std::error::Error>> {
+    for (root, path) in [
+        ("src/main.rs", "routes::app"),
+        ("src/main.rs", "crate::routes::app"),
+        ("src/lib.rs", "routes::app"),
+    ] {
+        let entry = format!(
+            r#"pub mod routes;
+            async fn main() {{
+                tokio::select! {{
+                    r = axum::serve(l, {path}().layer(TimeoutLayer::new(LIMIT))) => r,
+                    _ = stop() => Ok(())
+                }}
+            }}"#
+        );
+        let routes =
+            r#"pub fn app() -> Router { Router::new().route("/", get(|| async { db().await })) }"#;
+        let actual = findings(&[(root, &entry), ("src/routes.rs", routes)])?;
+        assert_eq!(
+            actual,
+            [(Severity::Info, "src/routes.rs".to_owned(), 1)],
+            "{entry}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn imports_preserve_public_factories_and_uncertain_mounts() -> Result<(), Box<dyn std::error::Error>>
+{
+    assert_severities(&[
+        (
+            "owner imported from the parent",
+            r#"pub struct Server;
+            mod routes { use super::*;
+                impl Server { pub fn router(&self) -> Router {
+                    Router::new().route("/", get(super::handler))
+                } }
+            }"#,
+            &[Severity::Warn],
+        ),
+        (
+            "a local private owner takes precedence over the glob",
+            r#"pub struct Server;
+            mod routes { use super::*; struct Server;
+                impl Server { pub fn router(&self) -> Router {
+                    Router::new().route("/", get(super::handler))
+                } }
+            }"#,
+            &[],
+        ),
+        (
+            "a method called inside a macro",
+            r#"struct Server;
+            impl Server { fn build_service(&self) -> Router { Router::new().route("/", get(handler)) } }
+            async fn run(s: Server) {
+                tokio::select! { r = axum::serve(l, s.build_service()) => r, _ = stop() => Ok(()) }
+            }"#,
+            &[Severity::Info],
+        ),
+        (
+            "a function export does not expose its namesake module",
+            r#"mod router {
+                pub fn router() -> Router { Router::new().route("/", get(super::handler)) }
+                pub fn internal() -> Router { Router::new().route("/internal", get(super::handler)) }
+            }
+            pub use router::router;"#,
+            &[Severity::Warn],
+        ),
+        (
+            "public re-export through a private alias",
+            r#"mod a { pub mod b { pub fn app() -> Router {
+                Router::new().route("/", get(super::super::handler))
+            } } }
+            use a::b as c;
+            pub use c::app;"#,
+            &[Severity::Warn],
+        ),
+        (
+            "ambiguous re-exports cannot prove a missing deadline",
+            r#"pub mod a { pub fn app() -> Router { Router::new().route("/a", get(super::handler)) } }
+            pub mod b { pub fn app() -> Router { Router::new().route("/b", get(super::handler)) } }
+            mod all { #[cfg(x)] pub use super::a::app; #[cfg(not(x))] pub use super::b::app; }
+            pub async fn run() { axum::serve(l, all::app().layer(TimeoutLayer::new(LIMIT))).await; }"#,
+            &[Severity::Info, Severity::Info],
+        ),
+        (
+            "an unrelated public factory retains its warning",
+            r#"pub fn app() -> Router { Router::new().route("/", get(handler)) }
+            async fn run() { sdk::app().await; }"#,
+            &[Severity::Warn],
+        ),
+    ])
+}
