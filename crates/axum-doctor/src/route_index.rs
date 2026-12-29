@@ -32,9 +32,7 @@ pub fn build_route_index(source_index: &mut SourceIndex, config: &DoctorConfig) 
             file.package == handler_key.package && file.scanned_path == handler_key.file
         }) {
             for function in &mut file.functions {
-                if function.range.start.line == handler_key.start_line
-                    && function.name == handler_key.name
-                {
+                if function.range.start == handler_key.start {
                     function.is_handler = true;
                 }
             }

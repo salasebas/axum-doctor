@@ -59,6 +59,14 @@ fn middleware_reached_through_a_module_reexport_is_inspected(
     let unresolved: &[Severity] = &[Severity::Info];
     let reexports = [
         (
+            "same-line middleware with the same name in another module",
+            "mod fast { pub async fn limit(request: Request, next: Next) -> Response { \
+                tokio::time::timeout(LIMIT, next.run(request)).await.unwrap_or_else(|_| timed_out()) \
+            } } mod slow { pub async fn limit(request: Request, next: Next) -> Response { next.run(request).await } }",
+            "fast::limit",
+            &[],
+        ),
+        (
             "renamed module",
             "mod http { pub use super::layers as server; }",
             "http::server::bounded",

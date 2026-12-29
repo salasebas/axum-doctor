@@ -1,4 +1,5 @@
 use camino::Utf8PathBuf;
+use proc_macro2::LineColumn;
 use std::collections::BTreeSet;
 use syn::{Expr, ExprPath, Item, ItemFn, Stmt};
 use web_doctor_core::rust_rules::is_test_only;
@@ -213,6 +214,5 @@ impl HandlerReference {
 pub(crate) struct FunctionSymbolKey {
     pub(crate) package: String,
     pub(crate) file: Utf8PathBuf,
-    pub(crate) start_line: usize,
-    pub(crate) name: String,
+    pub(crate) start: LineColumn,
 }

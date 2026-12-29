@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use camino::Utf8PathBuf;
+use proc_macro2::LineColumn;
 use web_doctor_core::rust_rules::is_test_only;
 
 use crate::model::{
@@ -54,7 +55,7 @@ impl FunctionSymbolIndex {
                     package: file.package.clone(),
                     qualified_path,
                     file: file.scanned_path.clone(),
-                    start_line: function.range.start.line,
+                    start: function.range.start,
                     name: function.name.clone(),
                     visibility: function.visibility.clone(),
                     test_only: function.test_only,
@@ -343,7 +344,7 @@ pub(super) struct FunctionSymbol {
     package: String,
     qualified_path: Vec<String>,
     pub(super) file: Utf8PathBuf,
-    start_line: usize,
+    start: LineColumn,
     pub(super) name: String,
     pub(super) visibility: Visibility,
     pub(super) test_only: bool,
@@ -354,8 +355,7 @@ impl FunctionSymbol {
         FunctionSymbolKey {
             package: self.package.clone(),
             file: self.file.clone(),
-            start_line: self.start_line,
-            name: self.name.clone(),
+            start: self.start,
         }
     }
 
@@ -388,10 +388,7 @@ fn push_resolved_symbol<'a>(
 }
 
 fn same_symbol(left: &FunctionSymbol, right: &FunctionSymbol) -> bool {
-    left.package == right.package
-        && left.file == right.file
-        && left.start_line == right.start_line
-        && left.name == right.name
+    left.package == right.package && left.file == right.file && left.start == right.start
 }
 
 fn is_test_file(file: &SourceFile) -> bool {

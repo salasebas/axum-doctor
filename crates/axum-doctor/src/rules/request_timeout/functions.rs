@@ -128,8 +128,7 @@ impl<'p> FunctionIndex<'p> {
                     let key = FunctionSymbolKey {
                         package: file.package.clone(),
                         file: file.scanned_path.clone(),
-                        start_line: function.span().start().line.max(1),
-                        name: function.sig.ident.to_string(),
+                        start: function.span().start(),
                     };
                     let id = self.push(file, module, None, &function.sig, &function.block);
                     self.functions[id].exported = public.function(module, function);
