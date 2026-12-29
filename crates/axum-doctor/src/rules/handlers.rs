@@ -5,6 +5,8 @@ use web_doctor_core::rust_rules::{reqwest_client_without_timeout, HandlerRule};
 use super::helpers::{handler_body_diagnostics, handler_body_rule, source_file_scan_rule};
 use super::production::production_files;
 
+pub(crate) const PANIC_IN_HANDLER: &str = "AXD8004";
+
 pub(super) fn database_rules() -> Vec<RuleDefinition> {
     vec![handler_body_rule(
         HandlerRule::DatabasePool.spec("AXD5002"),
@@ -36,7 +38,7 @@ pub(super) fn errors_rules() -> Vec<RuleDefinition> {
             check_todo_inside_handler,
         ),
         handler_body_rule(
-            HandlerRule::Panic.spec("AXD8004"),
+            HandlerRule::Panic.spec(PANIC_IN_HANDLER),
             check_panic_inside_handler,
         ),
     ]

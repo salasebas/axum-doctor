@@ -12,6 +12,7 @@ mod request_timeout;
 mod routing;
 mod runtime;
 
+pub(crate) use handlers::PANIC_IN_HANDLER;
 pub(crate) use project::UNPARSED_SOURCE;
 pub use registry::built_in_rules;
 
@@ -603,14 +604,14 @@ mod tests {
             },
             ExpectedRule {
                 id: "AXD8004",
-                title: "panic in handler or service",
+                title: "panic in route handler",
                 category: Category::Errors,
                 severity: Severity::Error,
                 confidence: Confidence::High,
                 mode: RuleExecutionMode::HandlerBody,
                 tags: &["errors"],
                 docs_url_present: true,
-                explanation: "Reports panic calls inside route handlers or service-like functions.",
+                explanation: "Reports panic calls inside route handlers.",
                 remediation: "Return typed errors or fallback responses instead of panicking in request paths.",
             },
             ExpectedRule {

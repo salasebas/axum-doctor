@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use syn::{Generics, Item, Path, Type, UseTree};
+use proc_macro2::Span;
+use syn::spanned::Spanned;
+use syn::{Expr, ExprCall, Generics, Item, Path, Type, UseTree};
 
 use super::is_test_only;
 
@@ -48,6 +50,20 @@ impl Names {
         self.scopes.pop();
     }
 
+    pub(super) fn resolve_call(&self, call: &ExprCall) -> Option<(Vec<String>, Span)> {
+        let mut callee = call.func.as_ref();
+        while let Expr::Paren(paren) = callee {
+            callee = &paren.expr;
+        }
+        let Expr::Path(function) = callee else {
+            return None;
+        };
+        if function.qself.is_some() {
+            return None;
+        }
+        Some((self.resolve(&function.path)?, function.path.span()))
+    }
+
     pub(super) fn resolve(&self, path: &Path) -> Option<Vec<String>> {
         let mut segments = path_segments(path);
         if path.leading_colon.is_some() {
@@ -76,17 +92,40 @@ impl Names {
     fn lookup(&self, name: &str, visible: usize) -> Option<(usize, Target)> {
         let mut scopes = self.scopes[..visible].iter().enumerate().rev();
         scopes.find_map(|(depth, scope)| {
-            let target = scope.names.get(name).cloned().or_else(|| {
-                let from_glob = matches!(name, "Client" | "ClientBuilder")
-                    && scope.globs.iter().any(|glob| glob == &["reqwest"]);
-                from_glob.then(|| Target::Path(vec!["reqwest".into(), name.into()]))
-            })?;
+            let target = scope
+                .names
+                .get(name)
+                .cloned()
+                .or_else(|| scope.glob_target(name))?;
             Some((depth, target))
         })
     }
 }
 
 impl Scope {
+    fn glob_target(&self, name: &str) -> Option<Target> {
+        let mut target = None;
+        for glob in &self.globs {
+            let module = glob.iter().map(String::as_str).collect::<Vec<_>>();
+            let known = matches!(
+                (module.as_slice(), name),
+                (
+                    ["reqwest"] | ["reqwest", "blocking"],
+                    "Client" | "ClientBuilder"
+                ) | (["std", "env"], "var" | "var_os" | "vars" | "vars_os")
+            ) || sqlx_type(&module, name).is_some();
+            if known {
+                if target.is_some() {
+                    return Some(Target::LocalOrAmbiguous);
+                }
+                let mut path = glob.clone();
+                path.push(name.into());
+                target = Some(Target::Path(path));
+            }
+        }
+        target
+    }
+
     fn declare(&mut self, item: &Item) {
         let (attrs, name, target) = match item {
             Item::Use(item) => {
@@ -153,6 +192,28 @@ impl Scope {
                 }
             })
             .or_insert(target);
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum SqlxType {
+    Pool,
+    PoolOptions,
+}
+
+pub(super) fn sqlx_type(module: &[&str], name: &str) -> Option<SqlxType> {
+    match (module, name) {
+        (["sqlx"], "Pool" | "PgPool" | "MySqlPool" | "SqlitePool" | "AnyPool")
+        | (["sqlx", "pool"], "Pool")
+        | (["sqlx", "postgres"], "PgPool")
+        | (["sqlx", "mysql"], "MySqlPool")
+        | (["sqlx", "sqlite"], "SqlitePool") => Some(SqlxType::Pool),
+        (["sqlx", "pool"], "PoolOptions")
+        | (["sqlx", "postgres"], "PgPoolOptions")
+        | (["sqlx", "mysql"], "MySqlPoolOptions")
+        | (["sqlx", "sqlite"], "SqlitePoolOptions")
+        | (["sqlx", "any"], "AnyPoolOptions") => Some(SqlxType::PoolOptions),
+        _ => None,
     }
 }
 

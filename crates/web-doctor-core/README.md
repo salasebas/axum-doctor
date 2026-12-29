@@ -26,8 +26,24 @@ let findings = docker_latest::check(&rule, "api/Dockerfile".as_ref(), "FROM rust
 assert_eq!(findings[0].id, "APP01");
 ```
 
-Use `HandlerRule` for functions your framework identifies as handlers.
-Pass framework-specific messages and remediation to `HandlerRule::check`.
+### Handler checks
+
+The analyzer selects the handlers and supplies the message and remediation.
+Pass the exact spans of the selected `syn::ItemFn` nodes to each rule once per
+file. Each diagnostic points to the matching call.
+
+```rust
+use syn::spanned::Spanned;
+
+let handlers: Vec<_> = selected_functions
+    .iter()
+    .map(|function| {
+        let span = function.span();
+        span.start()..span.end()
+    })
+    .collect();
+let findings = rule.check(&metadata, source, &syntax, &handlers, message, help);
+```
 
 See the [example analyzer](https://github.com/salasebas/web-doctor/blob/main/crates/web-doctor-core/tests/framework/main.rs)
 and the [API reference](https://docs.rs/web-doctor-core).

@@ -8,7 +8,7 @@ use crate::model::{
     SourceRange, SourceSpan, Suppression,
 };
 use crate::rule::{built_in_metadata, RuleExecutionMode, RuleMetadata};
-use crate::rules::UNPARSED_SOURCE;
+use crate::rules::{PANIC_IN_HANDLER, UNPARSED_SOURCE};
 use web_doctor_core::{
     DiagnosticPolicy, IntroducedOnlyComparison, ProcessedDiagnostics, RuleSettings,
 };
@@ -102,7 +102,10 @@ fn stable_fingerprint(diagnostic: &Diagnostic, project: &ScanContext<'_>) -> Str
             _ => {}
         }
     }
-    let kind = normalize_fingerprint_part(&diagnostic.title);
+    let kind = match diagnostic.id.as_str() {
+        PANIC_IN_HANDLER => "panic-in-handler-or-service".to_owned(),
+        _ => normalize_fingerprint_part(&diagnostic.title),
+    };
 
     [
         normalize_identifier_part(&diagnostic.id),

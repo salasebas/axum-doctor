@@ -13,7 +13,7 @@ use web_doctor_core::rust_rules::{
     hardcoded_bind, hardcoded_secret,
     missing_lockfile::{self, Lockfile},
     missing_tracing_subscriber, reqwest_client_without_timeout, suppression_missing_reason,
-    unparsed_source, unused_suppression, workspace_resolver, Function, HandlerRule, Source,
+    unparsed_source, unused_suppression, workspace_resolver, HandlerRule, Source,
 };
 use web_doctor_core::{RuleMetadata, RuleMetadataSpec, SourceSpan, Suppression, SuppressionConfig};
 
@@ -26,16 +26,6 @@ fn source(text: &str) -> Source<'_> {
         package: "server",
         path: Utf8Path::new("src/main.rs"),
         text,
-    }
-}
-
-fn function(body: &str) -> Function<'_> {
-    Function {
-        package: "server",
-        path: Utf8Path::new("src/api.rs"),
-        name: "query",
-        start_line: 12,
-        body,
     }
 }
 
@@ -295,36 +285,197 @@ fn secret_checks_require_both_metadata_role_and_matching_value(
     Ok(())
 }
 
+fn handler_findings(
+    rule: HandlerRule,
+    text: &str,
+) -> Result<Vec<web_doctor_core::Diagnostic>, Box<dyn std::error::Error>> {
+    let syntax = syn::parse_file(text)?;
+    let handler = syntax.items.last().ok_or("missing handler")?.span();
+    Ok(rule.check(
+        &metadata(rule.spec("HANDLER")),
+        source(text),
+        &syntax,
+        &[handler.start()..handler.end()],
+        "Handler issue",
+        "Use shared context.",
+    ))
+}
+
 #[test]
-fn handlers_use_the_adapters_guidance_only_when_the_pattern_matches() {
-    for (rule, body) in [
-        (HandlerRule::DatabasePool, "PgPool::connect(url)"),
-        (HandlerRule::HttpClient, "reqwest::Client::new()"),
-        (HandlerRule::Environment, "std::env::var(key)"),
-        (HandlerRule::Unwrap, "result.unwrap()"),
-        (HandlerRule::Placeholder, "todo!()"),
-        (HandlerRule::Panic, "panic!()"),
+fn handlers_report_each_call_at_its_path_or_method() -> Result<(), Box<dyn std::error::Error>> {
+    let text = r#"use reqwest::Client as Http;
+use sqlx::postgres::PgPoolOptions;
+use std::env as vars;
+async fn query() {
+    Http :: new ();
+    PgPoolOptions::new()
+        .max_connections(4)
+        .connect("postgres://private").await;
+    vars::var("private")
+        .expect ("private");
+    result.unwrap().unwrap();
+    if false { core::unimplemented!("private"); }
+    std::panic! ["private"];
+}"#;
+    for (rule, positions) in [
+        (HandlerRule::DatabasePool, vec![(8, 10)]),
+        (HandlerRule::HttpClient, vec![(5, 5)]),
+        (HandlerRule::Environment, vec![(9, 5)]),
+        (HandlerRule::Unwrap, vec![(10, 10), (11, 12), (11, 21)]),
+        (HandlerRule::Placeholder, vec![(12, 16)]),
+        (HandlerRule::Panic, vec![(13, 5)]),
     ] {
-        let meta = metadata(rule.spec("HANDLER"));
-        let check = |body: &str| {
-            rule.check(
-                &meta,
-                function(body),
-                "Handler issue",
-                "Use shared context.",
-            )
-        };
-        assert!(check("Ok(response)").is_none());
-        let finding = check(body);
-        assert!(
-            finding.is_some_and(|d| d.message == "Handler issue"
-                && d.help == ["Use shared context."]
-                && d.span == Some(SourceSpan::new("src/api.rs", 12, 1))
-                && d.fingerprint
-                    .starts_with("HANDLER:server:src/api.rs:query:")),
-            "{rule:?}"
-        );
+        let findings = handler_findings(rule, text)?;
+        assert_eq!(findings.len(), positions.len(), "{rule:?}");
+        for (finding, (line, column)) in findings.iter().zip(positions) {
+            assert_eq!(finding.message, "Handler issue");
+            assert_eq!(finding.help, ["Use shared context."]);
+            assert_eq!(
+                finding.span,
+                Some(SourceSpan::new("src/main.rs", line, column))
+            );
+            assert!(finding
+                .fingerprint
+                .starts_with("HANDLER:server:src/main.rs:query:"));
+            assert_eq!(finding.evidence[0].kind, "handler");
+            assert!(!finding.evidence[0].value.contains("private"));
+        }
     }
+    Ok(())
+}
+
+#[test]
+fn handlers_ignore_text_test_code_and_other_items() -> Result<(), Box<dyn std::error::Error>> {
+    let text = r#"fn startup() { reqwest::Client::new(); std::env::vars(); }
+fn query() {
+    // sqlx::PgPool::connect(url) std::env::var(key)
+    fn helper() { reqwest::Client::new(); todo!() }
+    const EXAMPLE: () = panic!();
+    #[cfg(test)] let _ = reqwest::Client::new();
+    #[cfg(test)] panic!("test");
+    #[cfg(test)] { std::env::var("PORT").unwrap(); }
+    stringify!(todo!());
+    quote::quote!(panic!());
+    custom::todo!();
+    custom::panic!();
+    format!("{}", { #[cfg(test)] result.unwrap(); 1 });
+    "todo!() .unwrap() panic!( Client::new()"
+}"#;
+    for rule in [
+        HandlerRule::DatabasePool,
+        HandlerRule::HttpClient,
+        HandlerRule::Environment,
+        HandlerRule::Unwrap,
+        HandlerRule::Placeholder,
+        HandlerRule::Panic,
+    ] {
+        assert!(handler_findings(rule, text)?.is_empty(), "{rule:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn handlers_require_evidence_for_the_callee() -> Result<(), Box<dyn std::error::Error>> {
+    use HandlerRule::{DatabasePool, Environment, HttpClient, Panic, Placeholder, Unwrap};
+    for (rule, body, expected) in [
+        (
+            DatabasePool,
+            "use sqlx::*;
+             PgPool::connect(url);
+             MySqlPool::connect_with(opts);
+             SqlitePool::connect_lazy(url);
+             Pool::<Db>::connect_lazy_with(opts);",
+            4,
+        ),
+        (
+            DatabasePool,
+            "use sqlx::sqlite::*; SqlitePoolOptions::new().connect_lazy(url);",
+            1,
+        ),
+        (
+            DatabasePool,
+            "sqlx::postgres::PgPoolOptions::new();
+             sqlx::PgPool::connect;
+             other::Pool::connect(url);
+             Pool::connect(url);",
+            0,
+        ),
+        (
+            HttpClient,
+            "use reqwest::Client; { struct Client; Client::new(); } Client::builder().build();",
+            1,
+        ),
+        (
+            HttpClient,
+            "Client::new(); other::Client::new(); reqwest::Client::new;",
+            0,
+        ),
+        (
+            HttpClient,
+            "type Client = reqwest::blocking::Client; Client::new();",
+            1,
+        ),
+        (
+            Environment,
+            "use std::env::{var as read, var_os, vars, vars_os};
+             read(key); var_os(key); vars(); vars_os();",
+            4,
+        ),
+        (
+            Environment,
+            "env::var(key); other::env::var(key); std::env::var;",
+            0,
+        ),
+        (
+            Unwrap,
+            "value.unwrap_or(1); value.unwrap(1); value.expect();",
+            0,
+        ),
+        (
+            Unwrap,
+            r#"println!("{}", async { result.unwrap() }.await);"#,
+            1,
+        ),
+        (
+            Placeholder,
+            r#"let run = || todo!("later"); format!("{}", std::todo!());"#,
+            2,
+        ),
+        (Panic, r#"let _ = core::panic! { "oops" };"#, 1),
+    ] {
+        let text = format!("fn query() {{ {body} }}");
+        assert_eq!(handler_findings(rule, &text)?.len(), expected, "{body}");
+    }
+    for text in [
+        "use reqwest::Client; fn query<Client>() { Client::new(); }",
+        "mod reqwest {} fn query() { reqwest::Client::new(); }",
+        "#[test] fn query() { reqwest::Client::new(); }",
+    ] {
+        assert!(handler_findings(HttpClient, text)?.is_empty(), "{text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn handler_selection_requires_the_exact_function_span() -> Result<(), Box<dyn std::error::Error>> {
+    let text = "fn query() { todo!() } mod api { fn query() { todo!() } }";
+    let syntax = syn::parse_file(text)?;
+    let syn::Item::Mod(module) = &syntax.items[1] else {
+        return Err("missing module".into());
+    };
+    let (_, items) = module.content.as_ref().ok_or("missing items")?;
+    let selected = items[0].span();
+    let rule = HandlerRule::Placeholder;
+    let meta = metadata(rule.spec("HANDLER"));
+    let check = |range| rule.check(&meta, source(text), &syntax, &[range], "Issue", "Help");
+    let findings = check(selected.start()..selected.end());
+    assert_eq!(findings.len(), 1);
+    assert_eq!(
+        findings[0].span,
+        Some(SourceSpan::new("src/main.rs", 1, 47))
+    );
+    assert!(check(selected.start()..module.span().end()).is_empty());
+    Ok(())
 }
 
 fn untimed_client_lines(text: &str) -> syn::Result<Vec<usize>> {

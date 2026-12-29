@@ -50,13 +50,3 @@ pub struct Source<'a> {
     pub path: &'a Utf8Path,
     pub text: &'a str,
 }
-
-/// A function indexed by the analyzer, with a one-based source line.
-#[derive(Debug, Clone, Copy)]
-pub struct Function<'a> {
-    pub package: &'a str,
-    pub path: &'a Utf8Path,
-    pub name: &'a str,
-    pub start_line: usize,
-    pub body: &'a str,
-}
