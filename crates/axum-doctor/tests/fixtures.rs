@@ -22,6 +22,196 @@ fn fixture_expectations_match() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn factory_and_local_bindings_keep_the_extended_router() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/utoipa_routes");
+    copy_dir(&fixture, temp.path())?;
+    let base = r#"fn base() -> OpenApiRouter { OpenApiRouter::new().route("/known", get(show)) }"#;
+    let api = "fn api() -> OpenApiRouter { base().routes(routes!(health)) }";
+    let app = r#"
+        fn app() {
+            let initial = api();
+            let router = initial.route("/extra/:id", get(show));
+            serve(router);
+        }
+    "#;
+    for source in [
+        format!("{base}\n{api}\n{app}"),
+        format!("{app}\n{api}\n{base}"),
+    ] {
+        fs::write(temp.path().join("src/lib.rs"), source)?;
+        let stdout = inspect_routes(temp.path())?;
+        assert_eq!(stdout.matches("/known").count(), 1, "{stdout}");
+        assert_eq!(stdout.matches("/extra/:id").count(), 1, "{stdout}");
+        assert_eq!(stdout.matches("UNRESOLVED").count(), 1, "{stdout}");
+    }
+    Ok(())
+}
+
+#[test]
+fn repeated_factories_keep_duplicates_scoped_to_one_router(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/utoipa_routes");
+    copy_dir(&fixture, temp.path())?;
+    fs::write(
+        temp.path().join("src/lib.rs"),
+        r#"
+        fn base() -> OpenApiRouter {
+            OpenApiRouter::new()
+                .nest("/api", OpenApiRouter::new().route("/known", get(show)))
+                .merge(OpenApiRouter::new().route("/other", get(show)))
+                .routes(routes!(list))
+        }
+        fn first() -> OpenApiRouter { base() }
+        fn second() -> OpenApiRouter { base().route("/api/known", get(other)) }
+    "#,
+    )?;
+    let report = run_check(&ScanOptions {
+        manifest_path: Some(utf8_path(temp.path())?.join("Cargo.toml")),
+        profile: Some(Profile::Prod),
+        ..ScanOptions::default()
+    })?;
+    let duplicates = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.id == "AXD2003")
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        duplicates,
+        ["GET /api/known is defined 2 times after route canonicalization."]
+    );
+    let stdout = inspect_routes(temp.path())?;
+    assert_eq!(stdout.matches("UNRESOLVED").count(), 1, "{stdout}");
+    Ok(())
+}
+
+#[test]
+fn inspect_partial_utoipa_routes() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/utoipa_routes");
+    copy_dir(&fixture, temp.path())?;
+    let stdout = inspect_routes(temp.path())?;
+    assert!(stdout.contains("partial"), "{stdout}");
+    assert_eq!(stdout.matches("/users/:id").count(), 1, "{stdout}");
+    assert_eq!(stdout.matches("UNRESOLVED").count(), 2, "{stdout}");
+    for line in [6, 7] {
+        assert!(
+            stdout.contains(&format!("source=src/lib.rs:{line}")),
+            "{stdout}"
+        );
+    }
+    Ok(())
+}
+
+fn inspect_routes(dir: &Path) -> Result<String, Box<dyn std::error::Error>> {
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .current_dir(dir)
+        .args(["inspect", "routes"])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+#[test]
+fn endpoint_checks_use_each_packages_route_coverage() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let root = utf8_path(temp.path())?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"2\"\n",
+    )?;
+    for (name, source) in [
+        (
+            "partial",
+            r#"
+            fn app() {
+                let (router, _): (Router, OpenApi) = OpenApiRouter::new()
+                    .routes(utoipa_axum::routes!(list, create))
+                    .route_layer(auth())
+                    .split_for_parts();
+                router.route("/health", get(health))
+            }
+        "#,
+        ),
+        (
+            "dynamic",
+            r#"
+            fn app() {
+                Router::new().route("/items", get(list)).route(path(), get(health))
+            }
+        "#,
+        ),
+        (
+            "opaque",
+            r#"
+            fn app() {
+                Router::new().route("/items", get(list)).route("/health", methods())
+            }
+        "#,
+        ),
+        (
+            "unknown",
+            r#"
+            fn extend(router: OpenApiRouter) -> OpenApiRouter {
+                router.route_layer(auth()).routes(routes!(list))
+            }
+        "#,
+        ),
+        (
+            "empty",
+            r#"
+            fn app() -> OpenApiRouter {
+                OpenApiRouter::new().route_layer(auth()).routes(routes!(list))
+            }
+        "#,
+        ),
+        (
+            "complete",
+            r#"
+            fn app() {
+                let _other = catalog.routes(items);
+                Router::new().route("/items", get(list))
+            }
+        "#,
+        ),
+    ] {
+        let package = root.join("crates").join(name);
+        fs::create_dir_all(package.join("src"))?;
+        fs::write(
+            package.join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n[dependencies]\naxum = \"0.8\"\n"),
+        )?;
+        fs::write(package.join("src/lib.rs"), source)?;
+    }
+
+    let report = run_check(&ScanOptions {
+        manifest_path: Some(root.join("Cargo.toml")),
+        workspace: true,
+        profile: Some(Profile::Prod),
+        ..ScanOptions::default()
+    })?;
+    let packages = |id: &str| {
+        report
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.id == id)
+            .map(|diagnostic| diagnostic.package.as_deref())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(packages("AXD2006"), [Some("complete")]);
+    assert_eq!(packages("AXD2007"), [Some("complete")]);
+    assert_eq!(packages("AXD2010"), [Some("partial")]);
+    assert_eq!(packages("AXD2011"), [Some("empty")]);
+    Ok(())
+}
+
+#[test]
 fn missing_lockfile_fixture_expectation_matches() -> Result<(), Box<dyn std::error::Error>> {
     let case = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures")

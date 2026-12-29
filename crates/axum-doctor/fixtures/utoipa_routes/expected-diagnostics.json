@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "expect": [
+    { "id": "AXD2009", "file_suffix": "src/lib.rs", "line": 10 }
+  ],
+  "absent": [
+    { "id": "AXD2003" },
+    { "id": "AXD2006" },
+    { "id": "AXD2007" }
+  ],
+  "allow_extra_diagnostics": true
+}

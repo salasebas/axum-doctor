@@ -2,7 +2,7 @@ use semver::Version;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::RuntimeKind;
-use crate::model::{Category, Confidence, Diagnostic, HttpMethod, RouteIndex, RouteInfo, Severity};
+use crate::model::{Category, Confidence, Diagnostic, HttpMethod, RouteInfo, Severity};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
 use super::helpers::{
@@ -169,20 +169,21 @@ pub(super) fn check_duplicate_routes(
         })
         .cloned()
         .collect::<BTreeSet<_>>();
-    let mut groups: BTreeMap<(String, String, HttpMethod, String), Vec<&RouteInfo>> =
-        BTreeMap::new();
-    for route in &context.project.route_index.routes {
-        let router_context =
-            effective_router_context(&context.project.route_index, route, &referenced_router_ids);
-        groups
-            .entry((
-                route.package.clone(),
-                router_context,
-                route.method,
-                route.canonical_path.clone(),
-            ))
-            .or_default()
-            .push(route);
+    let mut groups: BTreeMap<(&str, HttpMethod, &str), Vec<&RouteInfo>> = BTreeMap::new();
+    for root in context
+        .project
+        .route_index
+        .routers
+        .iter()
+        .filter(|router| !referenced_router_ids.contains(&router.id))
+    {
+        for node in &root.routes {
+            let route = &node.route;
+            groups
+                .entry((&root.id, route.method, &route.canonical_path))
+                .or_default()
+                .push(route);
+        }
     }
 
     groups
@@ -222,27 +223,17 @@ pub(super) fn check_duplicate_routes(
         .collect()
 }
 
-fn effective_router_context(
-    index: &RouteIndex,
-    route: &RouteInfo,
-    referenced_router_ids: &BTreeSet<String>,
-) -> String {
-    index
-        .routers
-        .iter()
-        .filter(|router| !referenced_router_ids.contains(&router.id))
-        .find(|router| router.routes.iter().any(|node| node.route == *route))
-        .map(|router| router.id.clone())
-        .unwrap_or_else(|| route.router_id.clone())
-}
-
 pub(super) fn check_missing_health(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
     selected_axum_packages(context.project)
-        .filter(|package| route_count(context, &package.name) > 0)
-        .filter(|_| !context.project.route_index.has_path(&context.config.detect.health_paths))
+        .filter(|package| {
+            context.project.route_index.package_missing_endpoint(
+                &package.name,
+                &context.config.detect.health_paths,
+            )
+        })
         .map(|package| {
             base(metadata)
                 .package(package.name.clone())
@@ -265,12 +256,11 @@ pub(super) fn check_missing_readiness(
         return Vec::new();
     }
     selected_axum_packages(context.project)
-        .filter(|package| route_count(context, &package.name) > 0)
-        .filter(|_| {
-            !context
+        .filter(|package| {
+            context
                 .project
                 .route_index
-                .has_path(&context.config.detect.readiness_paths)
+                .package_missing_endpoint(&package.name, &context.config.detect.readiness_paths)
         })
         .map(|package| {
             base(metadata)
@@ -407,6 +397,7 @@ pub(super) fn check_route_layer_empty(
             .package_route_layers(&package.name)
         {
             if layer.routes_before == 0
+                && layer.confidence == Confidence::High
                 && seen.insert((
                     package.name.clone(),
                     layer.span.file.clone(),

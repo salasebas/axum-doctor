@@ -37,8 +37,9 @@ impl TopologyMaterializer<'_> {
         let mut router_layers = Vec::new();
         let mut state = Vec::new();
         let mut unresolved_references = Vec::new();
+        let unresolved_at_entry = self.unresolved_references.len();
         let mut active_state = inherited_state.to_vec();
-        let mut confidence = summary.confidence;
+        let mut confidence = summary.initial_confidence;
 
         for operation in &summary.operations {
             match operation {
@@ -128,7 +129,13 @@ impl TopologyMaterializer<'_> {
                         span: layer.span.clone(),
                         routes_before: before,
                         routes_after: 0,
-                        confidence: Confidence::High,
+                        confidence: if unresolved_references.is_empty()
+                            && self.unresolved_references.len() == unresolved_at_entry
+                        {
+                            summary.initial_confidence
+                        } else {
+                            Confidence::Low
+                        },
                     });
                 }
                 RouterOperation::RouterLayer(layer) => {

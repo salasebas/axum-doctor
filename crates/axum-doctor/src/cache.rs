@@ -1,4 +1,4 @@
-pub(crate) const ROUTE_MODULE_GRAPH_VERSION: &str = "2";
+pub(crate) const ROUTE_MODULE_GRAPH_VERSION: &str = "3";
 
 pub(crate) fn stable_hash(value: &str) -> String {
     let mut hash = 0xcbf29ce484222325_u64;

@@ -34,7 +34,7 @@ pub(super) struct RouterSummary {
     pub(super) label: Option<String>,
     pub(super) span: SourceSpan,
     pub(super) operations: Vec<RouterOperation>,
-    pub(super) confidence: Confidence,
+    pub(super) initial_confidence: Confidence,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -13,9 +13,9 @@ use super::model::{
     RouterOperation, RouterReference, RouterSummary, StateCall, UnresolvedCall,
 };
 use super::paths::{
-    auth_markers, expr_path_ident, expr_reference, is_router_new_call, method_router_calls,
-    method_span, pat_ident, path_segments, qualified_function_key, route_path_literal, router_id,
-    span_snippet, span_start,
+    auth_markers, expr_path_ident, expr_reference, is_router_constructor, method_router_calls,
+    method_span, path_segments, qualified_function_key, registers_routes_macro, route_path_literal,
+    router_binding, router_id, span_snippet, span_start,
 };
 use super::symbols::FunctionSymbolIndex;
 
@@ -28,86 +28,110 @@ pub(super) fn extract_topology(
         return ExtractedTopology::default();
     };
 
-    let mut first_pass = FileRouteCollector::new(file, config, symbols, BTreeMap::new());
-    first_pass.collect_items(&parsed.items);
-    let function_routers = first_pass.function_routers;
+    let mut collector = FileRouteCollector {
+        file,
+        config,
+        symbols,
+        pending: BTreeMap::new(),
+        function_routers: BTreeMap::new(),
+        candidate_roots: Vec::new(),
+        referenced_router_ids: BTreeSet::new(),
+    };
+    let mut order = Vec::new();
+    collector.index_items(&parsed.items, &mut file.module_path.clone(), &mut order);
+    for key in order {
+        collector.collect_function(&key);
+    }
+    collector.into_topology()
+}
 
-    let mut second_pass = FileRouteCollector::new(file, config, symbols, function_routers);
-    second_pass.collect_items(&parsed.items);
-    second_pass.into_topology()
+struct RouterFunction<'a> {
+    module_path: Vec<String>,
+    function: &'a ItemFn,
 }
 
 struct FileRouteCollector<'a> {
     file: &'a SourceFile,
     config: &'a DoctorConfig,
     symbols: &'a FunctionSymbolIndex,
-    module_path: Vec<String>,
+    pending: BTreeMap<String, Vec<RouterFunction<'a>>>,
     function_routers: BTreeMap<String, RouterSummary>,
     candidate_roots: Vec<RouterSummary>,
     referenced_router_ids: BTreeSet<String>,
 }
 
 impl<'a> FileRouteCollector<'a> {
-    fn new(
-        file: &'a SourceFile,
-        config: &'a DoctorConfig,
-        symbols: &'a FunctionSymbolIndex,
-        function_routers: BTreeMap<String, RouterSummary>,
-    ) -> Self {
-        Self {
-            file,
-            config,
-            symbols,
-            module_path: file.module_path.clone(),
-            function_routers,
-            candidate_roots: Vec::new(),
-            referenced_router_ids: BTreeSet::new(),
-        }
-    }
-
-    fn collect_items(&mut self, items: &[Item]) {
+    fn index_items(
+        &mut self,
+        items: &'a [Item],
+        module_path: &mut Vec<String>,
+        order: &mut Vec<String>,
+    ) {
         for item in items {
             match item {
-                Item::Fn(function) => self.collect_function(function),
+                Item::Fn(function) => {
+                    let key = qualified_function_key(module_path, &function.sig.ident.to_string());
+                    order.push(key.clone());
+                    self.pending.entry(key).or_default().push(RouterFunction {
+                        module_path: module_path.clone(),
+                        function,
+                    });
+                }
                 Item::Mod(module) => {
                     let Some((_, items)) = &module.content else {
                         continue;
                     };
-                    self.module_path.push(module.ident.to_string());
-                    self.collect_items(items);
-                    self.module_path.pop();
+                    module_path.push(module.ident.to_string());
+                    self.index_items(items, module_path, order);
+                    module_path.pop();
                 }
                 _ => {}
             }
         }
     }
 
-    fn collect_function(&mut self, function: &ItemFn) {
-        let mut analyzer = FunctionRouteAnalyzer {
-            file: self.file,
-            config: self.config,
-            symbols: self.symbols,
-            module_path: self.module_path.clone(),
-            function_routers: &self.function_routers,
-            env: BTreeMap::new(),
-            candidate_roots: Vec::new(),
-            referenced_router_ids: BTreeSet::new(),
-            return_summary: None,
+    fn collect_function(&mut self, key: &str) {
+        let Some(functions) = self.pending.remove(key) else {
+            return;
         };
-        analyzer.analyze_block(&function.block.stmts);
-
-        let return_summary = analyzer.return_summary.clone();
-        let candidate_roots = std::mem::take(&mut analyzer.candidate_roots);
-        let referenced_router_ids = std::mem::take(&mut analyzer.referenced_router_ids);
-        drop(analyzer);
-
-        if let Some(return_summary) = return_summary {
-            let key = qualified_function_key(&self.module_path, &function.sig.ident.to_string());
-            self.function_routers.insert(key, return_summary);
+        for RouterFunction {
+            module_path,
+            function,
+        } in functions
+        {
+            let mut analyzer = FunctionRouteAnalyzer {
+                file: self.file,
+                config: self.config,
+                module_path,
+                collector: self,
+                env: BTreeMap::new(),
+                candidate_roots: Vec::new(),
+                return_summary: None,
+            };
+            analyzer.analyze_block(&function.block.stmts);
+            if let Some(summary) = analyzer.return_summary {
+                analyzer
+                    .collector
+                    .function_routers
+                    .insert(key.to_owned(), summary);
+            }
+            analyzer
+                .collector
+                .candidate_roots
+                .extend(analyzer.candidate_roots);
         }
+    }
 
-        self.candidate_roots.extend(candidate_roots);
-        self.referenced_router_ids.extend(referenced_router_ids);
+    fn resolve_router(
+        &mut self,
+        module_path: &[String],
+        segments: &[String],
+    ) -> Option<RouterSummary> {
+        let (key, _) =
+            self.symbols
+                .resolve_function_path(&self.file.package, module_path, segments)?;
+        self.collect_function(&key);
+        self.function_routers.get(&key).cloned()
     }
 
     fn into_topology(self) -> ExtractedTopology {
@@ -132,6 +156,10 @@ impl<'a> FileRouteCollector<'a> {
                 .extend(routes.into_iter().map(|route| route.info));
         }
 
+        let mut seen = BTreeSet::new();
+        materializer
+            .unresolved_references
+            .retain(|reference| seen.insert((reference.span.line, reference.span.column)));
         ExtractedTopology {
             routes: materializer.routes,
             routers: materializer.routers,
@@ -141,19 +169,17 @@ impl<'a> FileRouteCollector<'a> {
     }
 }
 
-struct FunctionRouteAnalyzer<'a> {
+struct FunctionRouteAnalyzer<'a, 'file> {
     file: &'a SourceFile,
     config: &'a DoctorConfig,
-    symbols: &'a FunctionSymbolIndex,
     module_path: Vec<String>,
-    function_routers: &'a BTreeMap<String, RouterSummary>,
+    collector: &'a mut FileRouteCollector<'file>,
     env: BTreeMap<String, RouterSummary>,
     candidate_roots: Vec<RouterSummary>,
-    referenced_router_ids: BTreeSet<String>,
     return_summary: Option<RouterSummary>,
 }
 
-impl FunctionRouteAnalyzer<'_> {
+impl FunctionRouteAnalyzer<'_, '_> {
     fn analyze_block(&mut self, statements: &[Stmt]) {
         for statement in statements {
             match statement {
@@ -165,17 +191,8 @@ impl FunctionRouteAnalyzer<'_> {
             }
         }
 
-        let mut candidate_ids = self
-            .candidate_roots
-            .iter()
-            .map(|summary| summary.id.clone())
-            .collect::<BTreeSet<_>>();
-        for summary in self.env.values() {
-            if !self.referenced_router_ids.contains(&summary.id)
-                && candidate_ids.insert(summary.id.clone())
-            {
-                self.candidate_roots.push(summary.clone());
-            }
+        for summary in std::mem::take(&mut self.env).into_values() {
+            self.push_candidate_root(summary);
         }
     }
 
@@ -183,7 +200,7 @@ impl FunctionRouteAnalyzer<'_> {
         let Some(init) = &local.init else {
             return;
         };
-        let Some(name) = pat_ident(&local.pat) else {
+        let Some(name) = router_binding(&local.pat, &init.expr) else {
             return;
         };
         let Some(mut summary) = self.router_from_expr(&init.expr) else {
@@ -225,24 +242,43 @@ impl FunctionRouteAnalyzer<'_> {
     }
 
     fn push_candidate_root(&mut self, summary: RouterSummary) {
-        if !self
+        if let Some(existing) = self
             .candidate_roots
-            .iter()
-            .any(|candidate| candidate.id == summary.id)
+            .iter_mut()
+            .find(|candidate| candidate.id == summary.id)
         {
+            if summary.operations.len() > existing.operations.len()
+                && summary.operations.starts_with(&existing.operations)
+            {
+                *existing = summary;
+            }
+        } else {
             self.candidate_roots.push(summary);
         }
     }
 
     fn router_from_expr(&mut self, expr: &Expr) -> Option<RouterSummary> {
         match expr {
-            Expr::Call(call) if is_router_new_call(call) => {
-                Some(self.new_router_summary(call.span()))
+            Expr::Call(call) if is_router_constructor(call) => {
+                Some(self.new_router_summary(call.span(), Confidence::High))
             }
             Expr::Call(call) => self.router_from_function_call(call),
-            Expr::MethodCall(method_call) => {
-                let mut summary = self.router_from_expr(&method_call.receiver)?;
-                self.append_method_call(&mut summary, method_call);
+            Expr::MethodCall(_) => {
+                let mut receiver = expr;
+                let mut calls = Vec::new();
+                while let Expr::MethodCall(call) = receiver {
+                    calls.push(call);
+                    receiver = &call.receiver;
+                }
+                let mut summary = self.router_from_expr(receiver).or_else(|| {
+                    calls
+                        .iter()
+                        .any(|call| registers_routes_macro(call))
+                        .then(|| self.new_router_summary(receiver.span(), Confidence::Low))
+                })?;
+                for call in calls.into_iter().rev() {
+                    self.append_method_call(&mut summary, call);
+                }
                 Some(summary)
             }
             Expr::Path(path) => self.router_from_path(path),
@@ -260,19 +296,16 @@ impl FunctionRouteAnalyzer<'_> {
         }
     }
 
-    fn router_from_path(&self, path: &ExprPath) -> Option<RouterSummary> {
+    fn router_from_path(&mut self, path: &ExprPath) -> Option<RouterSummary> {
         let segments = path_segments(&path.path)?;
         if segments.len() == 1 {
             return self.env.get(segments.first()?).cloned();
         }
 
-        let (qualified_path, _) =
-            self.symbols
-                .resolve_function_path(&self.file.package, &self.module_path, &segments)?;
-        self.function_routers.get(&qualified_path).cloned()
+        self.collector.resolve_router(&self.module_path, &segments)
     }
 
-    fn router_from_function_call(&self, call: &ExprCall) -> Option<RouterSummary> {
+    fn router_from_function_call(&mut self, call: &ExprCall) -> Option<RouterSummary> {
         if !call.args.is_empty() {
             return None;
         }
@@ -280,13 +313,17 @@ impl FunctionRouteAnalyzer<'_> {
             return None;
         };
         let segments = path_segments(&function.path)?;
-        let (qualified_path, _) =
-            self.symbols
-                .resolve_function_path(&self.file.package, &self.module_path, &segments)?;
-        self.function_routers.get(&qualified_path).cloned()
+        let mut summary = self
+            .collector
+            .resolve_router(&self.module_path, &segments)?;
+        self.collector.referenced_router_ids.insert(summary.id);
+        let start = span_start(call.span());
+        summary.span = self.file.span_at(start.line, start.column + 1);
+        summary.id = router_id(self.file, &summary.span);
+        Some(summary)
     }
 
-    fn new_router_summary(&self, span: Span) -> RouterSummary {
+    fn new_router_summary(&self, span: Span, initial_confidence: Confidence) -> RouterSummary {
         let start = span_start(span);
         let source_span = self.file.span_at(start.line, start.column + 1);
         RouterSummary {
@@ -296,12 +333,12 @@ impl FunctionRouteAnalyzer<'_> {
             label: None,
             span: source_span,
             operations: Vec::new(),
-            confidence: Confidence::High,
+            initial_confidence,
         }
     }
 
     fn append_method_call(&mut self, summary: &mut RouterSummary, method_call: &ExprMethodCall) {
-        if method_call.method == "route" {
+        if method_call.method == "route" || method_call.method == "routes" {
             self.append_route_call(summary, method_call);
         } else if method_call.method == "nest" {
             self.append_nest_call(summary, method_call);
@@ -318,16 +355,43 @@ impl FunctionRouteAnalyzer<'_> {
         }
     }
 
-    fn append_route_call(&mut self, summary: &mut RouterSummary, method_call: &ExprMethodCall) {
+    fn append_route_call(&self, summary: &mut RouterSummary, method_call: &ExprMethodCall) {
         let mut args = method_call.args.iter();
-        let Some(path) = args.next().and_then(route_path_literal) else {
+        let Some(first) = args.next() else {
             return;
         };
+        let span = method_span(self.file, method_call);
+        let unresolved = |kind, argument| {
+            RouterOperation::Unresolved(UnresolvedCall {
+                kind,
+                reference: expr_reference(argument, &self.file.text)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                span: span.clone(),
+            })
+        };
+        if method_call.method == "routes" {
+            summary
+                .operations
+                .push(unresolved(UnresolvedRouteReferenceKind::Routes, first));
+            return;
+        }
         let Some(method_router) = args.next() else {
+            return;
+        };
+        let Some(path) = route_path_literal(first) else {
+            summary
+                .operations
+                .push(unresolved(UnresolvedRouteReferenceKind::Route, first));
             return;
         };
         let mut method_calls = method_router_calls(method_router);
         if method_calls.is_empty() {
+            summary.operations.push(unresolved(
+                UnresolvedRouteReferenceKind::Route,
+                method_router,
+            ));
             return;
         }
         method_calls.sort_by(|left, right| {
@@ -339,7 +403,6 @@ impl FunctionRouteAnalyzer<'_> {
             left.method == right.method && left.handler_path() == right.handler_path()
         });
 
-        let span = method_span(self.file, method_call);
         let route_source = span_snippet(&self.file.text, method_call.span());
         summary.operations.push(RouterOperation::Route(RouteCall {
             path,
@@ -360,7 +423,6 @@ impl FunctionRouteAnalyzer<'_> {
         let span = method_span(self.file, method_call);
         let reference = expr_reference(router_expr, &self.file.text);
         let Some(prefix) = route_path_literal(prefix_expr) else {
-            summary.confidence = Confidence::Low;
             summary
                 .operations
                 .push(RouterOperation::Unresolved(UnresolvedCall {
@@ -453,7 +515,9 @@ impl FunctionRouteAnalyzer<'_> {
     ) -> RouterReference {
         let summary = self.router_from_expr(router_expr);
         if let Some(summary) = &summary {
-            self.referenced_router_ids.insert(summary.id.clone());
+            self.collector
+                .referenced_router_ids
+                .insert(summary.id.clone());
         }
         let confidence = if summary.is_some() {
             Confidence::High
