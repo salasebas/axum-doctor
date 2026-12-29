@@ -151,7 +151,8 @@ pub struct SourceFile {
     pub path: Utf8PathBuf,
     /// `path` from the package root. It identifies the entry within the package.
     pub scanned_path: Utf8PathBuf,
-    /// Path of the real file from the package root. Findings use it.
+    /// Path of the real file from the workspace root, even for a single selected package.
+    /// Findings and suppressions use this path.
     pub relative_path: Utf8PathBuf,
     pub module_path: Vec<String>,
     pub text: String,
@@ -329,6 +330,8 @@ pub(crate) struct ConstantInfo {
 /// In-memory file text supplied by editor or future LSP integrations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileOverlay {
+    /// Relative paths start at the package root for a single selected package and at the
+    /// workspace root otherwise. Absolute paths are also accepted.
     pub path: Utf8PathBuf,
     pub text: String,
     pub version: String,
@@ -362,7 +365,9 @@ pub struct ScanCacheKey {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileCacheKey {
     pub package: String,
+    /// Scanned path relative to the package root, which can be a symlink.
     pub path: Utf8PathBuf,
+    /// Real file path relative to the workspace root.
     pub real_path: Utf8PathBuf,
     pub content_hash: String,
     pub overlay_version: Option<String>,

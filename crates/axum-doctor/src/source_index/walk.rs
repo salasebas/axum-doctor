@@ -79,7 +79,13 @@ pub(super) fn scan_package(
 
     for (real_path, paths) in sources {
         let overlay = edited.remove(&real_path);
-        let views = read_source_views(package, &real_path, paths, overlay)?;
+        let views = read_source_views(
+            package,
+            &config.origin.workspace_root,
+            &real_path,
+            paths,
+            overlay,
+        )?;
         index
             .suppressions
             .extend(views.first().into_iter().flat_map(parse_suppressions));

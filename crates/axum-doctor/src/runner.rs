@@ -41,7 +41,9 @@ pub struct CheckOptions {
     pub overlays: Vec<FileOverlay>,
     pub introduced_only: bool,
     pub base_report: Option<Utf8PathBuf>,
+    /// Absolute or workspace-relative paths for introduced-only filtering.
     pub changed_files: Vec<Utf8PathBuf>,
+    /// Ranges with absolute or workspace-relative paths for introduced-only filtering.
     pub changed_ranges: Vec<SourceRange>,
 }
 
@@ -103,15 +105,7 @@ pub(crate) fn unparsed_files(snapshot: &ProjectSnapshot) -> Vec<String> {
         .unparsed()
         .map(|(file, error)| {
             let span = unparsed_source::span(file.rust_source(), error);
-            let path = snapshot
-                .workspace
-                .packages
-                .iter()
-                .find(|package| package.name == file.package)
-                .map_or_else(
-                    || file.path.clone(),
-                    |package| package.package_root.join(&file.relative_path),
-                );
+            let path = snapshot.workspace.root.join(&file.relative_path);
             format!("{path}:{}:{}: {error}", span.line, span.column)
         })
         .collect()
