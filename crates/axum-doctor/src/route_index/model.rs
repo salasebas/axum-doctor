@@ -1,15 +1,15 @@
 use camino::Utf8PathBuf;
 use std::collections::BTreeSet;
-use syn::{Expr, ExprPath, Item, ItemFn, Path, Stmt};
+use syn::{Expr, ExprPath, Item, ItemFn, Stmt};
 use web_doctor_core::rust_rules::is_test_only;
 
 use crate::model::{
     Confidence, HttpMethod, RouteInfo, RouterTopology, SourceFile, SourceSpan,
-    UnresolvedRouteReference, UnresolvedRouteReferenceKind, UseImport,
+    UnresolvedRouteReference, UnresolvedRouteReferenceKind,
 };
 use crate::source_index::imports_of;
 
-use super::paths::{path_segments, rooted_segments, rooted_target};
+use super::paths::{path_segments, rooted_segments};
 use super::symbols::Caller;
 
 #[derive(Debug, Default)]
@@ -44,13 +44,13 @@ pub(super) struct RouterSummary {
 pub(super) struct Scope {
     module_path: Vec<String>,
     test_only: bool,
-    imports: Vec<UseImport>,
+    imported: BTreeSet<String>,
 }
 
 impl Scope {
     pub(super) fn new(file: &SourceFile, module_path: Vec<String>, function: &ItemFn) -> Self {
         let test_only = is_test_only(&function.attrs);
-        let imports = function
+        let imported = function
             .block
             .stmts
             .iter()
@@ -61,35 +61,23 @@ impl Scope {
                 _ => None,
             })
             .flatten()
+            .map(|import| import.alias)
             .collect();
         Self {
             module_path,
             test_only,
-            imports,
+            imported,
         }
     }
 
-    pub(super) fn caller<'a>(&'a self, package: &'a str) -> Caller<'a> {
+    pub(super) fn caller<'a>(&'a self, package: &'a str, path: &[String]) -> Caller<'a> {
         Caller {
             package,
             module: &self.module_path,
             test_only: self.test_only,
-        }
-    }
-
-    pub(super) fn path(&self, path: &Path) -> Vec<String> {
-        let segments = rooted_segments(path);
-        let targets = self
-            .imports
-            .iter()
-            .filter(|import| import.binds(&segments))
-            .map(rooted_target)
-            .collect::<BTreeSet<_>>();
-        let mut targets = targets.into_iter();
-        match (targets.next(), targets.next()) {
-            (None, _) => segments,
-            (Some(target), None) => [&target, &segments[1..]].concat(),
-            (Some(_), Some(_)) => Vec::new(),
+            is_shadowed: path
+                .first()
+                .is_some_and(|name| self.imported.contains(name)),
         }
     }
 }
@@ -210,7 +198,7 @@ impl HandlerReference {
         Some(Self {
             display_name,
             source_path: segments.join("::"),
-            segments: scope.path(&path.path),
+            segments: rooted_segments(&path.path),
             scope: scope.clone(),
         })
     }

@@ -189,7 +189,7 @@ pub(crate) fn candidate_paths(current_module: &[String], segments: &[String]) ->
 
     let mut candidates = Vec::new();
     match first.as_str() {
-        ABSOLUTE | "crate" => push_non_empty_path(&mut candidates, &segments[1..]),
+        "crate" => push_non_empty_path(&mut candidates, &segments[1..]),
         "self" => {
             let mut path = current_module.to_vec();
             path.extend_from_slice(&segments[1..]);

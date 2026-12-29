@@ -38,6 +38,7 @@ impl Function<'_> {
             package: &self.file.package,
             module: &self.module,
             test_only: false,
+            is_shadowed: false,
         }
     }
 }

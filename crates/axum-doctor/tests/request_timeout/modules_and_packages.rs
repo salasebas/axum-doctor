@@ -210,7 +210,13 @@ fn an_absolute_path_to_a_dependency_ignores_a_local_reexport(
         mod api {{ pub mod mw {{ pub(crate) use crate::layers::bounded as limit; }} }}
         {app}"
     );
-    for server in [in_module, in_root] {
+    let imported = format!(
+        "{LAYERS}
+        pub mod api {{ pub mod mw {{ pub use crate::layers::bounded as limit; }} }}
+        use ::api::mw::limit;
+        fn app() -> Router {{ Router::new().route(\"/\", get(handler)).layer(from_fn(limit)) }}"
+    );
+    for server in [in_module, in_root, imported] {
         let temp = tempfile::tempdir()?;
         fs::write(
             temp.path().join("Cargo.toml"),

@@ -14,8 +14,8 @@ use super::model::{
 };
 use super::paths::{
     auth_markers, expr_path_ident, expr_reference, is_router_constructor, method_router_calls,
-    method_span, path_segments, qualified_function_key, registers_routes_macro, route_path_literal,
-    router_binding, router_id, span_start,
+    method_span, path_segments, qualified_function_key, registers_routes_macro, rooted_segments,
+    route_path_literal, router_binding, router_id, span_start,
 };
 use super::symbols::FunctionSymbolIndex;
 
@@ -123,10 +123,9 @@ impl<'a> FileRouteCollector<'a> {
     }
 
     fn resolve_router(&mut self, scope: &Scope, path: &Path) -> Option<RouterSummary> {
-        let caller = scope.caller(&self.file.package);
-        let (key, _) = self
-            .symbols
-            .resolve_function_path(caller, &scope.path(path))?;
+        let segments = rooted_segments(path);
+        let caller = scope.caller(&self.file.package, &segments);
+        let (key, _) = self.symbols.resolve_function_path(caller, &segments)?;
         self.collect_function(&key);
         self.function_routers.get(&key).cloned()
     }

@@ -9,7 +9,7 @@ use crate::model::{
 
 use super::model::{FunctionSymbolKey, HandlerReference};
 use super::names::{Module, NameResolver};
-use super::paths::{candidate_paths, rooted_target};
+use super::paths::{candidate_paths, rooted_target, ABSOLUTE};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct HandlerResolution {
@@ -23,6 +23,7 @@ pub(crate) struct Caller<'a> {
     pub(crate) package: &'a str,
     pub(crate) module: &'a [String],
     pub(crate) test_only: bool,
+    pub(crate) is_shadowed: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -207,7 +208,7 @@ impl FunctionSymbolIndex {
         let in_tests = caller.test_only || self.is_test_module(module);
         let mut names = NameResolver::new(self, in_tests);
         let mut matches = self.search_segments(module, segments, in_tests);
-        if matches.is_empty() {
+        if matches.is_empty() && !caller.is_shadowed {
             let function = names.function(module, segments);
             return function
                 .map(|(symbol, confidence)| ResolvedFunctionSymbol { symbol, confidence })
@@ -251,6 +252,14 @@ impl FunctionSymbolIndex {
         search: Search,
         matches: &mut Vec<ResolvedFunctionSymbol<'a>>,
     ) {
+        if let [root, name, path @ ..] = segments {
+            if root == ABSOLUTE {
+                if let Some(package) = self.package_of_crate(name) {
+                    self.push_resolved_qualified_path(package, path, search, matches);
+                }
+                return;
+            }
+        }
         for candidate in candidate_paths(module.path, segments) {
             self.push_resolved_qualified_path(module.package, &candidate, search, matches);
         }
