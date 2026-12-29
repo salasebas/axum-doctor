@@ -179,7 +179,7 @@ fn handlers_resolve_through_the_symlink() -> TestResult {
 #[test]
 fn a_symlinked_module_prefers_its_own_names_over_a_glob() -> TestResult {
     let own_function = format!("use crate::other::*;\n{HANDLER}");
-    let own_module = format!("use crate::other::*;\npub mod inner {{ {HANDLER} }}");
+    let own_module = format!("use crate::other::*;\npub mod inner {{ pub mod local {{ {HANDLER} }} pub use self::local::*; }}");
     for (items, path) in [(own_function, "h"), (own_module, "inner::h")] {
         let project = Project::new(
             &[
