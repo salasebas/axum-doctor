@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::successors;
+use std::ops::Range;
 
+use proc_macro2::LineColumn;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{Block, ImplItem, Item, ItemFn, Path, Signature, TraitItem, Type};
@@ -21,9 +23,14 @@ pub(super) struct Function<'p> {
     pub(super) is_trait_default: bool,
     pub(super) signature: &'p Signature,
     pub(super) block: &'p Block,
-    imports: Vec<UseImport>,
+    imports: Vec<LocalImport>,
     nested: BTreeSet<String>,
     enclosing: Option<usize>,
+}
+
+struct LocalImport {
+    block: Range<LineColumn>,
+    import: UseImport,
 }
 
 pub(super) struct FunctionIndex<'p> {
@@ -154,6 +161,7 @@ impl<'p> FunctionIndex<'p> {
         self.names.insert(signature.ident.to_string());
         let mut local = LocalItems {
             file,
+            block: block_range(block),
             imports: Vec::new(),
             functions: Vec::new(),
         };
@@ -226,6 +234,8 @@ impl<'p> FunctionIndex<'p> {
         let mut imports = self
             .enclosing_scopes(caller)
             .flat_map(|scope| &scope.imports)
+            .filter(|local| local.block.contains(&path.span().start()))
+            .map(|local| &local.import)
             .filter(|import| !import.is_glob && names.first() == Some(&import.alias))
             .collect::<Vec<_>>();
         imports.extend(module_import(caller.file, &caller.module, &names));
@@ -292,25 +302,46 @@ fn imported_path(import: &UseImport, path: &[String]) -> Vec<String> {
         .collect()
 }
 
+fn block_range(block: &Block) -> Range<LineColumn> {
+    let span = block.span();
+    span.start()..span.end()
+}
+
 struct LocalItems<'p> {
     file: &'p SourceFile,
-    imports: Vec<UseImport>,
+    block: Range<LineColumn>,
+    imports: Vec<LocalImport>,
     functions: Vec<&'p ItemFn>,
 }
 
 impl<'p> Visit<'p> for LocalItems<'p> {
+    fn visit_block(&mut self, block: &'p Block) {
+        let outer = std::mem::replace(&mut self.block, block_range(block));
+        syn::visit::visit_block(self, block);
+        self.block = outer;
+    }
+
     fn visit_item(&mut self, item: &'p Item) {
         match item {
             Item::Fn(function) => self.functions.push(function),
-            Item::Use(item) => collect_use_tree(
-                &item.tree,
-                &mut Vec::new(),
-                &[],
-                false,
-                false,
-                SourceSpan::new(self.file.relative_path.clone(), 1, 1),
-                &mut self.imports,
-            ),
+            Item::Use(item) => {
+                let mut imports = Vec::new();
+                collect_use_tree(
+                    &item.tree,
+                    &mut Vec::new(),
+                    &[],
+                    false,
+                    false,
+                    SourceSpan::new(self.file.relative_path.clone(), 1, 1),
+                    &mut imports,
+                );
+                let block = &self.block;
+                self.imports
+                    .extend(imports.into_iter().map(|import| LocalImport {
+                        block: block.clone(),
+                        import,
+                    }));
+            }
             _ => {}
         }
     }

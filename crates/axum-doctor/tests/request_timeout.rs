@@ -340,6 +340,34 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
             &[],
         ),
         (
+            "same name imported again in an inner block",
+            r#"fn app() -> Router {
+                let layer = {
+                    use tower_http::timeout::RequestBodyTimeoutLayer as Limit;
+                    Limit::new(LIMIT)
+                };
+                use tower_http::timeout::TimeoutLayer as Limit;
+                Router::new().route("/", get(handler)).layer(layer).layer(Limit::new(LIMIT))
+            }"#,
+            &[],
+        ),
+        (
+            "function imported inside a block next to one with a timeout",
+            r#"fn protect(app: Router) -> Router { app.layer(TimeoutLayer::new(LIMIT)) }
+            mod admin {
+                use super::*;
+                pub fn protect(app: Router) -> Router { app }
+            }
+            fn app() -> Router {
+                let private = {
+                    use self::admin::protect;
+                    protect(Router::new().route("/admin", get(handler)).layer(TimeoutLayer::new(LIMIT)))
+                };
+                protect(Router::new().route("/", get(handler))).merge(private)
+            }"#,
+            &[],
+        ),
+        (
             "router used only by tests",
             r#"#[cfg(test)] mod tests { fn app() -> Router { Router::new().route("/", get(handler)) } }"#,
             &[],
@@ -519,6 +547,22 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
             &[Severity::Warn],
         ),
         (
+            "function imported inside a block next to one without a timeout",
+            r#"fn protect(app: Router) -> Router { app }
+            mod admin {
+                use super::*;
+                pub fn protect(app: Router) -> Router { app.layer(TimeoutLayer::new(LIMIT)) }
+            }
+            fn app() -> Router {
+                let private = {
+                    use self::admin::protect;
+                    protect(Router::new().route("/admin", get(handler)).layer(TimeoutLayer::new(LIMIT)))
+                };
+                protect(Router::new().route("/", get(handler))).merge(private)
+            }"#,
+            &[Severity::Warn],
+        ),
+        (
             "two routers with different policies",
             r#"fn slow() -> Router { Router::new().route("/", get(handler)) }
             fn fast() -> Router { Router::new().route("/", get(handler)).layer(TimeoutLayer::new(LIMIT)) }"#,
@@ -676,23 +720,20 @@ fn unresolved_chains_never_claim_a_missing_timeout() -> Result<(), Box<dyn std::
             &[Severity::Info],
         ),
         (
-            "same name imported twice in one function",
-            r#"fn app() -> Router {
-                let layer = {
-                    use tower_http::timeout::RequestBodyTimeoutLayer as Limit;
-                    Limit::new(LIMIT)
-                };
-                use tower_http::timeout::TimeoutLayer as Limit;
-                Router::new().route("/", get(handler)).layer(layer).layer(Limit::new(LIMIT))
-            }"#,
-            &[Severity::Info],
-        ),
-        (
             "middleware that calls a project function named timeout",
             r#"mod wrappers { pub async fn timeout<F: Future>(_: Duration, future: F) -> F::Output { future.await } }
             fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
             async fn limit(request: Request, next: Next) -> Response {
                 wrappers::timeout(LIMIT, next.run(request)).await
+            }"#,
+            &[Severity::Info],
+        ),
+        (
+            "middleware that uses next only to compute a duration",
+            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
+            async fn limit(request: Request, next: Next) -> Response {
+                let _ = tokio::time::timeout(duration_for(&next), warm_up()).await;
+                next.run(request).await
             }"#,
             &[Severity::Info],
         ),

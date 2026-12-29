@@ -84,7 +84,7 @@ impl<'p> DeadlineVisitor<'p> {
                 in_future: false,
                 found: false,
             };
-            for arg in &call.args {
+            for arg in call.args.iter().skip(1) {
                 pending.visit_expr(arg);
             }
             pending.found
