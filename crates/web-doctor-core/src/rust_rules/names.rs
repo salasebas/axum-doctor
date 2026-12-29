@@ -1,7 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::Span;
 use syn::spanned::Spanned;
+use syn::visit::Visit;
 use syn::{Expr, ExprCall, Generics, Item, Path, Type, UseTree};
 
 use super::is_test_only;
@@ -15,6 +16,8 @@ pub(super) struct Names {
 struct Scope {
     names: BTreeMap<String, Target>,
     globs: Vec<Vec<String>>,
+    values: BTreeSet<String>,
+    macros: BTreeSet<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -50,6 +53,24 @@ impl Names {
         self.scopes.pop();
     }
 
+    pub(super) fn bind(&mut self, pattern: &syn::Pat) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.visit_pat(pattern);
+        }
+    }
+
+    pub(super) fn declare_macro(&mut self, item: &syn::ItemMacro) {
+        if let (Some(scope), Some(ident)) = (self.scopes.last_mut(), &item.ident) {
+            if item.mac.path.is_ident("macro_rules") && !is_test_only(&item.attrs) {
+                scope.macros.insert(ident.to_string());
+            }
+        }
+    }
+
+    pub(super) fn shadows_macro(&self, name: &str) -> bool {
+        self.scopes.iter().any(|scope| scope.macros.contains(name))
+    }
+
     pub(super) fn resolve_call(&self, call: &ExprCall) -> Option<(Vec<String>, Span)> {
         let mut callee = call.func.as_ref();
         while let Expr::Paren(paren) = callee {
@@ -60,6 +81,17 @@ impl Names {
         };
         if function.qself.is_some() {
             return None;
+        }
+        if let Some(ident) = function.path.get_ident() {
+            let name = ident.to_string();
+            for scope in self.scopes.iter().rev() {
+                if scope.values.contains(&name) {
+                    return None;
+                }
+                if scope.names.contains_key(&name) {
+                    break;
+                }
+            }
         }
         Some((self.resolve(&function.path)?, function.path.span()))
     }
@@ -102,32 +134,48 @@ impl Names {
     }
 }
 
+impl<'ast> Visit<'ast> for Scope {
+    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+        self.values.insert(pat.ident.to_string());
+        syn::visit::visit_pat_ident(self, pat);
+    }
+}
+
 impl Scope {
     fn glob_target(&self, name: &str) -> Option<Target> {
         let mut target = None;
         for glob in &self.globs {
             let module = glob.iter().map(String::as_str).collect::<Vec<_>>();
-            let known = matches!(
-                (module.as_slice(), name),
-                (
-                    ["reqwest"] | ["reqwest", "blocking"],
-                    "Client" | "ClientBuilder"
-                ) | (["std", "env"], "var" | "var_os" | "vars" | "vars_os")
-            ) || sqlx_type(&module, name).is_some();
-            if known {
-                if target.is_some() {
-                    return Some(Target::LocalOrAmbiguous);
-                }
-                let mut path = glob.clone();
-                path.push(name.into());
-                target = Some(Target::Path(path));
+            let mut path = match (module.as_slice(), name) {
+                (["reqwest"] | ["reqwest", "blocking"], "Client" | "ClientBuilder")
+                | (["std", "env"], "var" | "var_os" | "vars" | "vars_os") => glob.clone(),
+                _ => match sqlx_type(&module, name) {
+                    Some(SqlxType::Pool) => vec!["sqlx".into()],
+                    Some(SqlxType::PoolOptions) => glob.clone(),
+                    None => continue,
+                },
+            };
+            path.push(name.into());
+            let candidate = Target::Path(path);
+            if target
+                .as_ref()
+                .is_some_and(|existing| *existing != candidate)
+            {
+                return Some(Target::LocalOrAmbiguous);
             }
+            target = Some(candidate);
         }
         target
     }
 
     fn declare(&mut self, item: &Item) {
         let (attrs, name, target) = match item {
+            Item::Fn(item) => {
+                if !is_test_only(&item.attrs) {
+                    self.values.insert(item.sig.ident.to_string());
+                }
+                return;
+            }
             Item::Use(item) => {
                 if !is_test_only(&item.attrs) {
                     self.import(&item.tree, &mut Vec::new());

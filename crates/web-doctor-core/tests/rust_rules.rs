@@ -375,9 +375,72 @@ fn query() {
 }
 
 #[test]
+fn handler_calls_inside_macros_keep_their_locations() -> Result<(), Box<dyn std::error::Error>> {
+    let text = r#"mod todo {}
+use crate::models::panic;
+fn query() {
+    json!({ "port": std::env::var("PORT").unwrap() });
+    tokio::join!(async { reqwest::Client::builder().build() }, async { todo!() });
+    tracing::info!("{}", std::env::var("MODE").unwrap());
+    tokio::select! { _ = ready() => panic!("failed") }
+    vec![read().unwrap(); std::env::var("N").unwrap().len()];
+    debug_assert!(read().unwrap());
+    json!({ "example": stringify!(panic!()) });
+    macro_rules! todo { () => { "custom" } }
+    todo!();
+    core::todo!("real");
+}"#;
+    for (rule, lines) in [
+        (HandlerRule::HttpClient, vec![5]),
+        (HandlerRule::Environment, vec![4, 6, 8]),
+        (HandlerRule::Unwrap, vec![4, 6, 8, 8, 9]),
+        (HandlerRule::Placeholder, vec![5, 13]),
+        (HandlerRule::Panic, vec![7]),
+    ] {
+        let actual = handler_findings(rule, text)?
+            .into_iter()
+            .filter_map(|finding| finding.span.map(|span| span.line))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, lines, "{rule:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn local_values_hide_environment_imports_only_in_scope() -> Result<(), Box<dyn std::error::Error>> {
+    let text = r#"use std::env::{var as lookup, *};
+fn var(_: &str) {}
+fn query() {
+    var("local");
+    let _ = |lookup: fn(&str)| lookup("local");
+    match source { Some(lookup) => lookup("local"), None => () }
+    {
+        let lookup = lookup("real").map(|_| |_: &str| ()).unwrap();
+        lookup("local");
+    }
+    #[cfg(test)] let lookup = mock;
+    lookup("real");
+    if let Some(lookup) = source { lookup("local"); } else { lookup("real"); }
+    for lookup in sources { lookup("local"); }
+    while let Some(lookup) = sources.pop() { lookup("local"); }
+    lookup("real");
+}"#;
+    let findings = handler_findings(HandlerRule::Environment, text)?;
+    let lines = findings
+        .into_iter()
+        .filter_map(|d| d.span.map(|s| s.line))
+        .collect::<Vec<_>>();
+    assert_eq!(lines, [8, 12, 13, 16]);
+    Ok(())
+}
+
+#[test]
 fn handlers_require_evidence_for_the_callee() -> Result<(), Box<dyn std::error::Error>> {
     use HandlerRule::{DatabasePool, Environment, HttpClient, Panic, Placeholder, Unwrap};
     for (rule, body, expected) in [
+        (DatabasePool, "use sqlx::{postgres::*, *}; PgPool::connect(url);", 1),
+        (HttpClient, "use reqwest::{blocking::*, *}; Client::new();", 0),
+        (HttpClient, "use reqwest::*; Client::default(); ClientBuilder::new().build(); reqwest::blocking::ClientBuilder::default();", 3),
         (
             DatabasePool,
             "use sqlx::*;

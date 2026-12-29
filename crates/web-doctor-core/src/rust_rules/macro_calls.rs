@@ -1,4 +1,5 @@
 use proc_macro2::{Delimiter, LineColumn, Span, TokenStream, TokenTree};
+use syn::parse::discouraged::Speculative;
 use syn::parse::{Parse, ParseStream, Parser};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
@@ -15,6 +16,35 @@ const QUOTING_MACROS: [&str; 6] = [
     "parse_quote",
     "parse_quote_spanned",
 ];
+
+pub(super) fn visit_arguments(call: &syn::Macro, mut visit: impl FnMut(&syn::Expr)) {
+    if call
+        .path
+        .segments
+        .last()
+        .is_some_and(|name| QUOTING_MACROS.contains(&name.ident.to_string().as_str()))
+    {
+        return;
+    }
+    let _ = call.parse_body_with(|input: ParseStream<'_>| visit_expressions(input, &mut visit));
+}
+
+fn visit_expressions(
+    input: ParseStream<'_>,
+    visit: &mut impl FnMut(&syn::Expr),
+) -> syn::Result<()> {
+    while !input.is_empty() {
+        let ahead = input.fork();
+        if let Ok(expr) = ahead.parse::<syn::Expr>() {
+            input.advance_to(&ahead);
+            visit(&expr);
+        } else if let TokenTree::Group(group) = input.parse()? {
+            let nested = |inner: ParseStream<'_>| visit_expressions(inner, visit);
+            nested.parse2(group.stream())?;
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn production_calls(
     file: Source<'_>,

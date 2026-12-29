@@ -1,14 +1,13 @@
 use std::ops::Range;
 
 use proc_macro2::{LineColumn, Span};
-use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{Expr, ExprCall, Item, Stmt, Token};
+use syn::{Expr, ExprCall, Item, Stmt};
 
 use super::names::{sqlx_type, Names, SqlxType};
 use super::test_context::TestCode;
-use super::Source;
+use super::{macro_calls, Source};
 use crate::{
     Category, Confidence, Diagnostic, RuleMetadata, RuleMetadataSpec, Severity, SourceSpan,
 };
@@ -115,6 +114,11 @@ impl HandlerRule {
                 return;
             }
             names.enter_generics(&function.sig.generics);
+            for input in &function.sig.inputs {
+                if let syn::FnArg::Typed(arg) = input {
+                    names.bind(&arg.pat);
+                }
+            }
             let mut calls = HandlerCalls {
                 rule: self,
                 names,
@@ -160,6 +164,7 @@ fn visit_handlers(
                     check(function, &mut names);
                 }
             }
+            Item::Macro(item) => names.declare_macro(item),
             Item::Mod(module) => {
                 if let Some((_, items)) = &module.content {
                     visit_handlers(items, handlers, check);
@@ -195,8 +200,10 @@ impl HandlerCalls<'_> {
             }
             (
                 HandlerRule::HttpClient,
-                ["reqwest", "Client", "new" | "builder"]
-                | ["reqwest", "blocking", "Client", "new" | "builder"],
+                ["reqwest", "Client", "new" | "builder" | "default"]
+                | ["reqwest", "blocking", "Client", "new" | "builder" | "default"]
+                | ["reqwest", "ClientBuilder", "new" | "default"]
+                | ["reqwest", "blocking", "ClientBuilder", "new" | "default"],
                 0,
             ) => true,
             (HandlerRule::Environment, ["std", "env", "var" | "var_os"], 1)
@@ -243,53 +250,92 @@ impl HandlerCalls<'_> {
     }
 
     fn check_macro(&mut self, invocation: &syn::Macro) {
-        let Some(path) = self.names.resolve(&invocation.path) else {
+        let path = &invocation.path;
+        let Some(last) = path.segments.last() else {
             return;
         };
-        let parts = path.iter().map(String::as_str).collect::<Vec<_>>();
-        let ([name] | ["std" | "core", name]) = parts.as_slice() else {
-            return;
-        };
-        if matches!(
-            (self.rule, *name),
-            (HandlerRule::Placeholder, "todo" | "unimplemented") | (HandlerRule::Panic, "panic")
-        ) {
-            self.record(invocation.path.span(), format!("{name}!"));
-        }
-        const EXPRESSION_LISTS: &[&str] = &[
-            "format",
-            "format_args",
-            "print",
-            "println",
-            "eprint",
-            "eprintln",
-            "write",
-            "writeln",
-            "panic",
-            "todo",
-            "unimplemented",
-            "assert",
-            "assert_eq",
-            "assert_ne",
-            "vec",
-            "dbg",
-        ];
-        if !EXPRESSION_LISTS.contains(name) {
+        let name = last.ident.to_string();
+        let bare = path.segments.len() == 1;
+        if bare && self.names.shadows_macro(&name) {
             return;
         }
-        if let Ok(args) =
-            invocation.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated)
+        let builtin = bare
+            || (path.segments.len() == 2
+                && (path.segments[0].ident == "std" || path.segments[0].ident == "core"));
+        if builtin
+            && matches!(
+                (self.rule, name.as_str()),
+                (HandlerRule::Placeholder, "todo" | "unimplemented")
+                    | (HandlerRule::Panic, "panic")
+            )
         {
-            for arg in &args {
-                self.tests.visit_expr(arg);
-                self.visit_expr(arg);
-            }
+            self.record(path.span(), format!("{name}!"));
         }
+        macro_calls::visit_arguments(invocation, |arg| {
+            self.tests.visit_expr(arg);
+            self.visit_expr(arg);
+        });
     }
 }
 
 impl<'ast> Visit<'ast> for HandlerCalls<'_> {
-    fn visit_item(&mut self, _: &'ast Item) {}
+    fn visit_item(&mut self, item: &'ast Item) {
+        if let Item::Macro(item) = item {
+            self.names.declare_macro(item);
+        }
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        if !super::is_test_only(&local.attrs) {
+            syn::visit::visit_local(self, local);
+            self.names.bind(&local.pat);
+        }
+    }
+
+    fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
+        self.names.enter_block([]);
+        for pattern in &closure.inputs {
+            self.names.bind(pattern);
+        }
+        self.visit_expr(&closure.body);
+        self.names.leave();
+    }
+
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        self.names.enter_block([]);
+        self.names.bind(&arm.pat);
+        syn::visit::visit_arm(self, arm);
+        self.names.leave();
+    }
+
+    fn visit_expr_for_loop(&mut self, node: &'ast syn::ExprForLoop) {
+        self.visit_expr(&node.expr);
+        self.names.enter_block([]);
+        self.names.bind(&node.pat);
+        self.visit_block(&node.body);
+        self.names.leave();
+    }
+
+    fn visit_expr_let(&mut self, node: &'ast syn::ExprLet) {
+        self.visit_expr(&node.expr);
+        self.names.bind(&node.pat);
+    }
+
+    fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
+        self.names.enter_block([]);
+        self.visit_expr(&node.cond);
+        self.visit_block(&node.then_branch);
+        self.names.leave();
+        if let Some((_, otherwise)) = &node.else_branch {
+            self.visit_expr(otherwise);
+        }
+    }
+
+    fn visit_expr_while(&mut self, node: &'ast syn::ExprWhile) {
+        self.names.enter_block([]);
+        syn::visit::visit_expr_while(self, node);
+        self.names.leave();
+    }
 
     fn visit_block(&mut self, block: &'ast syn::Block) {
         self.names
