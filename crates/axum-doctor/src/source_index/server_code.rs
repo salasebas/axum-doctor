@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
-use std::ops::RangeInclusive;
+use std::ops::Range;
 
+use proc_macro2::LineColumn;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{Block, Expr, ExprCall, ExprMethodCall, Ident, ItemFn, ItemMod, Stmt};
@@ -8,11 +9,11 @@ use web_doctor_core::rust_rules::is_test_only;
 
 use crate::model::UseImport;
 
-pub(super) fn server_lines(
+pub(super) fn server_ranges(
     file: &syn::File,
     module_path: &[String],
     uses: &[UseImport],
-) -> Vec<RangeInclusive<usize>> {
+) -> Vec<Range<LineColumn>> {
     let mut collector = ServerCode {
         module_path: module_path.to_vec(),
         serve_imports: uses
@@ -23,22 +24,22 @@ pub(super) fn server_lines(
             .collect(),
         shutdown_functions: BTreeSet::new(),
         functions: Vec::new(),
-        lines: Vec::new(),
+        ranges: Vec::new(),
     };
     collector.visit_file(file);
     let ServerCode {
         shutdown_functions,
         functions,
-        mut lines,
+        mut ranges,
         ..
     } = collector;
-    lines.extend(
+    ranges.extend(
         functions
             .into_iter()
             .filter(|(symbol, _)| shutdown_functions.contains(symbol))
-            .map(|(_, function)| line_span(function)),
+            .map(|(_, function)| source_range(function)),
     );
-    lines
+    ranges
 }
 
 type Symbol = (Vec<String>, String);
@@ -48,7 +49,7 @@ struct ServerCode<'a> {
     serve_imports: Vec<&'a UseImport>,
     shutdown_functions: BTreeSet<Symbol>,
     functions: Vec<(Symbol, &'a ItemFn)>,
-    lines: Vec<RangeInclusive<usize>>,
+    ranges: Vec<Range<LineColumn>>,
 }
 
 impl ServerCode<'_> {
@@ -92,12 +93,12 @@ impl<'ast> Visit<'ast> for ServerCode<'ast> {
             search.found
         };
         if block.stmts.iter().any(serves) {
-            let lines = block
+            let ranges = block
                 .stmts
                 .iter()
                 .filter(|statement| is_macro(statement) || serves(statement))
-                .map(line_span);
-            self.lines.extend(lines);
+                .map(source_range);
+            self.ranges.extend(ranges);
         }
         syn::visit::visit_block(self, block);
     }
@@ -151,7 +152,7 @@ fn is_macro(statement: &Stmt) -> bool {
     matches!(statement, Stmt::Macro(_) | Stmt::Expr(Expr::Macro(_), _))
 }
 
-fn line_span(node: &impl Spanned) -> RangeInclusive<usize> {
+fn source_range(node: &impl Spanned) -> Range<LineColumn> {
     let span = node.span();
-    span.start().line..=span.end().line
+    span.start()..span.end()
 }

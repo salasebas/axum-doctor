@@ -54,7 +54,7 @@ impl FunctionSymbolIndex {
                     package: file.package.clone(),
                     qualified_path,
                     file: file.relative_path.clone(),
-                    start_line: function.start_line,
+                    start_line: function.range.start.line,
                     name: function.name.clone(),
                     visibility: function.visibility.clone(),
                     test_only: function.test_only,

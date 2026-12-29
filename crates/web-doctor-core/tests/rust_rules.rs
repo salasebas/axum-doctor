@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 
 use camino::Utf8Path;
+use syn::spanned::Spanned;
 use web_doctor_core::rust_rules::{
     dbg_macro, debug_prints, docker_debug_build, docker_latest, duplicate_runtime_crates,
     hardcoded_bind, hardcoded_secret,
@@ -48,7 +49,7 @@ fn source_checks_use_the_callers_ids_paths_and_in_memory_text(
     let diagnostic = &findings[0];
     assert_eq!(diagnostic.id, "APP01");
     assert_eq!(diagnostic.span, Some(SourceSpan::new(file.path, 2, 5)));
-    assert_eq!(diagnostic.fingerprint, "APP01:server:src/main.rs:2");
+    assert_eq!(diagnostic.fingerprint, "APP01:server:src/main.rs:2:5");
     assert_eq!(
         diagnostic.docs_url.as_deref(),
         Some("https://example.org/server/docs/rules/APP01.md")
@@ -78,7 +79,9 @@ fn debug_macros_are_reported_only_where_production_code_invokes_them(
         ("dbg!(value);", 1),
         ("dbg ! [value];", 1),
         ("::std::dbg!(value);", 1),
-        ("dbg!(dbg!(value));", 1),
+        ("dbg!(dbg!(value));", 2),
+        ("dbg!(\n    dbg!(value)\n);", 2),
+        ("dbg!({ #[cfg(test)] dbg!(1); 2 });", 1),
         ("tokio::select! { v = next() => { std::dbg!(v); } }", 1),
         (r#"json!({ "id": dbg!(id) })"#, 1),
         ("// dbg!(value)", 0),
@@ -162,7 +165,7 @@ fn debug_macros_are_reported_only_where_production_code_invokes_them(
 }
 
 #[test]
-fn prints_are_reported_only_on_the_lines_the_analyzer_marks_as_server_code(
+fn prints_are_reported_only_in_the_ranges_the_analyzer_marks_as_server_code(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let rule = metadata(debug_prints::spec("PRINT"));
     let file = source(
@@ -170,7 +173,7 @@ fn prints_are_reported_only_on_the_lines_the_analyzer_marks_as_server_code(
     println!("result");
 }
 fn serve() {
-    println!("listening");
+    println!("listening"); eprintln!("ready");
     std::eprintln! { "failed" }
     print_table("println!(example)");
     dbg!(state);
@@ -180,10 +183,12 @@ fn serve() {
     );
     let syntax = syn::parse_file(file.text)?;
     assert!(debug_prints::check(&rule, file, &syntax, &[]).is_empty());
-    let findings = debug_prints::check(&rule, file, &syntax, &[4..=5, 6..=11]);
+    let server = syntax.items[1].span();
+    let findings = debug_prints::check(&rule, file, &syntax, &[server.start()..server.end()]);
     assert_eq!(
         findings.into_iter().map(|d| d.span).collect::<Vec<_>>(),
-        [5, 6].map(|line| Some(SourceSpan::new(file.path, line, 5)))
+        [(5, 5), (5, 28), (6, 5)]
+            .map(|(line, column)| Some(SourceSpan::new(file.path, line, column)))
     );
     Ok(())
 }
@@ -199,6 +204,10 @@ fn secret_diagnostics_preserve_source_lines_and_redact_values(
     let json = serde_json::to_string(&findings)?;
     assert!(json.contains("APP03 hardcoded secret-like value"));
     assert!(!json.contains("sentinel-value"));
+    let file = source(r#"fn main() { let password = "first"; let password = "second"; }"#);
+    let findings = hardcoded_secret::check(&rule, file, &syn::parse_file(file.text)?);
+    assert_eq!(findings.len(), 2);
+    assert_ne!(findings[0].fingerprint, findings[1].fingerprint);
     Ok(())
 }
 

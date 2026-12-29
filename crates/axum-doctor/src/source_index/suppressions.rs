@@ -288,7 +288,7 @@ mod tests {
             functions: Vec::new(),
             constants: Vec::new(),
             diagnostic_scopes: Vec::new(),
-            server_lines: Vec::new(),
+            server_ranges: Vec::new(),
             overlay_version: None,
             content_hash: stable_hash(text),
         }

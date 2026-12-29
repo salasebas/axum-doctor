@@ -47,11 +47,11 @@ pub(super) fn check_debug_prints(
                 .functions
                 .iter()
                 .filter(|function| function.is_handler)
-                .map(|function| function.start_line..=function.end_line);
-            let server_lines = handlers
-                .chain(file.server_lines.iter().cloned())
+                .map(|function| function.range.clone());
+            let ranges = handlers
+                .chain(file.server_ranges.iter().cloned())
                 .collect::<Vec<_>>();
-            Some(debug_prints::check(metadata, source, syntax, &server_lines))
+            Some(debug_prints::check(metadata, source, syntax, &ranges))
         })
         .flatten()
         .collect()

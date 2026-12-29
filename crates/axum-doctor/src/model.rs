@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::{Range, RangeInclusive};
+use std::ops::Range;
 
 use camino::Utf8PathBuf;
 use proc_macro2::LineColumn;
@@ -147,7 +147,7 @@ pub struct SourceFile {
     pub functions: Vec<FunctionInfo>,
     pub(crate) constants: Vec<ConstantInfo>,
     pub(crate) diagnostic_scopes: Vec<DiagnosticScope>,
-    pub(crate) server_lines: Vec<RangeInclusive<usize>>,
+    pub(crate) server_ranges: Vec<Range<LineColumn>>,
     pub overlay_version: Option<String>,
     pub content_hash: String,
 }
@@ -167,7 +167,7 @@ impl SourceFile {
             package: &self.package,
             path: &self.relative_path,
             name: &function.name,
-            start_line: function.start_line,
+            start_line: function.range.start.line,
             body: &function.body,
         }
     }
@@ -287,19 +287,16 @@ impl Visibility {
 }
 
 /// Function-level source information.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionInfo {
     pub name: String,
     pub module_path: Vec<String>,
     pub is_async: bool,
-    pub start_line: usize,
-    pub end_line: usize,
+    pub range: Range<LineColumn>,
     pub body: String,
     pub signature: String,
     pub is_handler: bool,
-    #[serde(skip)]
     pub(crate) visibility: Visibility,
-    #[serde(skip)]
     pub(crate) test_only: bool,
 }
 
@@ -309,14 +306,6 @@ pub(crate) struct ConstantInfo {
     pub(crate) module_path: Vec<String>,
     pub(crate) visibility: Visibility,
     pub(crate) test_only: bool,
-}
-
-#[cfg(feature = "unstable-api")]
-impl FunctionInfo {
-    #[must_use]
-    pub const fn contains_line(&self, line: usize) -> bool {
-        line >= self.start_line && line <= self.end_line
-    }
 }
 
 /// In-memory file text supplied by editor or future LSP integrations.

@@ -1,6 +1,4 @@
-use std::collections::BTreeMap;
-
-use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, LineColumn, Span, TokenStream, TokenTree};
 use syn::parse::{Parse, ParseStream, Parser};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
@@ -22,9 +20,9 @@ pub(super) fn production_calls(
     file: Source<'_>,
     syntax: &syn::File,
     names: &[&str],
-) -> BTreeMap<usize, usize> {
+) -> Vec<LineColumn> {
     if !names.iter().any(|name| file.text.contains(name)) {
-        return BTreeMap::new();
+        return Vec::new();
     }
     let mut calls = MacroCalls {
         names,
@@ -32,23 +30,21 @@ pub(super) fn production_calls(
     };
     calls.visit_file(syntax);
     let test_code = TestCode::find(syntax);
-    let mut positions = BTreeMap::new();
-    for start in calls
+    calls
         .spans
         .into_iter()
         .filter(|span| !test_code.contains(*span))
         .map(|span| span.start())
-    {
-        positions.entry(start.line).or_insert(start.column + 1);
-    }
-    positions
+        .collect()
 }
 
 pub(super) fn diagnostic<M>(
     metadata: &RuleMetadata<M>,
     file: Source<'_>,
-    (line, column): (usize, usize),
+    position: LineColumn,
 ) -> DiagnosticBuilder {
+    let line = position.line;
+    let column = position.column + 1;
     let text = file.text.lines().nth(line - 1).unwrap_or_default();
     metadata
         .diagnostic_builder()
@@ -56,7 +52,7 @@ pub(super) fn diagnostic<M>(
         .span(crate::SourceSpan::new(file.path, line, column))
         .evidence("source", text.trim())
         .fingerprint(format!(
-            "{}:{}:{}:{line}",
+            "{}:{}:{}:{line}:{column}",
             metadata.id, file.package, file.path
         ))
 }
