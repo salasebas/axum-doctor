@@ -18,7 +18,58 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    name: Select checks
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.select.outputs.skip }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - if: github.event_name == 'pull_request'
+        id: select
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git diff --no-renames --name-only -z "$BASE...$HEAD" > "$RUNNER_TEMP/paths"
+          skip=(fmt clippy feature-check msrv)
+          skip_test=true
+          skip_publish=true
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              docs/*.md|plans/*.md|LICENSE|.worktreeinclude|lefthook.yml|\
+              .github/dependabot.yml|.github/labeler.yml|\
+              benchmarks/paths.toml|benchmarks/projects.json|benchmarks/run.py) ;;
+              crates/axum-doctor/docs/rules/*.md)
+                skip_publish=false
+                if [[ ! -e "$file" ]]; then skip_test=false; fi ;;
+              crates/axum-doctor/fixtures/README.md) ;;
+              crates/*/*/README.md|crates/*/*/LICENSE) exit 0 ;;
+              crates/axum-doctor/docs/*.md|crates/*/LICENSE|\
+              crates/web-doctor/README.md|crates/web-doctor-core/README.md)
+                skip_publish=false ;;
+              crates/*/README.md)
+                skip=(fmt)
+                skip_test=false
+                skip_publish=false ;;
+              */*) exit 0 ;;
+              *.md) ;;
+              *) exit 0 ;;
+            esac
+          done < "$RUNNER_TEMP/paths"
+          if $skip_test; then skip+=(test); fi
+          if $skip_publish; then skip+=(publish-dry-run); fi
+          IFS=,
+          echo "skip=${skip[*]}" >> "$GITHUB_OUTPUT"
+
   fmt:
+    needs: changes
+    if: ${{ !contains(needs.changes.outputs.skip, 'fmt') }}
     name: Format
     runs-on: ubuntu-latest
     steps:
@@ -31,6 +82,8 @@ jobs:
       - run: cargo fmt --all --check
 
   clippy:
+    needs: changes
+    if: ${{ !contains(needs.changes.outputs.skip, 'clippy') }}
     name: Clippy
     runs-on: ubuntu-latest
     steps:
@@ -44,6 +97,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   feature-check:
+    needs: changes
+    if: ${{ !contains(needs.changes.outputs.skip, 'feature-check') }}
     name: Feature check
     runs-on: ubuntu-latest
     steps:
@@ -56,6 +111,8 @@ jobs:
       - run: cargo test -p web-doctor-core --no-default-features --locked
 
   msrv:
+    needs: changes
+    if: ${{ !contains(needs.changes.outputs.skip, 'msrv') }}
     name: MSRV 1.91
     runs-on: ubuntu-latest
     steps:
@@ -70,6 +127,8 @@ jobs:
       - run: cargo check --workspace --no-default-features --locked
 
   test:
+    needs: changes
+    if: ${{ !contains(needs.changes.outputs.skip, 'test') }}
     name: Test ${{ matrix.package }}
     runs-on: ubuntu-latest
     strategy:
@@ -99,6 +158,8 @@ jobs:
       - run: cargo doc -p ${{ matrix.package }} --all-features --no-deps --locked
 
   publish-dry-run:
+    needs: changes
+    if: ${{ !contains(needs.changes.outputs.skip, 'publish-dry-run') }}
     name: Publish dry run
     runs-on: ubuntu-latest
     steps:
@@ -113,6 +174,7 @@ jobs:
     name: CI
     runs-on: ubuntu-latest
     needs:
+      - changes
       - fmt
       - clippy
       - feature-check
@@ -124,4 +186,5 @@ jobs:
       - name: Check required jobs
         uses: re-actors/alls-green@05ac9388f0aebcb5727afa17fcccfecd6f8ec5fe # v1.2.2
         with:
+          allowed-skips: ${{ needs.changes.outputs.skip || '[]' }}
           jobs: ${{ toJSON(needs) }}
