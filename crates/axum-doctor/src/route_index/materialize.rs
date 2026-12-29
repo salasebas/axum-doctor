@@ -10,7 +10,9 @@ use super::model::{
     FunctionSymbolKey, HandlerReference, MaterializedRoute, RouteCall, RouterOperation,
     RouterSummary,
 };
-use super::paths::{canonicalize_route, join_paths, min_confidence, push_unique_string};
+use super::paths::{
+    canonicalize_route, join_paths, min_confidence, push_unique_string, push_unique_strings,
+};
 use super::symbols::FunctionSymbolIndex;
 
 pub(super) struct TopologyMaterializer<'a> {
@@ -122,6 +124,7 @@ impl TopologyMaterializer<'_> {
                     for route in &mut routes {
                         route.info.route_layers.push(layer.layer.clone());
                         route.info.layers.push(layer.layer.clone());
+                        push_unique_strings(&mut route.info.auth_markers, &layer.auth_markers);
                     }
                     route_layers.push(RouteLayer {
                         router_id: summary.id.clone(),
@@ -143,6 +146,7 @@ impl TopologyMaterializer<'_> {
                     for route in &mut routes {
                         route.info.router_layers.push(layer.layer.clone());
                         route.info.layers.push(layer.layer.clone());
+                        push_unique_strings(&mut route.info.auth_markers, &layer.auth_markers);
                     }
                     router_layers.push(RouterLayer {
                         router_id: summary.id.clone(),
@@ -256,7 +260,7 @@ impl TopologyMaterializer<'_> {
                     route_layers: Vec::new(),
                     router_layers: Vec::new(),
                     state: active_state.to_vec(),
-                    auth_markers: route.auth_markers.clone(),
+                    auth_markers: method_call.auth_markers.clone(),
                     confidence: handler_confidence,
                 },
             });

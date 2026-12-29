@@ -15,7 +15,7 @@ use super::model::{
 use super::paths::{
     auth_markers, expr_path_ident, expr_reference, is_router_constructor, method_router_calls,
     method_span, path_segments, qualified_function_key, registers_routes_macro, route_path_literal,
-    router_binding, router_id, span_snippet, span_start,
+    router_binding, router_id, span_start,
 };
 use super::symbols::FunctionSymbolIndex;
 
@@ -364,7 +364,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
         let unresolved = |kind, argument| {
             RouterOperation::Unresolved(UnresolvedCall {
                 kind,
-                reference: expr_reference(argument, &self.file.text)
+                reference: expr_reference(argument)
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(" "),
@@ -386,7 +386,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
                 .push(unresolved(UnresolvedRouteReferenceKind::Route, first));
             return;
         };
-        let mut method_calls = method_router_calls(method_router);
+        let mut method_calls = method_router_calls(method_router, self.config);
         if method_calls.is_empty() {
             summary.operations.push(unresolved(
                 UnresolvedRouteReferenceKind::Route,
@@ -403,12 +403,10 @@ impl FunctionRouteAnalyzer<'_, '_> {
             left.method == right.method && left.handler_path() == right.handler_path()
         });
 
-        let route_source = span_snippet(&self.file.text, method_call.span());
         summary.operations.push(RouterOperation::Route(RouteCall {
             path,
             methods: method_calls,
             span,
-            auth_markers: auth_markers(&route_source, self.config),
         }));
     }
 
@@ -421,7 +419,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
             return;
         };
         let span = method_span(self.file, method_call);
-        let reference = expr_reference(router_expr, &self.file.text);
+        let reference = expr_reference(router_expr);
         let Some(prefix) = route_path_literal(prefix_expr) else {
             summary
                 .operations
@@ -446,7 +444,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
             return;
         };
         let span = method_span(self.file, method_call);
-        let reference = expr_reference(router_expr, &self.file.text);
+        let reference = expr_reference(router_expr);
         let router = self.router_reference(router_expr, reference, span.clone());
         summary
             .operations
@@ -473,12 +471,9 @@ impl FunctionRouteAnalyzer<'_, '_> {
         let Some(layer_expr) = method_call.args.iter().next() else {
             return;
         };
-        summary
-            .operations
-            .push(RouterOperation::RouterLayer(LayerCall {
-                layer: expr_reference(layer_expr, &self.file.text),
-                span: method_span(self.file, method_call),
-            }));
+        summary.operations.push(RouterOperation::RouterLayer(
+            self.layer_call(layer_expr, method_call),
+        ));
     }
 
     fn append_route_layer_call(
@@ -489,12 +484,17 @@ impl FunctionRouteAnalyzer<'_, '_> {
         let Some(layer_expr) = method_call.args.iter().next() else {
             return;
         };
-        summary
-            .operations
-            .push(RouterOperation::RouteLayer(LayerCall {
-                layer: expr_reference(layer_expr, &self.file.text),
-                span: method_span(self.file, method_call),
-            }));
+        summary.operations.push(RouterOperation::RouteLayer(
+            self.layer_call(layer_expr, method_call),
+        ));
+    }
+
+    fn layer_call(&self, layer_expr: &Expr, method_call: &ExprMethodCall) -> LayerCall {
+        LayerCall {
+            layer: expr_reference(layer_expr),
+            auth_markers: auth_markers(layer_expr, self.config),
+            span: method_span(self.file, method_call),
+        }
     }
 
     fn append_state_call(&mut self, summary: &mut RouterSummary, method_call: &ExprMethodCall) {
@@ -502,7 +502,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
             return;
         };
         summary.operations.push(RouterOperation::State(StateCall {
-            state: expr_reference(state_expr, &self.file.text),
+            state: expr_reference(state_expr),
             span: method_span(self.file, method_call),
         }));
     }
