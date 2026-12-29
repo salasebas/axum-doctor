@@ -25,6 +25,7 @@ pub mod hardcoded_secret;
 mod macro_calls;
 pub mod missing_lockfile;
 pub mod missing_tracing_subscriber;
+mod names;
 pub mod reqwest_client_without_timeout;
 pub mod suppression_missing_reason;
 mod test_context;

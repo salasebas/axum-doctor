@@ -3,6 +3,7 @@ use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 use web_doctor_core::rust_rules::{reqwest_client_without_timeout, HandlerRule};
 
 use super::helpers::{handler_body_diagnostics, handler_body_rule, source_file_scan_rule};
+use super::production::production_files;
 
 pub(super) fn database_rules() -> Vec<RuleDefinition> {
     vec![handler_body_rule(
@@ -71,16 +72,8 @@ pub(super) fn check_reqwest_client_without_timeout(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    context
-        .project
-        .source_index
-        .files
-        .iter()
-        .flat_map(|file| {
-            file.functions.iter().filter_map(move |function| {
-                reqwest_client_without_timeout::check(metadata, file.rust_function(function))
-            })
-        })
+    production_files(context.project)
+        .flat_map(|file| reqwest_client_without_timeout::check(metadata, file.rust_source()))
         .collect()
 }
 

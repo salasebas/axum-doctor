@@ -565,8 +565,8 @@ mod tests {
                 mode: RuleExecutionMode::SourceFileScan,
                 tags: &["http-client", "reqwest"],
                 docs_url_present: true,
-                explanation: "Reports reqwest client builders that do not appear to configure a timeout.",
-                remediation: "Configure explicit reqwest timeouts appropriate for outbound dependencies.",
+                explanation: "Reports async reqwest clients built without a visible total timeout. Individual requests can still set their own deadline.",
+                remediation: "Set ClientBuilder::timeout, or set RequestBuilder::timeout on every request the client sends.",
             },
             ExpectedRule {
                 id: "AXD7002",

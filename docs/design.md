@@ -31,8 +31,8 @@ its `rust-rules` feature to reuse 18 checks without linking an analyzer.
 The caller reads files and supplies in-memory text, including editor overlays.
 It assigns IDs and documentation URLs, selects packages and dependencies,
 and decides which checks to register. For example, the Axum adapter assigns
-`AXD6002` to the shared client timeout check and runs it on every indexed
-function. It runs `AXD6001` only on handlers.
+`AXD6002` to the shared client timeout check and runs it on production source
+files. It runs `AXD6001` only on handlers.
 
 ## Adding a framework
 

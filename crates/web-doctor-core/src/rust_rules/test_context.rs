@@ -105,11 +105,23 @@ fn test_only_item(item: &Item) -> bool {
     is_test_only(attrs)
 }
 
-fn test_only_expr(expr: &Expr) -> bool {
+pub(super) fn test_only_expr(expr: &Expr) -> bool {
+    expr_attrs_match(expr, is_test_only)
+}
+
+pub(super) fn conditional_expr(expr: &Expr) -> bool {
+    expr_attrs_match(expr, is_conditional)
+}
+
+pub(super) fn is_conditional(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| attr.path().is_ident("cfg"))
+}
+
+fn expr_attrs_match(expr: &Expr, matches: fn(&[Attribute]) -> bool) -> bool {
     let attrs = match expr {
-        Expr::Assign(node) => return is_test_only(&node.attrs) || test_only_expr(&node.left),
-        Expr::Binary(node) => return is_test_only(&node.attrs) || test_only_expr(&node.left),
-        Expr::Cast(node) => return is_test_only(&node.attrs) || test_only_expr(&node.expr),
+        Expr::Assign(node) => return matches(&node.attrs) || expr_attrs_match(&node.left, matches),
+        Expr::Binary(node) => return matches(&node.attrs) || expr_attrs_match(&node.left, matches),
+        Expr::Cast(node) => return matches(&node.attrs) || expr_attrs_match(&node.expr, matches),
         Expr::Array(node) => &node.attrs,
         Expr::Async(node) => &node.attrs,
         Expr::Await(node) => &node.attrs,
@@ -148,7 +160,7 @@ fn test_only_expr(expr: &Expr) -> bool {
         Expr::Yield(node) => &node.attrs,
         _ => return false,
     };
-    is_test_only(attrs)
+    matches(attrs)
 }
 
 /// Returns whether these attributes restrict an item to tests.
