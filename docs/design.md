@@ -1,29 +1,26 @@
 # Technical Design
 
-The package is currently a single crate named `axum-doctor` with a
-`cargo-axum-doctor` binary. Internally it is split along the future crate
-boundaries described in the product prompt:
+The workspace has two crates. `axum-doctor` depends on `web-doctor-core`
+and exposes the existing library API and `cargo-axum-doctor` binary.
 
-- `model`: serializable diagnostics, routes, source, workspace, baseline models
-- `config`: TOML config, profiles, rule overrides
-- `workspace`: Cargo metadata discovery and dependency indexing
-- `source_index`: `.rs` file walking, `syn` parsing, function indexing, suppressions
-- `route_index`: Axum router-chain extraction, route topology, and route
-  canonicalization
-- `rule`: rule metadata, registry, execution, deduplication
-- `rules`: built-in production-readiness checks
-- `baseline`: baseline read/write/filtering
-- `output`: human, JSON, SARIF renderers
-- `cli`: clap commands and exit codes
+## Adding a framework
 
-This keeps the public package name simple while preserving a clean path to
-future workspace crates:
+Depend on `web-doctor-core` directly. The [example framework test](https://github.com/salasebas/axum-doctor/blob/main/crates/web-doctor-core/tests/framework/main.rs)
+runs a rule and renders reports without linking the Axum scanner.
 
-```txt
-crates/axum-doctor-core
-crates/axum-doctor-rules
-crates/cargo-axum-doctor
-```
+- Implement `Tool` for the analyzer's name, version, links, fingerprint key,
+  and baseline command.
+- Supply project facts, config, and an execution mode to `RuleRegistry`.
+  Register executable checks with `extend`. Use `extend_catalog_only` for
+  diagnostics produced after rule execution, such as unused suppressions.
+- Let `DiagnosticPolicy::process` apply overrides and filters. Supply a
+  stable fingerprint function and decide how to report unused directives.
+- Use `DoctorReport::from_processed` to retain filter counts. Pass the report
+  and catalog to the shared renderers. The CLI controls file I/O and exit codes.
+
+Axum owns package selection, source indexing, route and handler detection,
+`AXD` checks, configuration discovery, and inline directive syntax. It also
+decides when a new route matters outside the changed lines of a diff.
 
 ## Pipeline
 
@@ -35,9 +32,10 @@ crates/cargo-axum-doctor
 4. Scan Rust source files.
 5. Build Axum route topology and flattened effective route index.
 6. Execute built-in rules.
-7. Apply inline suppressions.
-8. Apply baseline.
-9. Deduplicate diagnostics.
+7. Apply rule overrides and confidence filters, compute fingerprints, and
+   deduplicate findings by fingerprint and span.
+8. Match inline suppressions and report unused directives.
+9. Apply the baseline, sort findings, and compute the summary.
 10. Render output.
 11. Return a threshold-based exit code.
 

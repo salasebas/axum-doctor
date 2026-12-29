@@ -1,0 +1,16 @@
+[package]
+name = "web-doctor-core"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.91"
+license = "MIT"
+description = "Rule definitions, diagnostics, and reports for Rust web framework analyzers."
+repository = "https://github.com/salasebas/axum-doctor"
+
+[dependencies]
+camino.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

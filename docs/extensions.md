@@ -1,12 +1,8 @@
 # Extensions
 
-The MVP keeps rules compiled into the crate. The internal shape is split into
-config, workspace discovery, source index, route index, rule engine, rules, and
-output modules so those pieces can become separate crates later:
-
-- `axum-doctor-core`
-- `axum-doctor-rules`
-- `cargo-axum-doctor`
+Axum checks compile into `axum-doctor`. The [shared core](design.md#adding-a-framework)
+provides the rule registry, filtering, and report formats. Other analyzers can
+use `web-doctor-core` with their own project facts, configuration, and checks.
 
 Future extension options should prefer:
 

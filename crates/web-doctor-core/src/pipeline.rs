@@ -1,0 +1,193 @@
+use std::collections::BTreeMap;
+
+use camino::{Utf8Path, Utf8PathBuf};
+use serde::{Deserialize, Serialize};
+
+use crate::{Baseline, Confidence, Diagnostic, RuleConfig, Summary, SuppressionConfig};
+
+/// Inline suppression.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Suppression {
+    pub rule_id: String,
+    pub file: Utf8PathBuf,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub reason: Option<String>,
+    pub used: bool,
+}
+
+impl Suppression {
+    #[must_use]
+    pub fn matches(&self, diagnostic: &Diagnostic) -> bool {
+        diagnostic.id == self.rule_id
+            && diagnostic.span.as_ref().is_some_and(|span| {
+                span.file == self.file && span.line >= self.start_line && span.line <= self.end_line
+            })
+    }
+}
+
+/// Overrides and filters resolved by the calling framework.
+#[derive(Debug)]
+pub struct DiagnosticPolicy<'a> {
+    pub rules: &'a BTreeMap<String, RuleConfig>,
+    pub include_low_confidence: bool,
+    pub suppression: &'a SuppressionConfig,
+    pub baseline: Option<&'a Baseline>,
+}
+
+#[derive(Debug)]
+pub struct ProcessedDiagnostics {
+    pub diagnostics: Vec<Diagnostic>,
+    pub summary: Summary,
+}
+
+impl DiagnosticPolicy<'_> {
+    /// Apply overrides before computing identity, then suppress, filter, and sort findings.
+    /// The framework decides whether an unused directive should produce a diagnostic.
+    #[must_use]
+    pub fn process(
+        &self,
+        raw: Vec<Diagnostic>,
+        suppressions: &mut [Suppression],
+        fingerprint: impl Fn(&Diagnostic) -> String,
+        unused: impl Fn(&Suppression) -> Option<Diagnostic>,
+    ) -> ProcessedDiagnostics {
+        let apply_policy = |mut diagnostic: Diagnostic| {
+            if let Some(rule) = self.rules.get(&diagnostic.id) {
+                if !rule.is_enabled() {
+                    return None;
+                }
+                diagnostic.severity = rule.severity_or(diagnostic.severity);
+                diagnostic.confidence = rule.confidence_or(diagnostic.confidence);
+            }
+            if !self.include_low_confidence && diagnostic.confidence == Confidence::Low {
+                return None;
+            }
+            diagnostic.fingerprint = fingerprint(&diagnostic);
+            Some(diagnostic)
+        };
+
+        let diagnostics = dedupe_diagnostics(raw.into_iter().filter_map(&apply_policy));
+        let (mut diagnostics, suppressed) =
+            apply_suppressions(diagnostics, suppressions, self.suppression);
+        diagnostics.extend(
+            suppressions
+                .iter()
+                .filter(|suppression| !suppression.used)
+                .filter(|suppression| {
+                    !self.suppression.require_reason || suppression.reason.is_some()
+                })
+                .filter_map(unused)
+                .filter_map(apply_policy),
+        );
+
+        let before_baseline = diagnostics.len();
+        let mut stale = 0;
+        if let Some(baseline) = self.baseline {
+            stale = baseline.stale_count(&diagnostics);
+            baseline.filter(&mut diagnostics);
+        }
+        sort_diagnostics(&mut diagnostics);
+        let mut summary = Summary::from_diagnostics(&diagnostics);
+        summary.suppressed = suppressed;
+        summary.baseline_ignored = before_baseline - diagnostics.len();
+        summary.baseline_stale = stale;
+        ProcessedDiagnostics {
+            diagnostics,
+            summary,
+        }
+    }
+}
+
+fn sort_diagnostics(diagnostics: &mut [Diagnostic]) {
+    diagnostics.sort_by(|left, right| {
+        diagnostic_file(left)
+            .cmp(diagnostic_file(right))
+            .then_with(|| diagnostic_line(left).cmp(&diagnostic_line(right)))
+            .then_with(|| diagnostic_column(left).cmp(&diagnostic_column(right)))
+            .then_with(|| left.id.cmp(&right.id))
+            .then_with(|| left.fingerprint.cmp(&right.fingerprint))
+    });
+}
+
+fn diagnostic_file(diagnostic: &Diagnostic) -> &Utf8Path {
+    diagnostic
+        .span
+        .as_ref()
+        .map(|span| span.file.as_path())
+        .unwrap_or_else(|| Utf8Path::new(""))
+}
+
+fn diagnostic_line(diagnostic: &Diagnostic) -> usize {
+    diagnostic.span.as_ref().map_or(0, |span| span.line)
+}
+
+fn diagnostic_column(diagnostic: &Diagnostic) -> usize {
+    diagnostic.span.as_ref().map_or(0, |span| span.column)
+}
+
+fn dedupe_diagnostics(diagnostics: impl Iterator<Item = Diagnostic>) -> Vec<Diagnostic> {
+    let mut by_fingerprint_and_span: BTreeMap<DiagnosticDedupKey, Diagnostic> = BTreeMap::new();
+    for diagnostic in diagnostics {
+        by_fingerprint_and_span
+            .entry(DiagnosticDedupKey::from(&diagnostic))
+            .and_modify(|existing| merge_diagnostic_evidence(existing, &diagnostic))
+            .or_insert(diagnostic);
+    }
+    by_fingerprint_and_span.into_values().collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct DiagnosticDedupKey {
+    fingerprint: String,
+    span: Option<(Utf8PathBuf, usize, usize)>,
+}
+
+impl From<&Diagnostic> for DiagnosticDedupKey {
+    fn from(diagnostic: &Diagnostic) -> Self {
+        Self {
+            fingerprint: diagnostic.fingerprint.clone(),
+            span: diagnostic
+                .span
+                .as_ref()
+                .map(|span| (span.file.clone(), span.line, span.column)),
+        }
+    }
+}
+
+fn merge_diagnostic_evidence(existing: &mut Diagnostic, diagnostic: &Diagnostic) {
+    for evidence in &diagnostic.evidence {
+        if !existing.evidence.contains(evidence) {
+            existing.evidence.push(evidence.clone());
+        }
+    }
+}
+
+fn apply_suppressions(
+    diagnostics: Vec<Diagnostic>,
+    suppressions: &mut [Suppression],
+    config: &SuppressionConfig,
+) -> (Vec<Diagnostic>, usize) {
+    for suppression in suppressions.iter_mut() {
+        suppression.used = false;
+    }
+    let mut visible = Vec::new();
+    let mut suppressed = 0;
+
+    for diagnostic in diagnostics {
+        if let Some(suppression) = suppressions.iter_mut().find(|suppression| {
+            suppression.matches(&diagnostic)
+                && (!config.require_reason || suppression.reason.is_some())
+        }) {
+            suppression.used = true;
+            suppressed += 1;
+            if config.show_suppressions {
+                visible.push(diagnostic);
+            }
+        } else {
+            visible.push(diagnostic);
+        }
+    }
+
+    (visible, suppressed)
+}

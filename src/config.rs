@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
+
+pub use web_doctor_core::{ColorChoice, OutputConfig, RuleConfig, RuleSeverity, SuppressionConfig};
 
 use crate::model::{Confidence, FailOn, OutputFormat, Profile, Severity};
 use crate::rule::RuleRegistry;
@@ -162,27 +164,21 @@ impl DoctorConfig {
 
     #[must_use]
     pub fn rule_enabled(&self, rule_id: &str) -> bool {
-        match self.rules.get(rule_id) {
-            Some(rule) => rule.enabled.unwrap_or(true) && rule.severity != Some(RuleSeverity::Off),
-            None => true,
-        }
+        self.rules.get(rule_id).is_none_or(RuleConfig::is_enabled)
     }
 
     #[must_use]
     pub fn severity_for(&self, rule_id: &str, default: Severity) -> Severity {
         self.rules
             .get(rule_id)
-            .and_then(|rule| rule.severity)
-            .and_then(RuleSeverity::severity)
-            .unwrap_or(default)
+            .map_or(default, |rule| rule.severity_or(default))
     }
 
     #[must_use]
     pub fn confidence_for(&self, rule_id: &str, default: Confidence) -> Confidence {
         self.rules
             .get(rule_id)
-            .and_then(|rule| rule.confidence)
-            .unwrap_or(default)
+            .map_or(default, |rule| rule.confidence_or(default))
     }
 }
 
@@ -351,36 +347,6 @@ impl Default for DetectConfig {
     }
 }
 
-/// Output configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct OutputConfig {
-    pub format: OutputFormat,
-    pub color: ColorChoice,
-    pub show_confidence: bool,
-    pub show_rule_docs: bool,
-}
-
-impl Default for OutputConfig {
-    fn default() -> Self {
-        Self {
-            format: OutputFormat::Human,
-            color: ColorChoice::Auto,
-            show_confidence: true,
-            show_rule_docs: true,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum ColorChoice {
-    Always,
-    #[default]
-    Auto,
-    Never,
-}
-
 /// Baseline configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -394,91 +360,6 @@ impl Default for BaselineConfig {
         Self {
             file: Utf8PathBuf::from("axum-doctor-baseline.json"),
             enabled: false,
-        }
-    }
-}
-
-/// Suppression configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SuppressionConfig {
-    pub require_reason: bool,
-    pub show_suppressions: bool,
-}
-
-impl Default for SuppressionConfig {
-    fn default() -> Self {
-        Self {
-            require_reason: true,
-            show_suppressions: false,
-        }
-    }
-}
-
-/// Per-rule configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
-#[serde(default)]
-pub struct RuleConfig {
-    pub enabled: Option<bool>,
-    pub severity: Option<RuleSeverity>,
-    pub confidence: Option<Confidence>,
-}
-
-impl<'de> Deserialize<'de> for RuleConfig {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Input {
-            Short(RuleSeverity),
-            Detailed {
-                enabled: Option<bool>,
-                severity: Option<RuleSeverity>,
-                confidence: Option<Confidence>,
-            },
-        }
-
-        match Input::deserialize(deserializer)? {
-            Input::Short(severity) => Ok(Self {
-                enabled: Some(severity != RuleSeverity::Off),
-                severity: Some(severity),
-                confidence: None,
-            }),
-            Input::Detailed {
-                enabled,
-                severity,
-                confidence,
-            } => Ok(Self {
-                enabled,
-                severity,
-                confidence,
-            }),
-        }
-    }
-}
-
-/// Rule severity override, including `off`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RuleSeverity {
-    Off,
-    Info,
-    Warn,
-    Error,
-    Critical,
-}
-
-impl RuleSeverity {
-    #[must_use]
-    pub const fn severity(self) -> Option<Severity> {
-        match self {
-            Self::Off => None,
-            Self::Info => Some(Severity::Info),
-            Self::Warn => Some(Severity::Warn),
-            Self::Error => Some(Severity::Error),
-            Self::Critical => Some(Severity::Critical),
         }
     }
 }

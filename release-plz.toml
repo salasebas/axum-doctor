@@ -11,8 +11,13 @@ semver_check = false
 name = "axum-doctor"
 version_group = "axum-doctor"
 changelog_path = "CHANGELOG.md"
+changelog_include = ["web-doctor-core"]
 git_tag_enable = true
 git_tag_name = "v{{ version }}"
 git_release_enable = true
 git_release_name = "axum-doctor v{{ version }}"
 semver_check = false
+
+[[package]]
+name = "web-doctor-core"
+version_group = "axum-doctor"

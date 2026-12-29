@@ -5,9 +5,7 @@ use std::time::Instant;
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 
-use crate::baseline::{
-    compare_baseline, prune_baseline, read_baseline, write_baseline, write_baseline_file,
-};
+use crate::baseline::{read_baseline, write_baseline, write_baseline_file};
 use crate::config::{default_config_toml, DoctorConfig, RuleConfig, RuleSeverity};
 use crate::model::{Confidence, FailOn, OutputFormat, Profile};
 use crate::output::{
@@ -412,12 +410,11 @@ fn run_init(args: InitArgs) -> DoctorResult<ExitCode> {
 
 fn run_explain(args: ExplainArgs) -> DoctorResult<ExitCode> {
     let registry = built_in_rules();
-    let Some(rule) = registry.find(&args.rule_id) else {
+    let Some(metadata) = registry.find(&args.rule_id) else {
         return Err(DoctorError::Cli {
             message: format!("unknown rule `{}`", args.rule_id),
         });
     };
-    let metadata = &rule.metadata;
     println!("Rule: {}", metadata.id);
     println!("Title: {}", metadata.title);
     println!("Category: {}", metadata.category.as_str());
@@ -443,11 +440,7 @@ fn run_rules(args: RulesArgs) -> DoctorResult<ExitCode> {
         .rules()
         .iter()
         .filter(|rule| match args.category.as_ref() {
-            Some(category) => rule
-                .metadata
-                .category
-                .as_str()
-                .eq_ignore_ascii_case(category),
+            Some(category) => rule.category.as_str().eq_ignore_ascii_case(category),
             None => true,
         })
         .collect::<Vec<_>>();
@@ -457,45 +450,24 @@ fn run_rules(args: RulesArgs) -> DoctorResult<ExitCode> {
             for rule in rules {
                 println!(
                     "{}\t{}\t{}\t{}",
-                    rule.metadata.id,
-                    rule.metadata.category.as_str(),
-                    rule.metadata.default_severity.as_str(),
-                    rule.metadata.title
+                    rule.id,
+                    rule.category.as_str(),
+                    rule.default_severity.as_str(),
+                    rule.title
                 );
             }
         }
         OutputFormat::Json => {
-            let value = rules
-                .iter()
-                .map(|rule| {
-                    serde_json::json!({
-                        "id": rule.metadata.id,
-                        "title": rule.metadata.title,
-                        "category": rule.metadata.category.as_str(),
-                        "default_severity": rule.metadata.default_severity.as_str(),
-                        "default_confidence": format!("{:?}", rule.metadata.default_confidence).to_ascii_lowercase(),
-                        "execution_mode": rule.metadata.execution_mode.as_str(),
-                        "tags": rule.metadata.tags,
-                        "docs": {
-                            "kind": rule.metadata.docs.kind(),
-                            "path": rule.metadata.required_docs_path(),
-                            "url": rule.metadata.docs_url(),
-                            "missing_reason": rule.metadata.docs_missing_reason(),
-                        },
-                        "explanation": rule.metadata.explanation,
-                        "remediation": rule.metadata.remediation,
-                    })
-                })
-                .collect::<Vec<_>>();
-            let text =
-                serde_json::to_string_pretty(&value).map_err(|source| DoctorError::Internal {
+            let text = web_doctor_core::render_rule_catalog_json(rules).map_err(|source| {
+                DoctorError::Internal {
                     message: "failed to serialize rules".to_string(),
                     source: Some(source.to_string()),
-                })?;
+                }
+            })?;
             println!("{text}");
         }
         OutputFormat::Sarif => {
-            let text = render_rule_catalog_sarif(rules.iter().map(|rule| &rule.metadata))?;
+            let text = render_rule_catalog_sarif(rules)?;
             println!("{text}");
         }
     }
@@ -526,8 +498,7 @@ fn run_baseline_check(scan: ScanArgs, output: Utf8PathBuf) -> DoctorResult<ExitC
     let output = resolve_baseline_path_from_options(&output, &check_options)?;
     let baseline = read_baseline(&output)?;
     let report = run_without_baseline(&check_options)?;
-    let comparison = compare_baseline(&baseline, &report.diagnostics);
-    let stale = comparison.stale_items.len();
+    let stale = baseline.stale_count(&report.diagnostics);
     if stale == 0 {
         println!(
             "baseline {} is fresh ({} entries checked)",
@@ -544,11 +515,11 @@ fn run_baseline_check(scan: ScanArgs, output: Utf8PathBuf) -> DoctorResult<ExitC
 fn run_baseline_prune(scan: ScanArgs, output: Utf8PathBuf) -> DoctorResult<ExitCode> {
     let check_options = check_options_from_scan_args(scan, None, None);
     let output = resolve_baseline_path_from_options(&output, &check_options)?;
-    let baseline = read_baseline(&output)?;
+    let mut baseline = read_baseline(&output)?;
     let report = run_without_baseline(&check_options)?;
-    let (pruned, removed) = prune_baseline(&baseline, &report.diagnostics);
+    let removed = baseline.prune(&report.diagnostics);
     if removed > 0 {
-        write_baseline_file(&output, &pruned)?;
+        write_baseline_file(&output, &baseline)?;
     }
     println!("removed {removed} stale baseline entries from {output}");
     Ok(ExitCode::SUCCESS)

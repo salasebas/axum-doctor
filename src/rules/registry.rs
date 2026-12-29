@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::config::{RuleConfig, RuleSeverity};
 use crate::diagnostic_pipeline::pipeline_diagnostic_metadata;
-use crate::rule::{RuleDefinition, RuleMetadata, RuleRegistry};
+use crate::rule::RuleRegistry;
 
 use super::{
     config, dependencies, deployment, handlers, middleware, observability, project, routing,
@@ -12,33 +12,22 @@ use super::{
 /// All built-in rules and pipeline diagnostics.
 #[must_use]
 pub fn built_in_rules() -> RuleRegistry {
-    let mut rules = Vec::new();
-    let mut catalog = Vec::new();
+    let mut registry = RuleRegistry::new();
+    registry.extend(project::rules());
+    registry.extend_catalog_only(pipeline_diagnostic_metadata());
+    registry.extend(runtime::rules());
+    registry.extend(routing::rules());
+    registry.extend(middleware::rules());
+    registry.extend(observability::rules());
+    registry.extend(handlers::database_rules());
+    registry.extend(handlers::http_client_rules());
+    registry.extend(config::rules());
+    registry.extend(handlers::errors_rules());
+    registry.extend(routing::security_rules());
+    registry.extend(deployment::rules());
+    registry.extend(dependencies::rules());
 
-    append_rules(&mut rules, &mut catalog, project::rules());
-    catalog.extend(pipeline_diagnostic_metadata());
-    append_rules(&mut rules, &mut catalog, runtime::rules());
-    append_rules(&mut rules, &mut catalog, routing::rules());
-    append_rules(&mut rules, &mut catalog, middleware::rules());
-    append_rules(&mut rules, &mut catalog, observability::rules());
-    append_rules(&mut rules, &mut catalog, handlers::database_rules());
-    append_rules(&mut rules, &mut catalog, handlers::http_client_rules());
-    append_rules(&mut rules, &mut catalog, config::rules());
-    append_rules(&mut rules, &mut catalog, handlers::errors_rules());
-    append_rules(&mut rules, &mut catalog, routing::security_rules());
-    append_rules(&mut rules, &mut catalog, deployment::rules());
-    append_rules(&mut rules, &mut catalog, dependencies::rules());
-
-    RuleRegistry::new(rules, catalog)
-}
-
-fn append_rules(
-    rules: &mut Vec<RuleDefinition>,
-    catalog: &mut Vec<RuleMetadata>,
-    mut section: Vec<RuleDefinition>,
-) {
-    catalog.extend(section.iter().map(|rule| rule.metadata.clone()));
-    rules.append(&mut section);
+    registry
 }
 
 /// Default config overrides for development.

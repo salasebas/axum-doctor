@@ -5,10 +5,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::cache::{stable_hash, ROUTE_MODULE_GRAPH_VERSION};
 use crate::config::DoctorConfig;
-use crate::diagnostic_pipeline::{
-    apply_introduced_only, process_diagnostics, BaselineData, DiagnosticPipelineInput,
-    IntroducedOnlyComparison, ScanContext,
-};
+use crate::diagnostic_pipeline::{apply_introduced_only, process_diagnostics};
 use crate::model::{
     DependencyIndex, DoctorReport, FailOn, FileCacheKey, FileOverlay, OutputFormat, Profile,
     ProjectSnapshot, ScanCacheKey, SourceIndex, SourceRange, WorkspaceInfo, OUTPUT_SCHEMA_VERSION,
@@ -19,7 +16,8 @@ use crate::rule::RuleContext;
 use crate::rules::built_in_rules;
 use crate::source_index::build_source_index_with_overlays;
 use crate::workspace::{discover_workspace, DiscoverOptions};
-use crate::{DoctorError, DoctorResult, VERSION};
+use crate::{DoctorError, DoctorResult};
+use web_doctor_core::IntroducedOnlyComparison;
 
 /// Options for a check run.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -104,32 +102,23 @@ fn run_with_baseline_application(
         }
         BaselineApplication::Disabled => None,
     };
-    let workspace_root = snapshot.workspace.root.clone();
     let stats = crate::model::RunStats {
         packages_selected: snapshot.workspace.selected_packages.len(),
         source_files_scanned: snapshot.source_index.files.len(),
         routes_detected: snapshot.route_index.routes.len(),
     };
-    let processed = process_diagnostics(DiagnosticPipelineInput {
-        raw_diagnostics,
-        project: &mut snapshot,
-        config: &config,
-        baseline: baseline_path
-            .as_deref()
-            .map_or(BaselineData::Disabled, BaselineData::Path),
-        scan: ScanContext {
-            workspace_root: &workspace_root,
-        },
-    })?;
+    let baseline = baseline_path
+        .as_deref()
+        .map(crate::baseline::read_baseline)
+        .transpose()?;
+    let processed = process_diagnostics(raw_diagnostics, &mut snapshot, &config, baseline.as_ref());
 
-    let mut report = DoctorReport::new(
+    let report = DoctorReport::from_processed(
         snapshot.workspace.root,
         config.profile,
         config.fail_on,
-        processed.diagnostics,
+        processed,
     );
-    report.tool.version = VERSION.to_string();
-    report.summary = processed.summary;
     let report = maybe_apply_introduced_only(report, options, &config)?;
     Ok(CheckRun {
         report,

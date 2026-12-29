@@ -6,12 +6,10 @@ the repo without restating the README.
 
 ## Repo Shape
 
-- `src/lib.rs` contains reusable diagnostic logic.
-- `src/main.rs` contains the CLI entry point.
-- `tests/` should contain integration tests for public behavior once the
-  diagnostic surface exists.
-- The workspace currently has one package. Keep commands workspace-aware so
-  future crates can be added without changing CI.
+- Keep framework-independent rules, filtering, and rendering in
+  `crates/web-doctor-core`. Test them without Axum in that crate's `tests/`.
+- Keep the Axum scanner, built-in checks, CLI, and public facade in `src/`.
+  Test public Axum behavior in `tests/`.
 - The workspace forbids unsafe code.
 
 ## Working Rules
@@ -54,7 +52,7 @@ cargo check -p axum-doctor --no-default-features
 If `cargo-nextest` is available, prefer:
 
 ```bash
-cargo nextest run -p axum-doctor --all-features
+cargo nextest run --workspace --all-features
 ```
 
 ## Rust Style

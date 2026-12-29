@@ -46,12 +46,7 @@ mod tests {
             "characterization table must cover every built-in catalog entry"
         );
 
-        for (actual, expected) in registry
-            .rules()
-            .iter()
-            .map(|entry| &entry.metadata)
-            .zip(expected)
-        {
+        for (actual, expected) in registry.rules().iter().zip(expected) {
             assert_eq!(actual.id, expected.id);
             assert_eq!(actual.title, expected.title, "{}", expected.id);
             assert_eq!(actual.category, expected.category, "{}", expected.id);
@@ -83,8 +78,7 @@ mod tests {
         let registry = built_in_rules();
         let mut ids = BTreeSet::new();
 
-        for rule in registry.rules() {
-            let metadata = &rule.metadata;
+        for metadata in registry.rules() {
             assert!(ids.insert(metadata.id), "duplicate rule id {}", metadata.id);
             assert!(metadata.id.starts_with("AXD"), "invalid id {}", metadata.id);
             assert!(
@@ -188,8 +182,7 @@ mod tests {
             expected_modes.len(),
             "mode expectations must cover every built-in catalog entry"
         );
-        for rule in registry.rules() {
-            let metadata = &rule.metadata;
+        for metadata in registry.rules() {
             assert_eq!(
                 expected_modes.get(metadata.id),
                 Some(&metadata.execution_mode),
@@ -200,21 +193,19 @@ mod tests {
     }
 
     #[test]
-    fn executable_rule_modes_match_constructor_modes() {
-        for rule in built_in_rules().executable_rules() {
-            assert_eq!(
-                rule.metadata.execution_mode,
-                rule.required_mode(),
-                "{} metadata mode must match the constructor-selected mode",
-                rule.metadata.id
-            );
-            assert_ne!(
-                rule.metadata.execution_mode,
-                RuleExecutionMode::DiagnosticPipeline,
-                "{} is executable and cannot be pipeline-owned metadata",
-                rule.metadata.id
-            );
-        }
+    fn executable_rules_match_the_catalog_in_order() {
+        let registry = built_in_rules();
+        let expected = registry
+            .rules()
+            .iter()
+            .filter(|rule| rule.execution_mode != RuleExecutionMode::DiagnosticPipeline)
+            .collect::<Vec<_>>();
+        let actual = registry
+            .executable_rules()
+            .iter()
+            .map(|rule| &rule.metadata)
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
     }
 
     #[test]
@@ -222,11 +213,8 @@ mod tests {
         let registry = built_in_rules();
 
         assert!(
-            registry
-                .rules()
-                .iter()
-                .any(|rule| rule.metadata.id == "AXD0007"
-                    && rule.metadata.execution_mode == RuleExecutionMode::DiagnosticPipeline),
+            registry.rules().iter().any(|rule| rule.id == "AXD0007"
+                && rule.execution_mode == RuleExecutionMode::DiagnosticPipeline),
             "AXD0007 must remain visible in the rule catalog"
         );
         assert!(

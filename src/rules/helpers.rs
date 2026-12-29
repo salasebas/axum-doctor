@@ -7,7 +7,8 @@ use crate::model::{
     RouteInfo, SourceFile, SourceRange,
 };
 use crate::rule::{
-    RuleCheck, RuleContext, RuleDefinition, RuleExecutionMode, RuleMetadata, RuleMetadataSpec,
+    built_in_metadata, RuleCheck, RuleContext, RuleDefinition, RuleExecutionMode, RuleMetadata,
+    RuleMetadataSpec,
 };
 
 pub(super) type RuleSpec = RuleMetadataSpec;
@@ -41,11 +42,7 @@ pub(super) fn handler_body_rule(spec: RuleSpec, check: RuleCheck) -> RuleDefinit
 }
 
 fn rule(spec: RuleSpec, execution_mode: RuleExecutionMode, check: RuleCheck) -> RuleDefinition {
-    RuleDefinition::built_in(
-        RuleMetadata::built_in(spec, execution_mode),
-        execution_mode,
-        check,
-    )
+    RuleDefinition::new(built_in_metadata(spec, execution_mode), check)
 }
 
 pub(super) fn base(metadata: &RuleMetadata) -> DiagnosticBuilder {
