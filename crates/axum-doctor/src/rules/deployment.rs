@@ -1,4 +1,6 @@
 use std::fs;
+
+use camino::Utf8Path;
 use web_doctor_core::rust_rules::{docker_debug_build, docker_latest};
 
 use crate::model::Diagnostic;
@@ -20,16 +22,24 @@ pub(super) fn check_docker_latest(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    dockerfile(context).map_or_else(Vec::new, |text| docker_latest::check(metadata, &text))
+    check_dockerfile(context, metadata, docker_latest::check)
 }
 
 pub(super) fn check_docker_debug_build(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    dockerfile(context).map_or_else(Vec::new, |text| docker_debug_build::check(metadata, &text))
+    check_dockerfile(context, metadata, docker_debug_build::check)
 }
 
-fn dockerfile(context: &RuleContext<'_>) -> Option<String> {
-    fs::read_to_string(context.project.workspace.root.join("Dockerfile")).ok()
+fn check_dockerfile(
+    context: &RuleContext<'_>,
+    metadata: &RuleMetadata,
+    check: fn(&RuleMetadata, &Utf8Path, &str) -> Vec<Diagnostic>,
+) -> Vec<Diagnostic> {
+    let path = Utf8Path::new("Dockerfile");
+    let Ok(text) = fs::read_to_string(context.project.workspace.root.join(path)) else {
+        return Vec::new();
+    };
+    check(metadata, path, &text)
 }

@@ -18,7 +18,7 @@ use web_doctor_core::{rust_rules::docker_latest, RuleMetadata};
 
 let spec = docker_latest::spec("APP01");
 let rule = RuleMetadata::built_in(spec, (), "https://example.org/server");
-let findings = docker_latest::check(&rule, "FROM rust:latest");
+let findings = docker_latest::check(&rule, "api/Dockerfile".as_ref(), "FROM rust:latest");
 assert_eq!(findings[0].id, "APP01");
 ```
 

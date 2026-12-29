@@ -1,3 +1,5 @@
+use camino::Utf8Path;
+
 use crate::SourceSpan;
 use crate::{Category, Confidence, Diagnostic, RuleMetadata, RuleMetadataSpec, Severity};
 
@@ -16,7 +18,7 @@ pub const fn spec(id: &'static str) -> RuleMetadataSpec {
 }
 
 #[must_use]
-pub fn check<M>(metadata: &RuleMetadata<M>, text: &str) -> Vec<Diagnostic> {
+pub fn check<M>(metadata: &RuleMetadata<M>, path: &Utf8Path, text: &str) -> Vec<Diagnostic> {
     text.lines()
         .enumerate()
         .filter(|(_, line)| line.contains("cargo build") && !line.contains("--release"))
@@ -24,11 +26,11 @@ pub fn check<M>(metadata: &RuleMetadata<M>, text: &str) -> Vec<Diagnostic> {
             let line_number = index + 1;
             metadata
                 .diagnostic_builder()
-                .span(SourceSpan::new("Dockerfile", line_number, 1))
+                .span(SourceSpan::new(path, line_number, 1))
                 .message("Dockerfile appears to run a debug cargo build.")
                 .evidence("dockerfile", line.trim())
                 .help("Use `cargo build --release` or another optimized production build path.")
-                .fingerprint(format!("{}:Dockerfile:{line_number}", metadata.id))
+                .fingerprint(format!("{}:{path}:{line_number}", metadata.id))
                 .build()
         })
         .collect()

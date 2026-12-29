@@ -125,12 +125,23 @@ fn deployment_checks_distinguish_debug_and_release_images() {
     let build = metadata(docker_debug_build::spec("BUILD"));
     let text = "FROM rust:latest\nRUN cargo build";
     let release = "FROM rust:1.91\nRUN cargo build --release";
-    assert_eq!(docker_latest::check(&image, text).len(), 1);
-    let findings = docker_debug_build::check(&build, text);
-    assert_eq!(findings.len(), 1);
-    assert_eq!(findings[0].span, Some(SourceSpan::new("Dockerfile", 2, 1)));
-    assert!(docker_latest::check(&image, release).is_empty());
-    assert!(docker_debug_build::check(&build, release).is_empty());
+    for file in [
+        "Dockerfile",
+        "services/api/Dockerfile",
+        "services/web/Dockerfile",
+    ] {
+        let path = Utf8Path::new(file);
+        let tags = docker_latest::check(&image, path, text);
+        let builds = docker_debug_build::check(&build, path, text);
+        assert_eq!(tags.len(), 1);
+        assert_eq!(builds.len(), 1);
+        assert_eq!(tags[0].span, Some(SourceSpan::new(path, 1, 1)));
+        assert_eq!(builds[0].span, Some(SourceSpan::new(path, 2, 1)));
+        assert_eq!(tags[0].fingerprint, format!("IMAGE:{file}:1"));
+        assert_eq!(builds[0].fingerprint, format!("BUILD:{file}:2"));
+        assert!(docker_latest::check(&image, path, release).is_empty());
+        assert!(docker_debug_build::check(&build, path, release).is_empty());
+    }
 }
 
 #[test]
