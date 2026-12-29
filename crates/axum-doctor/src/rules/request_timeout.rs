@@ -1,5 +1,6 @@
 mod deadline;
 mod evaluate;
+mod exports;
 mod functions;
 mod known_calls;
 mod production_code;

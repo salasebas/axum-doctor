@@ -8,15 +8,16 @@ use syn::visit::Visit;
 use syn::{Block, ImplItem, Item, ItemFn, Path, Signature, TraitItem, Type};
 use web_doctor_core::rust_rules::is_test_only;
 
-use crate::model::{ProjectSnapshot, SourceFile, TargetInfo, UseImport, Visibility};
+use crate::model::{ProjectSnapshot, SourceFile, UseImport};
 use crate::route_index::{
     candidate_paths, rooted_segments, rooted_target, Caller, FunctionSymbolIndex,
     FunctionSymbolKey, ABSOLUTE,
 };
-use crate::rules::production::production_files;
+use crate::rules::production::{target_files, Target};
 
 use crate::source_index::imports_of;
 
+use super::exports::Exports;
 use super::known_calls::segments;
 use super::production_code::visit_production_code;
 
@@ -29,7 +30,7 @@ pub(super) struct Function<'p> {
     pub(super) signature: &'p Signature,
     pub(super) block: &'p Block,
     imports: Vec<LocalImport>,
-    nested: BTreeSet<String>,
+    nested: BTreeMap<String, usize>,
     enclosing: Option<usize>,
 }
 
@@ -60,7 +61,7 @@ pub(super) struct FunctionIndex<'p> {
 
 impl<'p> FunctionIndex<'p> {
     pub(super) fn new(project: &'p ProjectSnapshot) -> Self {
-        let libraries = project
+        let crates = project
             .workspace
             .selected()
             .flat_map(|package| {
@@ -68,12 +69,8 @@ impl<'p> FunctionIndex<'p> {
                     .targets
                     .iter()
                     .filter(|target| target.kind.iter().any(|kind| kind.contains("lib")))
-                    .map(|target| (package.name.as_str(), target))
+                    .map(|target| (target.name.replace('-', "_"), package.name.clone()))
             })
-            .collect::<BTreeMap<_, _>>();
-        let crates = libraries
-            .iter()
-            .map(|(package, target)| (target.name.replace('-', "_"), (*package).to_owned()))
             .collect();
         let mut index = Self {
             functions: Vec::new(),
@@ -83,76 +80,42 @@ impl<'p> FunctionIndex<'p> {
             type_aliases: BTreeMap::new(),
             names: BTreeSet::new(),
         };
-        let mut sources = Vec::new();
-        for file in production_files(project) {
-            let Some(syntax) = file.parsed().filter(|syntax| !is_test_only(&syntax.attrs)) else {
-                continue;
-            };
-            index.add_items(file, &syntax.items, &mut file.module_path.clone());
-            sources.push(file);
+        let sources = target_files(project)
+            .filter(|(file, _)| {
+                file.parsed()
+                    .is_some_and(|syntax| !is_test_only(&syntax.attrs))
+            })
+            .collect::<Vec<_>>();
+        let mut libraries = BTreeMap::<_, Vec<_>>::new();
+        for &(file, target) in &sources {
+            if target == Target::Library {
+                libraries.entry(&file.package).or_default().push(file);
+            }
         }
-        index.mark_exports(&sources, &libraries);
+        let exports = libraries
+            .into_iter()
+            .map(|(package, files)| (package, Exports::library(&files)))
+            .collect::<BTreeMap<_, _>>();
+        let private = Exports::default();
+        for (file, target) in sources {
+            let public = exports
+                .get(&file.package)
+                .filter(|_| target == Target::Library)
+                .unwrap_or(&private);
+            if let Some(syntax) = file.parsed() {
+                index.add_items(public, file, &syntax.items, &mut file.module_path.clone());
+            }
+        }
         index
     }
 
-    fn mark_exports(&mut self, sources: &[&SourceFile], libraries: &BTreeMap<&str, &TargetInfo>) {
-        let public_modules = sources
-            .iter()
-            .flat_map(|file| {
-                file.modules
-                    .iter()
-                    .filter(|module| !module.test_only && module.visibility == Visibility::Public)
-                    .map(|module| (file.package.as_str(), module.module_path.as_slice()))
-            })
-            .collect::<BTreeSet<_>>();
-        let public_module = |file: &SourceFile, module: &[String]| {
-            libraries.get(file.package.as_str()).is_some_and(|target| {
-                (file.path == target.src_path || !file.module_path.is_empty())
-                    && (1..=module.len()).all(|end| {
-                        public_modules.contains(&(file.package.as_str(), &module[..end]))
-                    })
-            })
-        };
-        let mut exported = BTreeSet::new();
-        let mut globs = BTreeSet::new();
-        for file in sources {
-            for import in &file.uses {
-                if import.test_only
-                    || !import.is_public
-                    || !public_module(file, &import.module_path)
-                {
-                    continue;
-                }
-                if import.is_glob {
-                    for path in candidate_paths(&import.module_path, &rooted_target(import)) {
-                        globs.insert((file.package.as_str(), path));
-                    }
-                    continue;
-                }
-                let caller = Caller {
-                    package: &file.package,
-                    module: &import.module_path,
-                    test_only: false,
-                    is_shadowed: false,
-                };
-                if let Some(key) = self
-                    .symbols
-                    .resolve_function(caller, &rooted_target(import))
-                {
-                    exported.extend(self.free.get(&key).copied());
-                }
-            }
-        }
-        for (id, function) in self.functions.iter_mut().enumerate() {
-            if function.exported {
-                function.exported = public_module(function.file, &function.module)
-                    || exported.contains(&id)
-                    || globs.contains(&(function.file.package.as_str(), function.module.clone()));
-            }
-        }
-    }
-
-    fn add_items(&mut self, file: &'p SourceFile, items: &'p [Item], module: &mut Vec<String>) {
+    fn add_items(
+        &mut self,
+        public: &Exports,
+        file: &'p SourceFile,
+        items: &'p [Item],
+        module: &mut Vec<String>,
+    ) {
         for item in items {
             match item {
                 Item::Fn(function) if !is_test_only(&function.attrs) => {
@@ -163,14 +126,18 @@ impl<'p> FunctionIndex<'p> {
                         name: function.sig.ident.to_string(),
                     };
                     let id = self.push(file, module, None, &function.sig, &function.block);
-                    self.functions[id].exported =
-                        matches!(function.vis, syn::Visibility::Public(_));
+                    self.functions[id].exported = public.function(module, function);
                     self.free.insert(key, id);
                 }
                 Item::Impl(item) if !is_test_only(&item.attrs) => {
                     let Type::Path(owner) = item.self_ty.as_ref() else {
                         continue;
                     };
+                    let reachable = public.owner(file, module, &owner.path);
+                    let public_trait = item
+                        .trait_
+                        .as_ref()
+                        .map(|(_, path, _)| public.owner(file, module, path));
                     let Some(owner) = owner.path.segments.last() else {
                         continue;
                     };
@@ -188,8 +155,9 @@ impl<'p> FunctionIndex<'p> {
                             method.sig.ident.to_string(),
                         );
                         let id = self.push(file, module, Some(owner), &method.sig, &method.block);
-                        self.functions[id].exported =
-                            matches!(method.vis, syn::Visibility::Public(_));
+                        self.functions[id].exported = reachable
+                            && public_trait
+                                .unwrap_or(matches!(method.vis, syn::Visibility::Public(_)));
                         self.methods.entry(key).or_default().push(id);
                     }
                 }
@@ -206,7 +174,7 @@ impl<'p> FunctionIndex<'p> {
                             let id = self.push(file, module, Some(owner), &method.sig, block);
                             self.functions[id].is_trait_default = true;
                             self.functions[id].exported =
-                                matches!(item.vis, syn::Visibility::Public(_));
+                                public.owner(file, module, &Path::from(item.ident.clone()));
                         }
                     }
                 }
@@ -231,7 +199,7 @@ impl<'p> FunctionIndex<'p> {
                         continue;
                     };
                     module.push(item.ident.to_string());
-                    self.add_items(file, items, module);
+                    self.add_items(public, file, items, module);
                     module.pop();
                 }
                 _ => {}
@@ -256,7 +224,6 @@ impl<'p> FunctionIndex<'p> {
             functions: Vec::new(),
         };
         local.visit_block(block);
-        let nested = local.functions.iter();
         self.functions.push(Function {
             file,
             module: module.to_vec(),
@@ -266,14 +233,15 @@ impl<'p> FunctionIndex<'p> {
             signature,
             block,
             imports: local.imports,
-            nested: nested
-                .map(|function| function.sig.ident.to_string())
-                .collect(),
+            nested: BTreeMap::new(),
             enclosing: None,
         });
         for function in local.functions {
             let nested = self.push(file, module, None, &function.sig, &function.block);
             self.functions[nested].enclosing = Some(id);
+            self.functions[id]
+                .nested
+                .insert(function.sig.ident.to_string(), nested);
         }
         id
     }
@@ -282,18 +250,19 @@ impl<'p> FunctionIndex<'p> {
         self.names.contains(name)
     }
 
+    pub(super) fn nested(&self, caller: &Function<'p>, path: &Path) -> Option<usize> {
+        let name = path.get_ident()?.to_string();
+        self.enclosing_scopes(caller)
+            .find_map(|scope| scope.nested.get(&name).copied())
+    }
+
     pub(super) fn resolve(&self, caller: &Function<'p>, path: &Path) -> Option<usize> {
         let names = rooted_segments(path);
         if self.imports_conflicting_modules(caller, &names) {
             return None;
         }
-        if let [name] = names.as_slice() {
-            if self
-                .enclosing_scopes(caller)
-                .any(|scope| scope.nested.contains(name))
-            {
-                return None;
-            }
+        if self.nested(caller, path).is_some() {
+            return None;
         }
         let canonical = self.rooted_path(caller, path);
         let key = self.symbols.resolve_function(caller.position(), &canonical);

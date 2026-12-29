@@ -13,7 +13,7 @@ pub(in crate::rules) enum Coverage {
 pub(in crate::rules) struct Route {
     pub(in crate::rules) label: String,
     pub(in crate::rules) span: SourceSpan,
-    pub(super) registration: SourceSpan,
+    pub(super) registration: (usize, proc_macro2::LineColumn),
     pub(in crate::rules) wait: Wait,
     pub(in crate::rules) coverage: Coverage,
 }

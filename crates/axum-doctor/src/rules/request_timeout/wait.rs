@@ -8,19 +8,16 @@ use super::production_code::{production_statements, visit_production_code};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::rules) enum Wait {
-    Unresolved,
-    Ready,
     Await(Option<String>),
     Body(&'static str),
 }
 
 impl Wait {
-    pub(in crate::rules) fn reason(&self) -> Option<String> {
+    pub(in crate::rules) fn reason(&self) -> String {
         match self {
-            Self::Unresolved | Self::Ready => None,
-            Self::Await(Some(name)) => Some(format!("its handler awaits `{name}`")),
-            Self::Await(None) => Some("its handler uses `.await`".to_owned()),
-            Self::Body(extractor) => Some(format!("`{extractor}` reads the request body")),
+            Self::Await(Some(name)) => format!("its handler awaits `{name}`"),
+            Self::Await(None) => "its handler uses `.await`".to_owned(),
+            Self::Body(extractor) => format!("`{extractor}` reads the request body"),
         }
     }
 }
@@ -31,7 +28,7 @@ pub(super) fn handler_wait(
     mut handler: &Expr,
     method: &str,
     shadowed: impl Fn(&str) -> bool,
-) -> Wait {
+) -> Option<Wait> {
     loop {
         handler = match handler {
             Expr::Group(expr) => &expr.expr,
@@ -49,25 +46,30 @@ pub(super) fn handler_wait(
                     .get_ident()
                     .is_some_and(|name| shadowed(&name.to_string()))
                 {
-                    return Wait::Unresolved;
+                    return None;
                 }
-                let Some(id) = index.resolve(caller, &path.path) else {
-                    return Wait::Unresolved;
-                };
+                let id = index.resolve(caller, &path.path)?;
                 let function = &index.functions[id];
                 for arg in &function.signature.inputs {
                     if let FnArg::Typed(input) = arg {
                         if let Some(wait) = extractor(index, function, input, method) {
-                            return wait;
+                            return Some(wait);
                         }
                     }
                 }
                 let mut visitor = Awaits::new(index, function);
+                if function.signature.asyncness.is_none() {
+                    for input in &function.signature.inputs {
+                        visitor.locals.visit_fn_arg(input);
+                    }
+                }
                 visitor.block(function.block, function.signature.asyncness.is_none());
                 return visitor.wait;
             }
-            Expr::Closure(closure) => return closure_wait(index, caller, closure, method),
-            _ => return Wait::Unresolved,
+            Expr::Closure(closure) => {
+                return closure_wait(index, caller, closure, method, &shadowed)
+            }
+            _ => return None,
         }
     }
 }
@@ -77,15 +79,20 @@ fn closure_wait(
     caller: &Function<'_>,
     closure: &ExprClosure,
     method: &str,
-) -> Wait {
+    shadowed: &dyn Fn(&str) -> bool,
+) -> Option<Wait> {
     for pat in &closure.inputs {
         if let Pat::Type(input) = pat {
             if let Some(wait) = extractor(index, caller, input, method) {
-                return wait;
+                return Some(wait);
             }
         }
     }
     let mut visitor = Awaits::new(index, caller);
+    visitor.shadowed = shadowed;
+    for input in &closure.inputs {
+        visitor.locals.visit_pat(input);
+    }
     if closure.asyncness.is_some() {
         visitor.visit_expr(&closure.body);
     } else {
@@ -118,8 +125,8 @@ fn body(
     let module = module.join("::");
     let extractor = match (module.as_str(), name.as_str()) {
         ("" | "axum" | "axum::extract", "Json") => "Json",
-        ("" | "axum" | "axum::extract", "Form") if method != "get" => "Form",
-        ("" | "axum::extract", "RawForm") if method != "get" => "RawForm",
+        ("" | "axum" | "axum::extract", "Form") if !matches!(method, "get" | "routes") => "Form",
+        ("" | "axum::extract", "RawForm") if !matches!(method, "get" | "routes") => "RawForm",
         ("" | "bytes" | "axum::body", "Bytes") => "Bytes",
         ("" | "bytes", "BytesMut") => "BytesMut",
         ("" | "std::string" | "alloc::string", "String") => "String",
@@ -138,10 +145,21 @@ fn body(
     Some(Wait::Body(extractor))
 }
 
+#[derive(Default)]
+struct Bindings(Vec<String>);
+
+impl Visit<'_> for Bindings {
+    fn visit_pat_ident(&mut self, pat: &syn::PatIdent) {
+        self.0.push(pat.ident.to_string());
+    }
+}
+
 struct Awaits<'a> {
     index: &'a FunctionIndex<'a>,
     function: &'a Function<'a>,
-    wait: Wait,
+    wait: Option<Wait>,
+    shadowed: &'a dyn Fn(&str) -> bool,
+    locals: Bindings,
 }
 
 impl<'a> Awaits<'a> {
@@ -149,11 +167,14 @@ impl<'a> Awaits<'a> {
         Self {
             index,
             function,
-            wait: Wait::Ready,
+            wait: None,
+            shadowed: &|_| false,
+            locals: Bindings::default(),
         }
     }
 
     fn block(&mut self, block: &Block, returns_future: bool) {
+        let depth = self.locals.0.len();
         let mut statements = production_statements(block).peekable();
         while let Some(statement) = statements.next() {
             if returns_future && statements.peek().is_none() {
@@ -162,11 +183,17 @@ impl<'a> Awaits<'a> {
                     break;
                 }
             }
+            if returns_future {
+                if let Stmt::Local(local) = statement {
+                    self.locals.visit_pat(&local.pat);
+                }
+            }
             self.visit_stmt(statement);
-            if self.wait != Wait::Ready || matches!(statement, Stmt::Expr(Expr::Return(_), _)) {
+            if self.wait.is_some() || matches!(statement, Stmt::Expr(Expr::Return(_), _)) {
                 break;
             }
         }
+        self.locals.0.truncate(depth);
     }
 
     fn returned_future(&mut self, expr: &Expr) {
@@ -177,6 +204,12 @@ impl<'a> Awaits<'a> {
             Expr::Group(expr) => self.returned_future(&expr.expr),
             Expr::Call(call) => {
                 if let Expr::Path(path) = call.func.as_ref() {
+                    if let Some(name) = path.path.get_ident() {
+                        let name = name.to_string();
+                        if (self.shadowed)(&name) || self.locals.0.contains(&name) {
+                            return;
+                        }
+                    }
                     if let Some(id) = self.index.resolve(self.function, &path.path) {
                         let function = &self.index.functions[id];
                         if function.signature.asyncness.is_some() {
@@ -213,20 +246,20 @@ impl<'ast> Visit<'ast> for Awaits<'_> {
     fn visit_item(&mut self, _: &'ast syn::Item) {}
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
-        if self.wait != Wait::Ready || is_test_only_expr(expr) {
+        if self.wait.is_some() || is_test_only_expr(expr) {
             return;
         }
         match expr {
             Expr::Async(_) | Expr::Closure(_) => {}
             Expr::Await(expr) if !self.ready(&expr.base) => {
-                self.wait = Wait::Await(match expr.base.as_ref() {
+                self.wait = Some(Wait::Await(match expr.base.as_ref() {
                     Expr::MethodCall(call) => Some(call.method.to_string()),
                     Expr::Call(call) => match call.func.as_ref() {
                         Expr::Path(path) => Some(last_segment(&path.path)),
                         _ => None,
                     },
                     _ => None,
-                });
+                }));
             }
             _ => syn::visit::visit_expr(self, expr),
         }

@@ -7,6 +7,8 @@ use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 use syn::{Block, Expr, FnArg, Local, Macro, Pat, Stmt, Token};
 
+use crate::model::SourceSpan;
+
 use super::functions::{Function, FunctionIndex};
 use super::known_calls::{describe, identifiers, last_segment};
 use super::production_code::{production_arms, production_statements, visit_production_code};
@@ -22,7 +24,7 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>) -> Vec<Service> {
         called: BTreeSet::new(),
         inlined: BTreeSet::new(),
         inlined_calls: 0,
-        unresolved_paths: BTreeSet::new(),
+        indirect: BTreeSet::new(),
         unresolved_methods: BTreeSet::new(),
         active: Vec::new(),
         exposed: Vec::new(),
@@ -33,24 +35,29 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>) -> Vec<Service> {
     }
 
     let mut services = Vec::new();
+    let mut factories = Vec::new();
     for (id, function) in index.functions.iter().enumerate() {
-        if evaluator.called.contains(&id) {
-            continue;
-        }
         let Some(value) = evaluator.standalone_results.remove(&id) else {
             continue;
         };
         let name = function.signature.ident.to_string();
-        let may_have_caller = (function.exported
-            && (function.is_trait_default || evaluator.unresolved_paths.contains(&name)))
-            || (function.owner.is_some() && evaluator.unresolved_methods.contains(&name));
+        let may_have_caller = (function.exported && function.is_trait_default)
+            || evaluator.indirect.contains(&id)
+            || (function.owner.is_some()
+                && evaluator
+                    .unresolved_methods
+                    .contains(&(function.file.package.as_str(), name.clone())));
         let value = if may_have_caller {
             value.unresolved(&format!("a caller of `{name}`"))
         } else {
             value
         };
         collect_services(value, &mut |service| {
-            if function.exported || may_have_caller || service.handed_over {
+            if evaluator.called.contains(&id) {
+                if function.exported || evaluator.indirect.contains(&id) {
+                    factories.push(service);
+                }
+            } else if function.exported || may_have_caller || service.handed_over {
                 services.push(service);
             }
         });
@@ -63,7 +70,23 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>) -> Vec<Service> {
             .filter(|(root, _)| !inlined.contains(root))
             .map(|(_, service)| service),
     );
+    let mounted = services
+        .iter()
+        .flat_map(|service| &service.routes)
+        .map(|route| (location(&route.span), route.registration))
+        .collect::<BTreeSet<_>>();
+    factories.retain_mut(|factory| {
+        factory
+            .routes
+            .retain(|route| !mounted.contains(&(location(&route.span), route.registration)));
+        !factory.routes.is_empty()
+    });
+    services.extend(factories);
     services
+}
+
+fn location(span: &SourceSpan) -> (&str, usize, usize) {
+    (span.file.as_str(), span.line, span.column)
 }
 
 fn collect_services(value: Value, emit: &mut impl FnMut(Service)) {
@@ -106,8 +129,8 @@ struct Evaluator<'p> {
     called: BTreeSet<usize>,
     inlined: BTreeSet<usize>,
     inlined_calls: usize,
-    unresolved_paths: BTreeSet<String>,
-    unresolved_methods: BTreeSet<String>,
+    indirect: BTreeSet<usize>,
+    unresolved_methods: BTreeSet<(&'p str, String)>,
     active: Vec<usize>,
     exposed: Vec<(usize, Service)>,
     frame: Frame,
@@ -147,7 +170,7 @@ impl<'p> Evaluator<'p> {
         if !known && exhausted {
             let name = self.index.functions[id].signature.ident.to_string();
             let value = handed_over(args, &format!("`{name}`"));
-            self.unresolved_paths.insert(name);
+            self.indirect.insert(id);
             return value;
         }
         self.called.insert(id);
@@ -272,13 +295,19 @@ impl<'p> Evaluator<'p> {
 
     fn eval(&mut self, expr: &Expr) -> Value {
         match expr {
-            Expr::Path(path) => match path.path.get_ident() {
-                Some(name) => self.take_variable(&name.to_string()),
-                None => {
-                    self.unresolved_paths.insert(last_segment(&path.path));
-                    Value::Opaque
+            Expr::Path(path) => {
+                if let Some(name) = path.path.get_ident() {
+                    if let Some(value) = self.variable(&name.to_string()) {
+                        return match value {
+                            Value::Moved => Value::Opaque,
+                            _ if value.holds_service() => mem::replace(value, Value::Moved),
+                            _ => value.clone(),
+                        };
+                    }
                 }
-            },
+                self.indirect_call(&path.path);
+                Value::Opaque
+            }
             Expr::Call(call) => self.call(call),
             Expr::MethodCall(_) => self.method_chain(expr),
             Expr::Paren(expr) => self.eval(&expr.expr),
@@ -355,7 +384,7 @@ impl<'p> Evaluator<'p> {
                 Value::Opaque
             }
             Expr::Macro(expr) if last_segment(&expr.mac.path) == "routes" => {
-                Value::Component(Coverage::Missing)
+                self.routes_macro(&expr.mac)
             }
             Expr::Macro(expr) => {
                 self.macro_call(&expr.mac);
@@ -377,17 +406,14 @@ impl<'p> Evaluator<'p> {
             .map(|(_, value)| value)
     }
 
-    fn take_variable(&mut self, name: &str) -> Value {
-        let Some(value) = self.variable(name) else {
-            self.unresolved_paths.insert(name.to_owned());
-            return Value::Opaque;
-        };
-        if value.holds_service() {
-            return mem::replace(value, Value::Moved);
-        }
-        match value {
-            Value::Moved => Value::Opaque,
-            value => value.clone(),
+    fn indirect_call(&mut self, path: &syn::Path) {
+        let caller = self.function();
+        if let Some(id) = self
+            .index
+            .nested(caller, path)
+            .or_else(|| self.index.resolve(caller, path))
+        {
+            self.indirect.insert(id);
         }
     }
 
@@ -517,7 +543,7 @@ impl<'p> Evaluator<'p> {
             return;
         };
         for arg in &args {
-            if !matches!(arg, Expr::Path(_)) {
+            if !matches!(arg, Expr::Path(_)) || item.path.is_ident("vec") {
                 self.visit_expr(arg);
             }
         }
@@ -525,13 +551,15 @@ impl<'p> Evaluator<'p> {
 
     fn unparsed_macro(&mut self, item: &Macro) {
         let reason = format!("`{}!`", last_segment(&item.path));
-        for name in identifiers(item.tokens.clone()) {
+        for ident in identifiers(item.tokens.clone()) {
+            let name = ident.to_string();
             if let Some(variable) = self.variable(&name) {
                 let value = mem::replace(variable, Value::Moved);
                 self.expose(value.unresolved(&reason));
             } else {
-                self.unresolved_methods.insert(name.clone());
-                self.unresolved_paths.insert(name);
+                self.unresolved_methods
+                    .insert((&self.function().file.package, name));
+                self.indirect_call(&ident.into());
             }
         }
     }

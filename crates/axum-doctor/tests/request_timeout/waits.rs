@@ -159,3 +159,185 @@ fn a_factory_in_a_private_module_needs_a_public_path_or_a_mount(
     }
     Ok(())
 }
+
+#[test]
+fn coverage_and_waits_respect_unknown_receivers_and_local_bindings(
+) -> Result<(), Box<dyn std::error::Error>> {
+    assert_severities(&[
+        (
+            "a trace layer says nothing about the stack underneath",
+            r#"pub fn app() -> Router {
+                Router::new().route("/", get(handler)).layer(sdk::stack().layer(TraceLayer::new_for_http()))
+            }"#,
+            &[Severity::Info],
+        ),
+        (
+            "a timeout covers even an unknown stack",
+            r#"pub fn app() -> Router {
+                Router::new().route("/", get(handler)).layer(sdk::stack().layer(TimeoutLayer::new(LIMIT)))
+            }"#,
+            &[],
+        ),
+        (
+            "an unresolved handler layer",
+            r#"pub fn app() -> Router { Router::new().route("/", get(handler.layer(sdk::stack()))) }"#,
+            &[Severity::Info],
+        ),
+        (
+            "a returned future uses a captured local",
+            r#"pub fn app() -> Router {
+                let handler = || async {};
+                Router::new().route("/", get(move || handler()))
+            }"#,
+            &[],
+        ),
+        (
+            "a returned future uses a closure local",
+            r#"pub fn app() -> Router {
+                Router::new().route("/", get(|| { let handler = || async {}; handler() }))
+            }"#,
+            &[],
+        ),
+    ])
+}
+
+#[test]
+fn library_factories_need_an_exported_function_or_type() -> Result<(), Box<dyn std::error::Error>> {
+    assert_severities(&[
+        (
+            "a public method on a private type",
+            r#"struct Hidden;
+            impl Hidden { pub fn router() -> Router { Router::new().route("/", get(handler)) } }"#,
+            &[],
+        ),
+        (
+            "a re-exported owner",
+            r#"mod server {
+                pub struct Server;
+                impl Server { pub fn router(&self) -> Router { Router::new().route("/", get(super::handler)) } }
+            }
+            pub use server::Server as App;"#,
+            &[Severity::Warn],
+        ),
+        (
+            "a re-export through a glob",
+            r#"mod server {
+                mod users { pub fn app() -> Router { Router::new().route("/", get(crate_handler)) }
+                    async fn crate_handler() { db().await; }
+                }
+                pub use users::app;
+            }
+            pub use server::*;"#,
+            &[Severity::Warn],
+        ),
+        (
+            "a re-exported module",
+            r#"mod internal {
+                pub mod api { pub fn app() -> Router { Router::new().route("/", get(super::super::handler)) } }
+            }
+            pub use internal::api;"#,
+            &[Severity::Warn],
+        ),
+        (
+            "a public trait implementation",
+            r#"pub trait Api { fn router(&self) -> Router; }
+            pub struct Server;
+            impl Api for Server { fn router(&self) -> Router { Router::new().route("/", get(handler)) } }"#,
+            &[Severity::Warn],
+        ),
+        (
+            "discarding one instance does not hide a public factory",
+            r#"pub fn app() -> Router { Router::new().route("/", get(handler)) }
+            pub fn dump() { let _app = app(); }"#,
+            &[Severity::Warn],
+        ),
+        (
+            "a covered mount accounts for the factory",
+            r#"pub fn app() -> Router { Router::new().route("/", get(handler)) }
+            pub fn outer() -> Router { Router::new().nest("/api", app()).layer(TimeoutLayer::new(LIMIT)) }"#,
+            &[],
+        ),
+    ])
+}
+
+#[test]
+fn a_binary_module_is_not_an_export_of_the_library() -> Result<(), Box<dyn std::error::Error>> {
+    let actual = findings(&[
+        ("src/lib.rs", ""),
+        ("src/main.rs", "pub mod admin; fn main() {}"),
+        (
+            "src/admin.rs",
+            r#"pub fn app() -> Router { Router::new().route("/", get(|| async { db().await })) }"#,
+        ),
+    ])?;
+    assert!(actual.is_empty(), "{actual:?}");
+    Ok(())
+}
+
+#[test]
+fn indirect_uses_keep_the_factory_in_the_callers_scope() -> Result<(), Box<dyn std::error::Error>> {
+    assert_severities(&[
+        (
+            "factory inside select",
+            r#"fn app() -> Router { Router::new().route("/", get(handler)) }
+            async fn run() { tokio::select! { r = axum::serve(l, app()) => r, _ = stop() => Ok(()) } }"#,
+            &[Severity::Info],
+        ),
+        (
+            "factory passed by name",
+            r#"fn app() -> Router { Router::new().route("/", get(handler)) }
+            async fn run() { sdk::serve_with(app).await; }"#,
+            &[Severity::Info],
+        ),
+        (
+            "nested factory",
+            r#"async fn run() {
+                fn app() -> Router { Router::new().route("/", get(handler)) }
+                axum::serve(l, app()).await;
+            }"#,
+            &[Severity::Info],
+        ),
+        (
+            "an unrelated app in another module",
+            r#"fn app() -> Router { Router::new().route("/", get(handler)) }"#,
+            &[],
+        ),
+        (
+            "a router moved into a vector",
+            r#"async fn run() {
+                let app = Router::new().route("/", get(handler));
+                for router in vec![app] { axum::serve(l, router).await; }
+            }"#,
+            &[Severity::Info],
+        ),
+    ])
+}
+
+#[test]
+fn routes_macro_checks_the_named_handlers() -> Result<(), Box<dyn std::error::Error>> {
+    assert_severities(&[
+        (
+            "only one handler waits",
+            r#"async fn ready() {}
+            pub fn app() -> OpenApiRouter {
+                OpenApiRouter::new().routes(utoipa_axum::routes!(ready, handler))
+            }"#,
+            &[Severity::Warn],
+        ),
+        (
+            "unknown and immediate handlers",
+            r#"async fn ready() {}
+            pub fn app() -> OpenApiRouter {
+                OpenApiRouter::new().routes(routes!(external::fetch, ready))
+            }"#,
+            &[],
+        ),
+        (
+            "a timeout around the router",
+            r#"pub fn app() -> OpenApiRouter {
+                OpenApiRouter::new().routes(routes!(handler)).layer(TimeoutLayer::new(LIMIT))
+            }"#,
+            &[],
+        ),
+    ])
+}

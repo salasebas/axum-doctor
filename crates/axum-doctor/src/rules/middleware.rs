@@ -137,8 +137,7 @@ fn timeout_diagnostic(metadata: &RuleMetadata, service: &Service) -> Option<Diag
         .routes
         .iter()
         .filter(|route| route.coverage != Coverage::Covered)
-        .filter_map(|route| Some((route, route.wait.reason()?)))
-        .partition(|(route, _)| route.coverage == Coverage::Missing);
+        .partition(|route| route.coverage == Coverage::Missing);
     let (severity, prefix, routes) = if missing.is_empty() {
         (
             Severity::Info,
@@ -152,19 +151,20 @@ fn timeout_diagnostic(metadata: &RuleMetadata, service: &Service) -> Option<Diag
             &missing,
         )
     };
-    let (route, reason) = routes.iter().min_by_key(|(route, _)| {
+    let route = routes.iter().copied().min_by_key(|route| {
         (
             !route.label.starts_with('/'),
             !matches!(route.wait, Wait::Body(_)),
         )
     })?;
+    let reason = route.wait.reason();
     let message = format!(
         "{prefix} `{}`. This route can wait because {reason}.",
         route.label
     );
     let mut seen = BTreeSet::new();
-    let locations = std::iter::once(*route)
-        .chain(routes.iter().map(|(route, _)| *route))
+    let locations = std::iter::once(route)
+        .chain(routes.iter().copied())
         .map(|route| format!("{} ({}:{})", route.label, route.span.file, route.span.line))
         .filter(|location| seen.insert(location.clone()))
         .collect::<Vec<_>>();
@@ -177,7 +177,7 @@ fn timeout_diagnostic(metadata: &RuleMetadata, service: &Service) -> Option<Diag
         .evidence("routes", listed(locations.into_iter()));
     let reasons = unresolved
         .iter()
-        .filter_map(|(route, _)| match &route.coverage {
+        .filter_map(|route| match &route.coverage {
             Coverage::Unresolved(reason) => Some(reason.clone()),
             Coverage::Missing | Coverage::Covered => None,
         })

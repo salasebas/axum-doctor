@@ -14,7 +14,7 @@ use super::super::known_calls::{
 use super::super::value::{
     cover_routes, handed_over, join_routes, wrap, Coverage, Route, Service, Value,
 };
-use super::super::wait::{handler_wait, Wait};
+use super::super::wait::handler_wait;
 use super::Evaluator;
 
 impl Evaluator<'_> {
@@ -70,18 +70,23 @@ impl Evaluator<'_> {
             }
             Some(KnownCall::ServiceBuilder) => Value::Builder(Coverage::Missing),
             Some(KnownCall::EmptyMethodRouter) => Value::MethodRouter(Vec::new()),
-            Some(KnownCall::MethodRouter) => Value::MethodRouter(vec![self.registration(
-                path.last().cloned().unwrap_or_default(),
-                function.span(),
-                &args,
-                &call.args,
-            )]),
+            Some(KnownCall::MethodRouter) => Value::MethodRouter(
+                self.registration(
+                    path.last().cloned().unwrap_or_default(),
+                    function.span(),
+                    &args,
+                    &call.args,
+                )
+                .into_iter()
+                .collect(),
+            ),
             Some(KnownCall::Constructor) if !args.iter().any(Value::holds_service) => {
-                self.unresolved_methods.insert(last_segment(&function.path));
+                self.unresolved_methods
+                    .insert((&caller.file.package, last_segment(&function.path)));
                 Value::Component(Coverage::Missing)
             }
             Some(KnownCall::Constructor | KnownCall::Wrapper | KnownCall::MiddlewareFn) | None => {
-                self.unresolved_paths.insert(last_segment(&function.path));
+                self.indirect_call(&function.path);
                 handed_over(args, &format!("`{}`", segments(&function.path).join("::")))
             }
         }
@@ -208,7 +213,7 @@ impl Evaluator<'_> {
                 }
             }
             _ if registers_method(&name) => {
-                methods.push(self.registration(name, call.method.span(), &args, &call.args))
+                methods.extend(self.registration(name, call.method.span(), &args, &call.args))
             }
             _ => {}
         }
@@ -216,7 +221,8 @@ impl Evaluator<'_> {
     }
 
     fn opaque_method(&mut self, receiver: Value, name: &str, call: &ExprMethodCall) -> Value {
-        self.unresolved_methods.insert(name.to_owned());
+        self.unresolved_methods
+            .insert((&self.function().file.package, name.to_owned()));
         if matches!(name, "map" | "then" | "and_then") {
             if let Some(Expr::Closure(closure)) = call.args.first() {
                 self.expose(receiver);
@@ -233,7 +239,10 @@ impl Evaluator<'_> {
             }
             "then_some" if args.len() == 1 => args.remove(0),
             "layer" if !args.iter().any(Value::holds_service) => {
-                Value::Component(self.argument_coverage(&args, &call.args))
+                match self.argument_coverage(&args, &call.args) {
+                    Coverage::Missing => Value::Opaque,
+                    coverage => Value::Component(coverage),
+                }
             }
             _ => {
                 args.push(receiver);
@@ -273,14 +282,15 @@ impl Evaluator<'_> {
             }
             _ if name.starts_with("typed_") => {
                 let handlers = self.arguments(&call.args);
-                let mut route = self.registration(
+                if let Some(mut route) = self.registration(
                     name.trim_start_matches("typed_").to_owned(),
                     call.method.span(),
                     &handlers,
                     &call.args,
-                );
-                route.label = format!(".{name}(..)");
-                service.routes.push(route);
+                ) {
+                    route.label = format!(".{name}(..)");
+                    service.routes.push(route);
+                }
             }
             _ => {
                 let mut values = self.arguments(&call.args);
@@ -309,35 +319,52 @@ impl Evaluator<'_> {
         span: Span,
         values: &[Value],
         args: &Punctuated<Expr, Token![,]>,
-    ) -> Route {
-        let wait = match args.last() {
-            Some(handler) if !method.ends_with("_service") => {
-                let verb = if method == "on"
-                    && matches!(args.first(), Some(Expr::Path(filter)) if last_segment(&filter.path) == "GET")
-                {
-                    "get"
-                } else {
-                    &method
-                };
-                handler_wait(self.index, self.function(), handler, verb, |name| {
-                    self.frame.scope.iter().any(|(binding, _)| binding == name)
-                })
-            }
-            _ => Wait::Unresolved,
+    ) -> Option<Route> {
+        if method.ends_with("_service") {
+            return None;
+        }
+        let verb = if method == "on"
+            && matches!(args.first(), Some(Expr::Path(filter)) if last_segment(&filter.path) == "GET")
+        {
+            "get"
+        } else {
+            &method
         };
-        let coverage = match (values.last().and_then(Value::coverage), &wait) {
-            (Some(coverage), _) => coverage,
-            (None, Wait::Unresolved) => self.unknown_argument(args),
-            (None, _) => Coverage::Missing,
+        let coverage = values
+            .last()
+            .and_then(Value::coverage)
+            .unwrap_or(Coverage::Missing);
+        self.handler_route(verb, span, args.last()?, coverage)
+    }
+
+    pub(super) fn routes_macro(&self, item: &syn::Macro) -> Value {
+        let Ok(args) = item.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) else {
+            return Value::Opaque;
         };
-        let span = self.span(span);
-        Route {
-            label: method,
-            registration: span.clone(),
-            span,
+        Value::MethodRouter(
+            args.iter()
+                .filter_map(|arg| self.handler_route("routes", arg.span(), arg, Coverage::Missing))
+                .collect(),
+        )
+    }
+
+    fn handler_route(
+        &self,
+        method: &str,
+        span: Span,
+        handler: &Expr,
+        coverage: Coverage,
+    ) -> Option<Route> {
+        let wait = handler_wait(self.index, self.function(), handler, method, |name| {
+            self.frame.scope.iter().any(|(binding, _)| binding == name)
+        })?;
+        Some(Route {
+            label: method.to_owned(),
+            registration: (self.frame.function, span.start()),
+            span: self.span(span),
             wait,
             coverage,
-        }
+        })
     }
 
     fn unknown_argument(&self, args: &Punctuated<Expr, Token![,]>) -> Coverage {

@@ -5,6 +5,19 @@ use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use crate::model::{ModuleDeclaration, ModuleKind, ProjectSnapshot, SourceFile};
 
 pub(super) fn production_files(project: &ProjectSnapshot) -> impl Iterator<Item = &SourceFile> {
+    target_files(project).map(|(file, _)| file)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Target {
+    Test,
+    Binary,
+    Library,
+}
+
+pub(super) fn target_files(
+    project: &ProjectSnapshot,
+) -> impl Iterator<Item = (&SourceFile, Target)> {
     let files = &project.source_index.files;
     let by_path: BTreeMap<_, _> = files
         .iter()
@@ -16,35 +29,47 @@ pub(super) fn production_files(project: &ProjectSnapshot) -> impl Iterator<Item 
         .flat_map(|package| &package.targets)
         .filter_map(|target| {
             let file = *by_path.get(target.src_path.as_path())?;
-            let test = target.kind.iter().any(|kind| kind == "test");
-            Some((file, file.path.parent()?.to_owned(), test))
+            let kind = if target.kind.iter().any(|kind| kind == "test") {
+                Target::Test
+            } else if target.kind.iter().any(|kind| kind.contains("lib")) {
+                Target::Library
+            } else {
+                Target::Binary
+            };
+            Some((file, file.path.parent()?.to_owned(), kind))
         })
         .collect::<Vec<_>>();
-    let mut tests = BTreeSet::new();
-    let mut production = BTreeSet::new();
+    let mut origins = BTreeMap::new();
     let mut visited = BTreeSet::new();
-    while let Some((file, directory, test)) = pending.pop() {
-        if !visited.insert((file.path.as_path(), directory.clone(), test)) {
+    while let Some((file, directory, kind)) = pending.pop() {
+        if !visited.insert((file.path.as_path(), directory.clone(), kind)) {
             continue;
         }
-        if test {
-            tests.insert(file.path.as_path());
-        } else {
-            production.insert(file.path.as_path());
-        }
+        let origin = origins.entry(file.path.as_path()).or_insert(kind);
+        *origin = (*origin).max(kind);
         for module in &file.modules {
             if module.kind != ModuleKind::FileBacked {
                 continue;
             }
             if let Some((child, dir)) = resolve_module(&by_path, file, &directory, module) {
-                pending.push((child, dir, test || module.test_only));
+                pending.push((
+                    child,
+                    dir,
+                    if module.test_only { Target::Test } else { kind },
+                ));
             }
         }
     }
-    tests.retain(|path| !production.contains(path));
-    files
-        .iter()
-        .filter(move |file| !tests.contains(file.path.as_path()))
+    files.iter().filter_map(move |file| {
+        match origins
+            .get(file.path.as_path())
+            .copied()
+            .unwrap_or(Target::Binary)
+        {
+            Target::Test => None,
+            origin => Some((file, origin)),
+        }
+    })
 }
 
 fn resolve_module<'a>(
