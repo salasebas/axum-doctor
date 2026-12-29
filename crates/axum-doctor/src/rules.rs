@@ -472,7 +472,7 @@ mod tests {
                 mode: RuleExecutionMode::SourceFileScan,
                 tags: &["middleware", "timeout"],
                 docs_url_present: true,
-                explanation: "Reports services with routes outside any recognized request timeout middleware.",
+                explanation: "Reports served or exported routes that can wait without a confirmed request timeout.",
                 remediation: "Apply request timeout middleware to the service after its last route is registered.",
             },
             ExpectedRule {
