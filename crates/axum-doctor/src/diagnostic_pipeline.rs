@@ -9,7 +9,9 @@ use crate::model::{
 };
 use crate::rule::{built_in_metadata, RuleExecutionMode, RuleMetadata};
 use crate::rules::UNPARSED_SOURCE;
-use web_doctor_core::{DiagnosticPolicy, IntroducedOnlyComparison, ProcessedDiagnostics};
+use web_doctor_core::{
+    DiagnosticPolicy, IntroducedOnlyComparison, ProcessedDiagnostics, RuleSettings,
+};
 
 struct ScanContext<'a> {
     files: &'a [SourceFile],
@@ -24,6 +26,7 @@ pub(crate) fn process_diagnostics(
     raw: Vec<Diagnostic>,
     project: &mut ProjectSnapshot,
     config: &DoctorConfig,
+    settings: &RuleSettings<'_>,
     baseline: Option<&Baseline>,
     changed_ranges: &[SourceRange],
 ) -> ProcessedDiagnostics {
@@ -33,7 +36,7 @@ pub(crate) fn process_diagnostics(
         workspace_root: &project.workspace.root,
     };
     let policy = DiagnosticPolicy {
-        rules: &config.rules,
+        rules: settings,
         include_low_confidence: config.include_low_confidence,
         suppression: &config.suppression,
         baseline,

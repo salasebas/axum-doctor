@@ -10,8 +10,8 @@ strings, raw strings, names, or macro token arguments is ignored.
 Suppress the next line or current line:
 
 ```rust
-// web-doctor: ignore AXD3005 reason="public demo app"
-let cors = CorsLayer::permissive();
+// web-doctor: ignore AXD4004 reason="local debugging tool"
+dbg!(&config);
 ```
 
 Suppress a block:
@@ -24,4 +24,5 @@ Suppress a block:
 
 Reasons are required by default in configuration. A suppression that no longer
 matches any diagnostic is reported as `AXD0007` so stale suppressions can be
-removed before they hide future findings.
+removed before they hide future findings. Suppressions for a rule that is off are
+not reported, because the scan did not look for its findings.

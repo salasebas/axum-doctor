@@ -25,7 +25,7 @@ The CLI selects packages with a direct Axum dependency.
 The default scan includes Chroma's `rust/frontend/src` and Kanidm's `server/core/src`.
 The [benchmark configuration](https://github.com/salasebas/web-doctor/blob/main/benchmarks/paths.toml)
 includes nested `src` directories and disables Git exclusions so local settings
-cannot hide tracked sources. The default rules stay unchanged.
+cannot hide tracked sources. The benchmark uses the analyzer's default rules.
 
 ## Read the results
 
@@ -82,6 +82,29 @@ commits, it went from 103 findings just before that change to 107. The four new
 ones are Kanidm routes that an earlier `/scim/v1/OAuth2Service` path in the same
 chain had hidden. Their handlers use `VerifiedClientInformation`, which is not a
 default marker.
+
+## Opt-in rules
+
+[Issue #55](https://github.com/salasebas/web-doctor/issues/55) makes 14 rules opt-in.
+With the same pinned applications and `prod` profile, the default scan reports
+17 errors and warnings. The previous defaults at `b8fde1b` reported 176.
+
+| Application | Files scanned | Previous errors | Previous warnings | Errors | Warnings | Info |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| crates.io | 363 | 0 | 10 | 0 | 4 | 1 |
+| docs.rs | 47 | 2 | 4 | 0 | 0 | 0 |
+| Atuin | 36 | 0 | 8 | 0 | 2 | 2 |
+| Chroma | 102 | 3 | 35 | 1 | 5 | 0 |
+| Kanidm | 60 | 3 | 111 | 3 | 2 | 0 |
+| Total | 608 | 8 | 168 | 4 | 13 | 3 |
+
+Each column reports one scan. Counts matched across five runs per application
+with the release binary and the benchmark flags above. File counts and the three
+informational findings stayed the same. No run reported critical findings.
+
+The remaining errors and warnings come from `AXD3003` (7), `AXD6002` (5),
+`AXD2003` (3), `AXD2011` (1), and `AXD8002` (1). The change affects which rules
+run. It can hide valid findings too.
 
 ## Review the diagnostics
 

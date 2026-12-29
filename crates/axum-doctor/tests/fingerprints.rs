@@ -30,6 +30,10 @@ impl Project {
             "[package]\nname = 'axum'\nversion = '0.8.0'\nedition = '2021'\n",
         )?;
         fs::write(root.join("axum/src/lib.rs"), "")?;
+        fs::write(
+            root.join("axum-doctor.toml"),
+            "[rules]\nAXD1004 = 'warn'\nAXD9001 = 'warn'\n",
+        )?;
         let project = Self {
             dir,
             options: ScanOptions {

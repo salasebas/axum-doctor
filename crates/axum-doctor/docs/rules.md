@@ -12,7 +12,12 @@ Explain a rule offline:
 
 ```bash
 cargo axum-doctor explain AXD3005
+cargo axum-doctor explain AXD3005 --format json
 ```
+
+Both commands show whether a rule is on by default. In JSON the field is
+`enabled_by_default`. The `rules` command returns an array. The `explain`
+command returns the matching object.
 
 The MVP includes project, runtime, router, middleware, observability, database,
 HTTP client, config, error handling, security, deployment, and dependency
@@ -26,12 +31,37 @@ hygiene rules. Every diagnostic includes:
 - help text
 - stable fingerprint
 
-Rule shortcuts are supported:
+## Rules that are off by default
+
+Most rules run without configuration. These 14 run only when you turn them on,
+because their findings are often intentional or depend on facts the analyzer
+cannot see. This config turns them all on at their default severity:
 
 ```toml
 [rules]
-AXD3005 = "off"
-AXD1003 = "warn"
+AXD0002 = { enabled = true }
+AXD1004 = { enabled = true }
+AXD2001 = { enabled = true }
+AXD2006 = { enabled = true }
+AXD2007 = { enabled = true }
+AXD2010 = { enabled = true }
+AXD3001 = { enabled = true }
+AXD3002 = { enabled = true }
+AXD3004 = { enabled = true }
+AXD3005 = { enabled = true }
+AXD4001 = { enabled = true }
+AXD9001 = { enabled = true }
+AXD11002 = { enabled = true }
+AXD12001 = { enabled = true }
+```
+
+## Configure a rule
+
+A severity turns a rule on, and `off` turns it off:
+
+```toml
+[rules]
+AXD1003 = "off"
 AXD9001 = "error"
 ```
 
@@ -39,14 +69,30 @@ Configured rule IDs are validated against the built-in registry. Unknown IDs
 fail as configuration errors instead of using AXD0007, which remains the unused
 suppression rule.
 
-Detailed rule overrides are also supported:
+Use a table to set the confidence, or to turn a rule on at its default severity:
 
 ```toml
 [rules.AXD9001]
 enabled = true
-severity = "warn"
-confidence = "medium"
+confidence = "high"
 ```
+
+The table form follows these rules, in order:
+
+| Table contains | Result |
+| --- | --- |
+| `severity = "off"` | Off, even with `enabled = true` |
+| `enabled = true` or `enabled = false` | On or off |
+| any other `severity` | On, like the short form |
+| only `confidence` | On |
+| no settings | The default of the rule |
+
+Low-confidence findings still require `include_low_confidence = true` or
+`--include-low-confidence`. Run `cargo axum-doctor inspect config` to see
+whether each configured rule is on.
+
+A rule that is off does not run. Its [suppressions](suppressions.md) are not
+reported as unused, and its [baseline](baseline.md) entries are not stale.
 
 ## Rule ID Allocation
 
@@ -54,7 +100,7 @@ Rule IDs are automation keys. Before assigning a new ID, check
 `src/rules/registry.rs` and `docs/rules/` in the target branch.
 
 `AXD0007` is assigned to `Unused suppression`, which reports inline suppression
-directives that did not match any diagnostic in the current run. Do not reuse it
+directives for enabled rules that did not match a diagnostic. Do not reuse it
 for config-file validation or other future project checks.
 
 Future config-file validation diagnostics should allocate from an unassigned

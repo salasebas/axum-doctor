@@ -23,7 +23,7 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 remediation: "Install TraceLayer or equivalent request tracing middleware.",
             },
             check_missing_trace_layer,
-        ),
+        ).opt_in(),
         source_file_scan_rule(
             RuleSpec {
                 id: "AXD3002",
@@ -36,7 +36,7 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 remediation: "Install request ID middleware or configure the rule off when IDs are injected upstream.",
             },
             check_missing_request_id,
-        ),
+        ).opt_in(),
         source_file_scan_rule(
             RuleSpec {
                 id: "AXD3003",
@@ -62,7 +62,7 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 remediation: "Install a request body limit for browser-facing or untrusted request bodies.",
             },
             check_missing_body_limit,
-        ),
+        ).opt_in(),
         source_file_scan_rule(
             RuleSpec {
                 id: "AXD3005",
@@ -75,7 +75,7 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 remediation: "Configure explicit allowed origins, methods, and headers for browser-facing APIs.",
             },
             check_permissive_cors,
-        ),
+        ).opt_in(),
         source_file_scan_rule(
             RuleSpec {
                 id: "AXD3006",

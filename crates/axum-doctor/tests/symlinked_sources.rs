@@ -290,7 +290,9 @@ fn super_keeps_the_meaning_it_has_in_each_module() -> TestResult {
         (open, guarded, true),
         (guarded, unresolved, true),
     ] {
-        let findings = shared_by_two_modules(&post, a, b)?.findings()?;
+        let project = shared_by_two_modules(&post, a, b)?;
+        project.write("web-doctor.toml", "[rules]\nAXD9001 = 'warn'")?;
+        let findings = project.findings()?;
         let is_reported = findings.iter().any(|finding| finding == unguarded);
         assert_eq!(is_reported, expected, "{a} {b} {findings:?}");
     }

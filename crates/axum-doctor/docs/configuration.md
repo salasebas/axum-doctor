@@ -53,12 +53,15 @@ enabled = false
 
 [rules]
 AXD3005 = "error"
-AXD11002 = "off"
+AXD1003 = "off"
 
 [rules.AXD9001]
-severity = "warn"
-confidence = "medium"
+enabled = true
+confidence = "high"
 ```
+
+Some rules are off by default. [Rules](rules.md#configure-a-rule) lists them and
+explains how `enabled`, `severity` and `confidence` interact.
 
 Profiles currently tune default exit strictness:
 

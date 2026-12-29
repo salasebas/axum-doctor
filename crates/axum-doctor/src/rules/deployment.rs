@@ -10,7 +10,7 @@ use super::helpers::workspace_file_scan_rule;
 
 pub(super) fn rules() -> Vec<RuleDefinition> {
     vec![
-        workspace_file_scan_rule(docker_latest::spec("AXD11002"), check_docker_latest),
+        workspace_file_scan_rule(docker_latest::spec("AXD11002"), check_docker_latest).opt_in(),
         workspace_file_scan_rule(
             docker_debug_build::spec("AXD11003"),
             check_docker_debug_build,

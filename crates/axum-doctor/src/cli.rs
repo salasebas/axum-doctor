@@ -7,7 +7,7 @@ use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, V
 use web_doctor_core::Tool;
 
 use crate::baseline::{read_baseline, write_baseline, write_baseline_file};
-use crate::config::{default_config_toml, DoctorConfig, IncludeBase, RuleConfig, RuleSeverity};
+use crate::config::{default_config_toml, DoctorConfig, IncludeBase, RuleSeverity};
 use crate::model::{AxumDoctor, Confidence, FailOn, OutputFormat, Profile, ProjectSnapshot};
 use crate::output::{
     render_github_annotations, render_report_with_runtime_options, render_rule_catalog_sarif,
@@ -141,6 +141,15 @@ struct InitArgs {
 struct ExplainArgs {
     /// Rule id, for example AXD3005.
     rule_id: String,
+    /// Output format.
+    #[arg(long, value_enum, default_value_t = ExplainFormat::Human)]
+    format: ExplainFormat,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ExplainFormat {
+    Human,
+    Json,
 }
 
 #[derive(Debug, Args)]
@@ -434,9 +443,20 @@ fn run_explain(args: ExplainArgs) -> DoctorResult<ExitCode> {
             message: format!("unknown rule `{}`", args.rule_id),
         });
     };
+    if matches!(args.format, ExplainFormat::Json) {
+        let text = web_doctor_core::render_rule_json(metadata).map_err(|source| {
+            DoctorError::Internal {
+                message: "failed to serialize rule".to_string(),
+                source: Some(source.to_string()),
+            }
+        })?;
+        println!("{text}");
+        return Ok(ExitCode::SUCCESS);
+    }
     println!("Rule: {}", metadata.id);
     println!("Title: {}", metadata.title);
     println!("Category: {}", metadata.category.as_str());
+    println!("Enabled by default: {}", metadata.enabled_by_default);
     println!("Default severity: {}", metadata.default_severity.as_str());
     println!("Default confidence: {:?}", metadata.default_confidence);
     println!("Execution mode: {}", metadata.execution_mode.as_str());
@@ -468,11 +488,12 @@ fn run_rules<T: Tool>(args: RulesArgs) -> DoctorResult<ExitCode> {
         OutputFormat::Human => {
             for rule in rules {
                 println!(
-                    "{}\t{}\t{}\t{}",
+                    "{}\t{}\t{}\t{}\t{} by default",
                     rule.id,
                     rule.category.as_str(),
                     rule.default_severity.as_str(),
-                    rule.title
+                    rule.title,
+                    if rule.enabled_by_default { "on" } else { "off" }
                 );
             }
         }
@@ -497,7 +518,7 @@ fn run_baseline(args: BaselineArgs) -> DoctorResult<ExitCode> {
     match args.operation() {
         BaselineOperation::Write => {
             let check_options = check_options_from_scan_args(args.scan, None, None);
-            let report = run_for_baseline(&check_options)?;
+            let report = run_for_baseline(&check_options)?.report;
             let output = resolve_baseline_path(&args.output, &report.workspace_root);
             write_baseline(&output, &report.diagnostics)?;
             println!(
@@ -516,14 +537,10 @@ fn run_baseline_check(scan: ScanArgs, output: Utf8PathBuf) -> DoctorResult<ExitC
     let check_options = check_options_from_scan_args(scan, None, None);
     let output = resolve_baseline_path_from_options(&output, &check_options)?;
     let baseline = read_baseline(&output)?;
-    let report = run_for_baseline(&check_options)?;
-    let stale = baseline.stale_count(&report.diagnostics);
+    let run = run_for_baseline(&check_options)?;
+    let stale = baseline.stale_count(&run.report.diagnostics, &run.config.rule_settings());
     if stale == 0 {
-        println!(
-            "baseline {} is fresh ({} entries checked)",
-            output,
-            baseline.items.len()
-        );
+        println!("baseline {output} is fresh");
         Ok(ExitCode::SUCCESS)
     } else {
         println!("baseline {output} has {stale} stale entries");
@@ -535,8 +552,8 @@ fn run_baseline_prune(scan: ScanArgs, output: Utf8PathBuf) -> DoctorResult<ExitC
     let check_options = check_options_from_scan_args(scan, None, None);
     let output = resolve_baseline_path_from_options(&output, &check_options)?;
     let mut baseline = read_baseline(&output)?;
-    let report = run_for_baseline(&check_options)?;
-    let removed = baseline.prune(&report.diagnostics);
+    let run = run_for_baseline(&check_options)?;
+    let removed = baseline.prune(&run.report.diagnostics, &run.config.rule_settings());
     if removed > 0 {
         write_baseline_file(&output, &baseline)?;
     }
@@ -624,8 +641,14 @@ fn print_config(config: &DoctorConfig, include_base: IncludeBase) {
         println!("rules: []");
     } else {
         println!("rules:");
+        let settings = config.rule_settings();
         for (rule_id, rule) in &config.rules {
-            println!("  {rule_id}: {}", format_rule_config(rule));
+            println!(
+                "  {rule_id}: enabled={} severity={} confidence={}",
+                settings.is_enabled(rule_id),
+                format_optional_rule_severity(rule.severity),
+                format_optional_confidence(rule.confidence)
+            );
         }
     }
 }
@@ -844,22 +867,6 @@ fn format_max_warnings(value: Option<usize>) -> String {
     match value {
         Some(value) => value.to_string(),
         None => "unlimited".to_string(),
-    }
-}
-
-fn format_rule_config(rule: &RuleConfig) -> String {
-    format!(
-        "enabled={} severity={} confidence={}",
-        format_optional_bool(rule.enabled),
-        format_optional_rule_severity(rule.severity),
-        format_optional_confidence(rule.confidence)
-    )
-}
-
-fn format_optional_bool(value: Option<bool>) -> String {
-    match value {
-        Some(value) => value.to_string(),
-        None => "default".to_string(),
     }
 }
 

@@ -8,7 +8,7 @@ use tempfile::TempDir;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const SOURCE: &str = "pub fn app() { CorsLayer::permissive(); }";
+const SOURCE: &str = "pub fn app() { dbg!(1); }";
 const ROOT: &str = "root:src/lib.rs";
 const CHILD: &str = "child:src/lib.rs";
 const API: &str = "api:src/lib.rs";
@@ -53,7 +53,7 @@ fn workspace() -> TestResult<(TempDir, ScanOptions)> {
 fn findings(options: &ScanOptions) -> TestResult<Vec<String>> {
     let mut findings = Vec::new();
     for diagnostic in run_check(options)?.diagnostics {
-        if diagnostic.id == "AXD3005" {
+        if diagnostic.id == "AXD4004" {
             let package = diagnostic.package.ok_or("missing package")?;
             let file = diagnostic.span.ok_or("missing source span")?.file;
             findings.push(format!("{package}:{file}"));
@@ -217,7 +217,7 @@ fn check_and_ci_warn_only_about_empty_selected_packages_on_stderr() -> TestResul
         let stderr = String::from_utf8(output.stderr)?;
         assert!(output.status.success(), "{stderr}");
         let report: JsonReport = serde_json::from_slice(&output.stdout)?;
-        assert!(report.diagnostics.iter().any(|d| d.id == "AXD3005"));
+        assert!(report.diagnostics.iter().any(|d| d.id == "AXD4004"));
         let warnings = stderr
             .lines()
             .filter(|line| line.contains("0 source files"))

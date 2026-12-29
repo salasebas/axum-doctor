@@ -3,7 +3,7 @@
 Static diagnostics for Rust web backends, starting with Axum.
 
 Web Doctor reads your Cargo workspace and Rust source to flag issues such as
-duplicate routes, misplaced middleware, and overly permissive CORS. Each
+duplicate routes, missing request timeouts, and invalid route layers. Each
 finding includes a rule ID and guidance on how to address it.
 
 ## Quick start
@@ -20,11 +20,16 @@ Cargo manifest. Use `rules` to browse checks and `explain` to look up a finding.
 cargo web-doctor init
 cargo web-doctor rules
 cargo web-doctor explain AXD3005
+cargo web-doctor explain AXD3005 --format json
 cargo web-doctor check --format json
 cargo web-doctor check --profile ci --format sarif --output findings.sarif
 ```
 
 `cargo web-doctor init` writes `web-doctor.toml` in a new workspace.
+The catalog shows which rules run by default. To enable the opt-in check for
+permissive CORS, set `AXD3005 = "error"` under `[rules]`. See the
+[rule configuration](crates/axum-doctor/docs/rules.md#configure-a-rule).
+
 The scanner runs `cargo metadata` and reads files locally. It does not build
 or execute your application. Pass `--locked --offline` to prevent lockfile
 changes and network access during discovery.

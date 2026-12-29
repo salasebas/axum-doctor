@@ -1,6 +1,8 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{Confidence, Severity};
+use crate::{Confidence, RuleMetadata, Severity};
 
 /// Suppression configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,8 +102,50 @@ impl RuleConfig {
         self.confidence.unwrap_or(default)
     }
 
+    fn enabled_override(&self) -> Option<bool> {
+        if self.enabled == Some(false) || self.severity == Some(RuleSeverity::Off) {
+            Some(false)
+        } else if self.severity.is_some() || self.confidence.is_some() {
+            Some(true)
+        } else {
+            self.enabled
+        }
+    }
+}
+
+/// Rule overrides resolved against the defaults of a rule catalog.
+#[derive(Debug, Clone)]
+pub struct RuleSettings<'a> {
+    overrides: &'a BTreeMap<String, RuleConfig>,
+    off_by_default: BTreeSet<&'static str>,
+}
+
+impl<'a> RuleSettings<'a> {
     #[must_use]
-    pub fn is_enabled(&self) -> bool {
-        self.enabled.unwrap_or(true) && self.severity != Some(RuleSeverity::Off)
+    pub fn new<M>(
+        catalog: &[RuleMetadata<M>],
+        overrides: &'a BTreeMap<String, RuleConfig>,
+    ) -> Self {
+        Self {
+            overrides,
+            off_by_default: catalog
+                .iter()
+                .filter(|rule| !rule.enabled_by_default)
+                .map(|rule| rule.id)
+                .collect(),
+        }
+    }
+
+    /// Reports whether a rule runs. IDs missing from the catalog are on by default.
+    #[must_use]
+    pub fn is_enabled(&self, rule_id: &str) -> bool {
+        self.overrides
+            .get(rule_id)
+            .and_then(RuleConfig::enabled_override)
+            .unwrap_or_else(|| !self.off_by_default.contains(rule_id))
+    }
+
+    pub(crate) fn get(&self, rule_id: &str) -> Option<&'a RuleConfig> {
+        self.overrides.get(rule_id)
     }
 }

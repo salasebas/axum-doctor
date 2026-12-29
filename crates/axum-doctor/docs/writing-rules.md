@@ -38,8 +38,8 @@ Every new rule should have:
   complete
 - a focused test when the logic is not trivial
 - metadata next to the owning rule implementation or category-local registry:
-  id, title, category, default severity, default confidence, tags, docs
-  location, explanation, and remediation
+  id, title, category, default severity, default confidence, whether the rule is
+  on by default, tags, docs location, explanation, and remediation
 - a local docs page under `docs/rules/<RULE_ID>.md`, or an explicit missing-docs
   reason when local docs are intentionally absent
 
@@ -67,6 +67,10 @@ source excerpts, literal values, or credential prefixes.
 Fixture expectations should stay narrow: rule id, severity, stable file suffix,
 stable line, and an optional message substring. Do not snapshot the full report
 unless the report schema itself is under test.
+
+Call `.opt_in()` on the rule definition when findings are often intentional or
+depend on facts the analyzer cannot see. Add the rule to `OFF_BY_DEFAULT` in
+`tests/fixtures.rs` and to the list in `docs/rules.md`.
 
 Before raising severity or confidence, or shipping a broad default rule that
 could be opinion-heavy, run a real-repo noise sweep. Convert confirmed

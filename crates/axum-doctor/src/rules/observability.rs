@@ -10,7 +10,8 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
         source_file_scan_rule(
             missing_tracing_subscriber::spec("AXD4001"),
             check_missing_tracing_subscriber,
-        ),
+        )
+        .opt_in(),
         source_file_scan_rule(debug_prints::spec("AXD4003"), check_debug_prints),
         source_file_scan_rule(dbg_macro::spec("AXD4004"), check_dbg_macro),
     ]

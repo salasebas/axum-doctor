@@ -1,6 +1,7 @@
 mod pipeline;
 mod rendering;
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -8,8 +9,8 @@ use web_doctor_core::{
     render_github_annotations, render_human, render_json, render_rule_catalog_json,
     render_rule_catalog_sarif, render_sarif, Category, Confidence, Diagnostic, DiagnosticPolicy,
     DoctorReport, FailOn, OutputConfig, Profile, RenderOptions, RuleConfig, RuleContext,
-    RuleDefinition, RuleDocs, RuleMetadata, RuleMetadataSpec, RuleRegistry, RuleSeverity, Severity,
-    SourceSpan, SuppressionConfig, Tool,
+    RuleDefinition, RuleDocs, RuleMetadata, RuleMetadataSpec, RuleRegistry, RuleSettings,
+    RuleSeverity, Severity, SourceSpan, SuppressionConfig, Tool,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,18 +51,61 @@ fn registry() -> RuleRegistry<usize, usize, &'static str> {
         } else {
             Vec::new()
         }
-    })]);
+    })
+    .opt_in()]);
     registry
+}
+
+fn enabled(enabled: bool) -> RuleConfig {
+    RuleConfig {
+        enabled: Some(enabled),
+        ..RuleConfig::default()
+    }
+}
+
+#[test]
+fn a_rule_that_is_off_never_runs_its_check() {
+    let mut metadata = registry().rules()[0].clone();
+    for (enabled_by_default, override_, runs) in [
+        (true, None, true),
+        (true, Some(false), false),
+        (false, None, false),
+        (false, Some(true), true),
+    ] {
+        metadata.enabled_by_default = enabled_by_default;
+        let mut registry = RuleRegistry::new();
+        registry.extend([RuleDefinition::<Cell<bool>, (), _>::new(
+            metadata.clone(),
+            |ctx, _| {
+                ctx.project.set(true);
+                Vec::new()
+            },
+        )]);
+        let overrides = override_
+            .map(|value| ("WEB001".to_string(), enabled(value)))
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        let ran = Cell::new(false);
+        let findings = registry.run(
+            &RuleContext {
+                project: &ran,
+                config: &(),
+            },
+            &RuleSettings::new(registry.rules(), &overrides),
+        );
+        assert!(findings.is_empty());
+        assert_eq!(
+            ran.get(),
+            runs,
+            "default {enabled_by_default}, override {override_:?}"
+        );
+    }
 }
 
 #[test]
 fn a_framework_can_run_its_own_rule_and_render_its_own_identity(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let registry = registry();
-    let raw = registry.run(&RuleContext {
-        project: &3,
-        config: &2,
-    });
     let overrides = BTreeMap::from([(
         "WEB001".to_string(),
         RuleConfig {
@@ -69,8 +113,16 @@ fn a_framework_can_run_its_own_rule_and_render_its_own_identity(
             ..RuleConfig::default()
         },
     )]);
+    let settings = RuleSettings::new(registry.rules(), &overrides);
+    let raw = registry.run(
+        &RuleContext {
+            project: &3,
+            config: &2,
+        },
+        &settings,
+    );
     let policy = DiagnosticPolicy {
-        rules: &overrides,
+        rules: &settings,
         include_low_confidence: false,
         suppression: &SuppressionConfig::default(),
         baseline: None,
@@ -100,6 +152,7 @@ fn a_framework_can_run_its_own_rule_and_render_its_own_identity(
         .contains("::error file=routes.rs,line=4,col=2,title=WEB001"));
     let rules: Value = serde_json::from_str(&render_rule_catalog_json(registry.rules())?)?;
     assert_eq!(rules[0]["execution_mode"], "endpoints");
+    assert_eq!(rules[0]["enabled_by_default"], false);
     let catalog: Value = serde_json::from_str(&render_rule_catalog_sarif::<ExampleDoctor, _>(
         registry.rules(),
     )?)?;
@@ -134,10 +187,14 @@ fn sarif_lists_known_rules_before_unregistered_diagnostics(
     .help("Check the config")
     .build();
     let mut findings = vec![other.clone(), other];
-    findings.extend(registry.run(&RuleContext {
-        project: &3,
-        config: &2,
-    }));
+    let overrides = BTreeMap::from([("WEB001".to_string(), enabled(true))]);
+    findings.extend(registry.run(
+        &RuleContext {
+            project: &3,
+            config: &2,
+        },
+        &RuleSettings::new(registry.rules(), &overrides),
+    ));
     let report = DoctorReport::<ExampleDoctor>::new("/app", Profile::Dev, FailOn::Off, findings);
     let sarif: Value = serde_json::from_str(&render_sarif(&report, registry.rules())?)?;
     let rules = sarif["runs"][0]["tool"]["driver"]["rules"]

@@ -1,6 +1,5 @@
-use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
-use crate::config::{RuleConfig, RuleSeverity};
 use crate::diagnostic_pipeline::pipeline_diagnostic_metadata;
 use crate::rule::RuleRegistry;
 
@@ -11,7 +10,12 @@ use super::{
 
 /// All built-in rules and pipeline diagnostics.
 #[must_use]
-pub fn built_in_rules() -> RuleRegistry {
+pub fn built_in_rules() -> &'static RuleRegistry {
+    static RULES: LazyLock<RuleRegistry> = LazyLock::new(build_registry);
+    &RULES
+}
+
+fn build_registry() -> RuleRegistry {
     let mut registry = RuleRegistry::new();
     registry.extend(project::rules());
     registry.extend_catalog_only(pipeline_diagnostic_metadata());
@@ -28,20 +32,4 @@ pub fn built_in_rules() -> RuleRegistry {
     registry.extend(dependencies::rules());
 
     registry
-}
-
-/// Default config overrides for development.
-#[must_use]
-#[allow(dead_code)]
-pub fn dev_rule_overrides() -> BTreeMap<String, RuleConfig> {
-    let mut rules = BTreeMap::new();
-    rules.insert(
-        "AXD3005".to_string(),
-        RuleConfig {
-            enabled: Some(true),
-            severity: Some(RuleSeverity::Warn),
-            confidence: None,
-        },
-    );
-    rules
 }

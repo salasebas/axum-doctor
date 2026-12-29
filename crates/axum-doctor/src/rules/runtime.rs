@@ -38,7 +38,7 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
         source_file_scan_rule(
             hardcoded_bind::spec("AXD1004"),
             check_hardcoded_bind,
-        ),
+        ).opt_in(),
     ]
 }
 

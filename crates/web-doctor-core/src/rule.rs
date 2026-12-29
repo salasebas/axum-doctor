@@ -1,4 +1,4 @@
-use crate::{Category, Confidence, Diagnostic, DiagnosticBuilder, Severity};
+use crate::{Category, Confidence, Diagnostic, DiagnosticBuilder, RuleSettings, Severity};
 
 /// Documentation location for a rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +32,7 @@ pub struct RuleMetadata<M> {
     pub category: Category,
     pub default_severity: Severity,
     pub default_confidence: Confidence,
+    pub enabled_by_default: bool,
     pub tags: &'static [&'static str],
     pub execution_mode: M,
     pub docs: RuleDocs,
@@ -67,6 +68,7 @@ impl<M> RuleMetadata<M> {
             category: spec.category,
             default_severity: spec.severity,
             default_confidence: spec.confidence,
+            enabled_by_default: true,
             tags: spec.tags,
             execution_mode,
             docs: RuleDocs::BuiltIn,
@@ -158,6 +160,13 @@ impl<P, C, M> RuleDefinition<P, C, M> {
         Self { metadata, check }
     }
 
+    /// The registry skips this check unless the user enables it.
+    #[must_use]
+    pub fn opt_in(mut self) -> Self {
+        self.metadata.enabled_by_default = false;
+        self
+    }
+
     #[must_use]
     pub fn run(&self, context: &RuleContext<'_, P, C>) -> Vec<Diagnostic> {
         (self.check)(context, &self.metadata)
@@ -215,10 +224,16 @@ impl<P, C, M> RuleRegistry<P, C, M> {
         self.catalog.iter().find(|entry| entry.id == id)
     }
 
+    /// Runs the checks that `settings` leaves on.
     #[must_use]
-    pub fn run(&self, context: &RuleContext<'_, P, C>) -> Vec<Diagnostic> {
+    pub fn run(
+        &self,
+        context: &RuleContext<'_, P, C>,
+        settings: &RuleSettings<'_>,
+    ) -> Vec<Diagnostic> {
         self.executable_rules()
             .iter()
+            .filter(|rule| settings.is_enabled(rule.metadata.id))
             .flat_map(|rule| rule.run(context))
             .collect()
     }

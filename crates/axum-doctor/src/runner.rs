@@ -75,7 +75,7 @@ pub fn run_editor(options: &CheckOptions) -> DoctorResult<DoctorReport> {
 }
 
 /// Runs diagnostics for the baseline commands, which need every finding.
-pub(crate) fn run_for_baseline(options: &CheckOptions) -> DoctorResult<DoctorReport> {
+pub(crate) fn run_for_baseline(options: &CheckOptions) -> DoctorResult<CheckRun> {
     let (snapshot, config) = build_project_snapshot(options)?;
     let unparsed = unparsed_files(&snapshot);
     if !unparsed.is_empty() {
@@ -86,7 +86,7 @@ pub(crate) fn run_for_baseline(options: &CheckOptions) -> DoctorResult<DoctorRep
             ),
         });
     }
-    Ok(analyze(options, snapshot, config, None)?.report)
+    analyze(options, snapshot, config, None)
 }
 
 /// Runs diagnostics and returns the resolved config used for the scan.
@@ -142,7 +142,8 @@ fn analyze(
         project: &snapshot,
         config: &config,
     };
-    let raw_diagnostics = registry.run(&context);
+    let settings = config.rule_settings();
+    let raw_diagnostics = registry.run(&context, &settings);
     let stats = crate::model::RunStats {
         packages_selected: snapshot.workspace.selected_packages.len(),
         source_files_scanned: snapshot.source_index.distinct_files().count(),
@@ -157,6 +158,7 @@ fn analyze(
         raw_diagnostics,
         &mut snapshot,
         &config,
+        &settings,
         baseline,
         changed_ranges,
     );
