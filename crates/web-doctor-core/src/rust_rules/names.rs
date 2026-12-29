@@ -33,6 +33,14 @@ impl Names {
         names
     }
 
+    pub(super) fn child_module(&self, items: &[Item]) -> Self {
+        let mut child = Self::module(items);
+        if let (Some(parent), Some(scope)) = (self.scopes.last(), child.scopes.last_mut()) {
+            scope.macros.clone_from(&parent.macros);
+        }
+        child
+    }
+
     pub(super) fn enter_block<'a>(&mut self, items: impl IntoIterator<Item = &'a Item>) {
         let mut scope = Scope::default();
         for item in items {

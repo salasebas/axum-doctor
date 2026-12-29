@@ -108,7 +108,8 @@ impl HandlerRule {
         }
         let mut tests = TestCode::find(syntax);
         let mut findings = Vec::new();
-        visit_handlers(&syntax.items, handlers, &mut |function, names| {
+        let names = Names::module(&syntax.items);
+        visit_handlers(&syntax.items, names, handlers, &mut |function, names| {
             let handler = &function.sig.ident;
             if tests.contains(handler.span()) {
                 return;
@@ -152,10 +153,10 @@ impl HandlerRule {
 
 fn visit_handlers(
     items: &[Item],
+    mut names: Names,
     handlers: &[Range<LineColumn>],
     check: &mut impl FnMut(&syn::ItemFn, &mut Names),
 ) {
-    let mut names = Names::module(items);
     for item in items {
         match item {
             Item::Fn(function) => {
@@ -167,7 +168,7 @@ fn visit_handlers(
             Item::Macro(item) => names.declare_macro(item),
             Item::Mod(module) => {
                 if let Some((_, items)) = &module.content {
-                    visit_handlers(items, handlers, check);
+                    visit_handlers(items, names.child_module(items), handlers, check);
                 }
             }
             _ => {}
@@ -255,11 +256,7 @@ impl HandlerCalls<'_> {
             return;
         };
         let name = last.ident.to_string();
-        let bare = path.segments.len() == 1;
-        if bare && self.names.shadows_macro(&name) {
-            return;
-        }
-        let builtin = bare
+        let builtin = (path.segments.len() == 1 && !self.names.shadows_macro(&name))
             || (path.segments.len() == 2
                 && (path.segments[0].ident == "std" || path.segments[0].ident == "core"));
         if builtin
@@ -271,10 +268,12 @@ impl HandlerCalls<'_> {
         {
             self.record(path.span(), format!("{name}!"));
         }
+        self.names.enter_block([]);
         macro_calls::visit_arguments(invocation, |arg| {
             self.tests.visit_expr(arg);
             self.visit_expr(arg);
         });
+        self.names.leave();
     }
 }
 

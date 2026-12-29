@@ -407,6 +407,43 @@ fn query() {
 }
 
 #[test]
+fn handler_macros_keep_bindings_in_scope() -> Result<(), Box<dyn std::error::Error>> {
+    let text = r#"macro_rules! todo { () => { "custom" } }
+mod api {
+    use std::env::var;
+    macro_rules! run { ($e:expr) => { $e } }
+    fn query() {
+        todo!();
+        run!(std::env::var("IN").unwrap());
+        external!(let var = item);
+        var("OUT");
+        std::todo!();
+    }
+}"#;
+    let syntax = syn::parse_file(text)?;
+    let syn::Item::Mod(module) = &syntax.items[1] else {
+        return Err("missing module".into());
+    };
+    let (_, items) = module.content.as_ref().ok_or("missing items")?;
+    let handler = items.last().ok_or("missing handler")?.span();
+    let handlers = [handler.start()..handler.end()];
+    for (rule, expected) in [
+        (HandlerRule::Environment, vec![7, 9]),
+        (HandlerRule::Unwrap, vec![7]),
+        (HandlerRule::Placeholder, vec![10]),
+    ] {
+        let meta = metadata(rule.spec("HANDLER"));
+        let lines = rule
+            .check(&meta, source(text), &syntax, &handlers, "Issue", "Help")
+            .into_iter()
+            .filter_map(|finding| finding.span.map(|span| span.line))
+            .collect::<Vec<_>>();
+        assert_eq!(lines, expected, "{rule:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn local_values_hide_environment_imports_only_in_scope() -> Result<(), Box<dyn std::error::Error>> {
     let text = r#"use std::env::{var as lookup, *};
 fn var(_: &str) {}
