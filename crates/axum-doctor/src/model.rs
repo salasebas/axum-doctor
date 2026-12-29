@@ -281,9 +281,23 @@ impl RouteIndex {
             .filter(move |route| route.package == package)
     }
 
+    #[cfg(feature = "unstable-api")]
     #[must_use]
     pub fn has_path(&self, paths: &[String]) -> bool {
         self.routes.iter().any(|route| paths.contains(&route.path))
+    }
+
+    pub(crate) fn package_has_unresolved_routes(&self, package: &str) -> bool {
+        self.unresolved_references
+            .iter()
+            .any(|reference| reference.package == package)
+    }
+
+    pub(crate) fn package_missing_endpoint(&self, package: &str, paths: &[String]) -> bool {
+        let mut routes = self.package_routes(package).peekable();
+        routes.peek().is_some()
+            && !self.package_has_unresolved_routes(package)
+            && !routes.any(|route| paths.contains(&route.path))
     }
 
     #[must_use]
@@ -478,6 +492,8 @@ pub enum UnresolvedRouteReferenceKind {
     Nest,
     Merge,
     Router,
+    Route,
+    Routes,
 }
 
 /// Full project snapshot for rules.

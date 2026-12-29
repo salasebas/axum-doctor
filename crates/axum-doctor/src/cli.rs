@@ -631,6 +631,14 @@ fn print_config(config: &DoctorConfig, include_base: IncludeBase) {
 fn inspect_routes(args: ScanArgs) -> DoctorResult<ExitCode> {
     let options = check_options_from_scan_args(args, None, None);
     let (snapshot, _) = build_project_snapshot(&options)?;
+    for package in snapshot.workspace.selected() {
+        if snapshot
+            .route_index
+            .package_has_unresolved_routes(&package.name)
+        {
+            println!("Route coverage is partial for package `{}`.", package.name);
+        }
+    }
     for route in &snapshot.route_index.routes {
         println!(
             "{:<7} {:<32} {:<24} route_layers={} router_layers={} state={} confidence={:?} source={}:{}",

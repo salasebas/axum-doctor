@@ -7,10 +7,19 @@ use crate::model::{Confidence, HttpMethod, SourceFile, SourceSpan};
 
 use super::model::{HandlerReference, MethodRouterCall};
 
-pub(super) fn pat_ident(pat: &Pat) -> Option<String> {
+pub(super) fn router_binding(pat: &Pat, value: &Expr) -> Option<String> {
     match pat {
         Pat::Ident(ident) => Some(ident.ident.to_string()),
-        Pat::Type(typed) => pat_ident(&typed.pat),
+        Pat::Type(typed) => router_binding(&typed.pat, value),
+        Pat::Tuple(tuple) => {
+            let Expr::MethodCall(call) = value else {
+                return None;
+            };
+            if call.method != "split_for_parts" || !call.args.is_empty() {
+                return None;
+            }
+            router_binding(tuple.elems.first()?, &call.receiver)
+        }
         _ => None,
     }
 }
@@ -27,20 +36,30 @@ pub(super) fn expr_path_ident(expr: &Expr) -> Option<String> {
     }
 }
 
-pub(super) fn is_router_new_call(call: &ExprCall) -> bool {
-    if !call.args.is_empty() {
-        return false;
-    }
+pub(super) fn is_router_constructor(call: &ExprCall) -> bool {
     let Expr::Path(function) = call.func.as_ref() else {
         return false;
     };
-    let Some(segments) = path_segments(&function.path) else {
+    let mut segments = function
+        .path
+        .segments
+        .iter()
+        .rev()
+        .map(|segment| &segment.ident);
+    let (Some(method), Some(router)) = (segments.next(), segments.next()) else {
         return false;
     };
-    segments.windows(2).any(|window| {
-        window.first().is_some_and(|segment| segment == "Router")
-            && window.get(1).is_some_and(|segment| segment == "new")
-    })
+    if router == "OpenApiRouter" {
+        return (call.args.is_empty() && (method == "new" || method == "default"))
+            || (call.args.len() == 1 && method == "with_openapi");
+    }
+    router == "Router" && method == "new" && call.args.is_empty()
+}
+
+pub(super) fn registers_routes_macro(call: &ExprMethodCall) -> bool {
+    call.method == "routes"
+        && matches!(call.args.first(), Some(Expr::Macro(expr))
+            if expr.mac.path.segments.last().is_some_and(|segment| segment.ident == "routes"))
 }
 
 pub(super) fn route_path_literal(expr: &Expr) -> Option<String> {

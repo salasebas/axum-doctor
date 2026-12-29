@@ -57,6 +57,18 @@ cargo axum-doctor inspect public-api
 
 The default command is equivalent to `cargo axum-doctor check`.
 
+### Partial route coverage
+
+`cargo axum-doctor inspect routes` marks a package as partial when the
+analyzer finds registrations it cannot resolve. Each `UNRESOLVED` entry
+points to a call site. For example, `.routes(routes!(list, create))` is one
+registration. The analyzer does not expand the macro or infer an endpoint
+count from its arguments.
+
+Checks on observed routes still run. AXD2006 and AXD2007 skip packages with
+partial coverage because an unresolved registration could provide a health
+or readiness endpoint.
+
 ## Current MVP
 
 The current implementation is static by default and does not run project code,
