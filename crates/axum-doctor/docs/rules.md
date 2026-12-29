@@ -33,13 +33,12 @@ hygiene rules. Every diagnostic includes:
 
 ## Rules that are off by default
 
-Most rules run without configuration. These 14 run only when you turn them on,
+Most rules run without configuration. These 12 run only when you turn them on,
 because their findings are often intentional or depend on facts the analyzer
 cannot see. This config turns them all on at their default severity:
 
 ```toml
 [rules]
-AXD0002 = { enabled = true }
 AXD1004 = { enabled = true }
 AXD2001 = { enabled = true }
 AXD2006 = { enabled = true }
@@ -51,7 +50,6 @@ AXD3004 = { enabled = true }
 AXD3005 = { enabled = true }
 AXD4001 = { enabled = true }
 AXD9001 = { enabled = true }
-AXD11002 = { enabled = true }
 AXD12001 = { enabled = true }
 ```
 
@@ -65,9 +63,8 @@ AXD1003 = "off"
 AXD9001 = "error"
 ```
 
-Configured rule IDs are validated against the built-in registry. Unknown IDs
-fail as configuration errors instead of using AXD0007, which remains the unused
-suppression rule.
+Unknown IDs in the configuration cause an error. AXD0007 reports unused
+inline suppressions.
 
 Use a table to set the confidence, or to turn a rule on at its default severity:
 
@@ -93,6 +90,21 @@ whether each configured rule is on.
 
 A rule that is off does not run. Its [suppressions](suppressions.md) are not
 reported as unused, and its [baseline](baseline.md) entries are not stale.
+
+## Retired IDs
+
+Both Cargo commands reserve these IDs. Use `explain <id>` to read why each
+rule was retired. The rules no longer run in any profile.
+
+- [AXD0002](rules/AXD0002.md) counted Axum packages as applications.
+- [AXD0005](rules/AXD0005.md) recommended resolver 2 regardless of the edition.
+- [AXD1001](rules/AXD1001.md) inferred a missing runtime from source text.
+- [AXD11002](rules/AXD11002.md) checked Docker image tags.
+
+Inline ignores for retired IDs have no effect, including on AXD0006 and
+AXD0007. After a complete scan, old baseline entries for these IDs count
+as stale. `baseline --check` exits 1 for stale entries. Use
+`baseline --prune` to remove them.
 
 ## Rule ID Allocation
 

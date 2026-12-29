@@ -104,9 +104,10 @@ typoed fields are rejected instead of being ignored.
 Package override tables such as `[packages.<name>]` are also rejected until
 package-specific semantics are implemented.
 
-Rule IDs under `[rules]` and `[rules.<id>]` must match a built-in rule listed by
-`cargo axum-doctor rules`. Unknown rule IDs are config errors; they are not
-reported as AXD0007, which is reserved for unused suppression metadata.
+Use `cargo axum-doctor rules` to list active IDs. Both Cargo commands accept
+valid overrides for [retired IDs](rules.md#retired-ids) in either form.
+They warn on stderr and ignore the override, even with `enabled = true`.
+Unknown IDs still cause a configuration error with exit code 2.
 
 ## Inspecting Effective Config
 
