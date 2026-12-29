@@ -6,10 +6,10 @@ use std::mem;
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 use syn::{Block, Expr, FnArg, Local, Macro, Pat, Stmt, Token};
-use web_doctor_core::rust_rules::is_test_only;
+use web_doctor_core::rust_rules::{is_test_only, is_test_only_expr};
 
 use super::functions::{Function, FunctionIndex};
-use super::paths::{identifiers, last_segment};
+use super::known_calls::{describe, identifiers, last_segment};
 use super::value::{handed_over, Coverage, Service, Value};
 
 const MAX_CALL_DEPTH: usize = 32;
@@ -115,7 +115,7 @@ enum BranchBody<'a> {
 }
 
 struct Branch<'a> {
-    pattern: Option<(&'a Pat, Value)>,
+    bindings: Scope,
     body: BranchBody<'a>,
 }
 
@@ -180,7 +180,10 @@ impl<'p> Evaluator<'p> {
         let mut value = Value::Opaque;
         for (position, statement) in block.stmts.iter().enumerate() {
             match statement {
-                Stmt::Local(local) if !is_test_only(&local.attrs) => self.local(local),
+                Stmt::Local(local) if is_test_only(&local.attrs) => {}
+                Stmt::Macro(statement) if is_test_only(&statement.attrs) => {}
+                Stmt::Expr(expr, _) if is_test_only_expr(expr) => {}
+                Stmt::Local(local) => self.local(local),
                 Stmt::Expr(expr, None) if position + 1 == block.stmts.len() => {
                     value = self.eval(expr);
                 }
@@ -189,7 +192,7 @@ impl<'p> Evaluator<'p> {
                     self.expose(value);
                 }
                 Stmt::Macro(statement) => self.macro_call(&statement.mac),
-                Stmt::Local(_) | Stmt::Item(_) => {}
+                Stmt::Item(_) => {}
             }
         }
         self.leave_scope(depth);
@@ -204,7 +207,7 @@ impl<'p> Evaluator<'p> {
                 self.branches([
                     Branch::empty(),
                     Branch {
-                        pattern: None,
+                        bindings: Scope::new(),
                         body: BranchBody::Expr(otherwise),
                     },
                 ]);
@@ -274,7 +277,12 @@ impl<'p> Evaluator<'p> {
             Expr::Try(expr) => self.eval(&expr.expr),
             Expr::Await(expr) => self.eval(&expr.base),
             Expr::Reference(expr) => match self.peek(&expr.expr) {
-                Some(value) if value.holds_service() => Value::Opaque,
+                Some(value) if value.holds_service() => {
+                    if expr.mutability.is_some() {
+                        self.mutably_borrowed(&expr.expr);
+                    }
+                    Value::Opaque
+                }
                 Some(value) => value,
                 None => self.eval(&expr.expr),
             },
@@ -286,25 +294,33 @@ impl<'p> Evaluator<'p> {
             Expr::Async(block) => self.deferred(|evaluator| evaluator.block(&block.block)),
             Expr::Closure(closure) => {
                 let value = self.closure(closure);
-                self.expose(value);
+                self.expose(value.unresolved("a closure"));
                 Value::Opaque
             }
             Expr::If(branch) => self.if_else(branch),
             Expr::Match(expr) => {
                 let value = self.eval(&expr.expr);
-                self.branches(expr.arms.iter().map(|arm| Branch {
-                    pattern: Some((&arm.pat, value.clone())),
-                    body: BranchBody::Expr(&arm.body),
-                }))
+                let arms = expr
+                    .arms
+                    .iter()
+                    .filter(|arm| !is_test_only(&arm.attrs))
+                    .map(|arm| Branch {
+                        bindings: self
+                            .bindings(|evaluator| evaluator.bind(&arm.pat, value.clone())),
+                        body: BranchBody::Expr(&arm.body),
+                    })
+                    .collect::<Vec<_>>();
+                self.branches(arms)
             }
-            Expr::Loop(expr) => self.repeated(&expr.body),
+            Expr::Loop(expr) => self.repeated(Scope::new(), &expr.body),
             Expr::While(expr) => {
-                self.visit_expr(&expr.cond);
-                self.repeated(&expr.body)
+                let bindings = self.bindings(|evaluator| evaluator.condition(&expr.cond));
+                self.repeated(bindings, &expr.body)
             }
             Expr::ForLoop(expr) => {
                 self.visit_expr(&expr.expr);
-                self.repeated(&expr.body)
+                let bindings = self.bindings(|evaluator| evaluator.bind(&expr.pat, Value::Opaque));
+                self.repeated(bindings, &expr.body)
             }
             Expr::Return(expr) => {
                 if let Some(expr) = &expr.expr {
@@ -377,25 +393,47 @@ impl<'p> Evaluator<'p> {
         self.variable(&name).map(|value| value.clone())
     }
 
+    fn mutably_borrowed(&mut self, expr: &Expr) {
+        let name = describe(expr).unwrap_or_default();
+        if let Some(variable) = self.variable(&name) {
+            let value = mem::replace(variable, Value::Opaque);
+            *variable = value.unresolved(&format!("`&mut {name}`"));
+        }
+    }
+
+    fn bindings(&mut self, bind: impl FnOnce(&mut Self)) -> Scope {
+        let depth = self.frame.scope.len();
+        bind(self);
+        self.frame.scope.split_off(depth)
+    }
+
+    fn condition(&mut self, condition: &Expr) {
+        match condition {
+            Expr::Let(condition) => {
+                let value = self.eval(&condition.expr);
+                self.bind(&condition.pat, value);
+            }
+            Expr::Binary(chain) if matches!(chain.op, syn::BinOp::And(_)) => {
+                self.condition(&chain.left);
+                self.condition(&chain.right);
+            }
+            condition => self.visit_expr(condition),
+        }
+    }
+
     fn if_else(&mut self, expr: &syn::ExprIf) -> Value {
-        let pattern = if let Expr::Let(condition) = expr.cond.as_ref() {
-            let value = self.eval(&condition.expr);
-            Some((condition.pat.as_ref(), value))
-        } else {
-            self.visit_expr(&expr.cond);
-            None
-        };
+        let bindings = self.bindings(|evaluator| evaluator.condition(&expr.cond));
         let otherwise = expr
             .else_branch
             .as_ref()
             .map_or(BranchBody::Empty, |(_, body)| BranchBody::Expr(body));
         self.branches([
             Branch {
-                pattern,
+                bindings,
                 body: BranchBody::Block(&expr.then_branch),
             },
             Branch {
-                pattern: None,
+                bindings: Scope::new(),
                 body: otherwise,
             },
         ])
@@ -407,9 +445,7 @@ impl<'p> Evaluator<'p> {
         for branch in branches {
             self.frame.scope.clone_from(&before);
             self.frame.diverged = false;
-            if let Some((pat, value)) = branch.pattern {
-                self.bind(pat, value);
-            }
+            self.frame.scope.extend(branch.bindings);
             let value = match branch.body {
                 BranchBody::Block(block) => self.block(block),
                 BranchBody::Expr(expr) => self.eval(expr),
@@ -431,11 +467,11 @@ impl<'p> Evaluator<'p> {
         value
     }
 
-    fn repeated(&mut self, body: &Block) -> Value {
+    fn repeated(&mut self, bindings: Scope, body: &Block) -> Value {
         self.branches([
             Branch::empty(),
             Branch {
-                pattern: None,
+                bindings,
                 body: BranchBody::Block(body),
             },
         ])
@@ -498,7 +534,7 @@ impl<'p> Evaluator<'p> {
 impl Branch<'_> {
     const fn empty() -> Self {
         Self {
-            pattern: None,
+            bindings: Scope::new(),
             body: BranchBody::Empty,
         }
     }

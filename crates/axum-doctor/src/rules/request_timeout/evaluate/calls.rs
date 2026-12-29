@@ -7,9 +7,8 @@ use syn::{Expr, ExprCall, ExprMethodCall, Token};
 use crate::model::SourceSpan;
 use crate::route_index::route_path_literal;
 
-use super::super::functions::canonical_path;
-use super::super::middleware::{closure_coverage, function_coverage};
-use super::super::paths::{
+use super::super::deadline::{closure_coverage, function_coverage};
+use super::super::known_calls::{
     describe, keeps_receiver, known_call, last_segment, registers_method, segments, KnownCall,
 };
 use super::super::value::{handed_over, handler_coverage, wrap, Coverage, Route, Service, Value};
@@ -23,7 +22,7 @@ impl Evaluator<'_> {
         };
         let path = segments(&function.path);
         let caller = self.function();
-        let known = known_call(&canonical_path(caller, &path));
+        let known = known_call(&self.index.canonical_path(caller, &path));
         if let Some(id) = self.index.resolve(caller, &path) {
             let mut args = self.arguments(&call.args);
             if self.index.functions[id].signature.receiver().is_some() && !args.is_empty() {
@@ -54,11 +53,9 @@ impl Evaluator<'_> {
                 Value::Opaque
             }
             Some(KnownCall::Wrapper) if args.len() == 1 => args.remove(0),
-            Some(KnownCall::OptionalLayer) => Value::Component(
-                args.first()
-                    .and_then(Value::coverage)
-                    .unwrap_or_else(|| self.unknown_argument(&call.args)),
-            ),
+            Some(KnownCall::OptionalLayer) => {
+                Value::Component(self.argument_coverage(&args, &call.args))
+            }
             Some(KnownCall::TimeoutLayer) => Value::Component(Coverage::Covered),
             Some(KnownCall::TimeoutService) => {
                 if args.is_empty() {
@@ -67,6 +64,7 @@ impl Evaluator<'_> {
                 wrap(args.remove(0), &Coverage::Covered)
             }
             Some(KnownCall::ServiceBuilder) => Value::Builder(Coverage::Missing),
+            Some(KnownCall::EmptyMethodRouter) => Value::Component(Coverage::Covered),
             Some(KnownCall::MethodRouter) => Value::Component(handler_coverage(&args)),
             Some(KnownCall::Constructor) if !args.iter().any(Value::holds_service) => {
                 Value::Component(Coverage::Missing)
@@ -84,14 +82,11 @@ impl Evaluator<'_> {
 
     fn middleware(&self, function: Option<&Expr>) -> Value {
         let coverage = match function {
-            Some(Expr::Closure(closure)) => closure_coverage(closure),
+            Some(Expr::Closure(closure)) => closure_coverage(self.index, self.function(), closure),
             Some(Expr::Path(path)) => {
                 let path = segments(&path.path);
                 match self.index.resolve(self.function(), &path) {
-                    Some(id) => {
-                        let function = &self.index.functions[id];
-                        function_coverage(&function.signature.inputs, function.block)
-                    }
+                    Some(id) => function_coverage(self.index, id),
                     None => Coverage::Unresolved(format!("`{}`", path.join("::"))),
                 }
             }
@@ -159,8 +154,10 @@ impl Evaluator<'_> {
                     Value::Builder(coverage.max(self.layer_argument(call)))
                 }
                 "service" => match self.arguments(&call.args).pop() {
-                    Some(inner) => wrap(inner, &coverage),
-                    None => Value::Component(coverage),
+                    Some(inner) if inner.holds_service() => wrap(inner, &coverage),
+                    inner => Value::Component(
+                        coverage.max(self.argument_coverage(inner.as_slice(), &call.args)),
+                    ),
                 },
                 _ => Value::Builder(coverage),
             },
@@ -170,9 +167,13 @@ impl Evaluator<'_> {
                     return wrap(args.remove(0), &coverage);
                 }
                 if name == "layer" || name == "route_layer" {
-                    let layer = args.first().and_then(Value::coverage);
-                    let layer = layer.unwrap_or_else(|| self.unknown_argument(&call.args));
+                    let layer = self.argument_coverage(&args, &call.args);
                     return Value::Component(coverage.max(layer));
+                }
+                if name == "merge" {
+                    return Value::Component(
+                        coverage.min(self.argument_coverage(&args, &call.args)),
+                    );
                 }
                 if registers_method(&name) {
                     return Value::Component(coverage.min(handler_coverage(&args)));
@@ -231,14 +232,17 @@ impl Evaluator<'_> {
                 if let Value::Service(child) = arg {
                     service.join_routes(child, Coverage::min);
                 } else {
-                    let coverage = arg
-                        .coverage()
-                        .unwrap_or_else(|| self.unknown_argument(&call.args));
+                    let coverage = self.argument_coverage(&[arg], &call.args);
                     service.routes.push(Route {
                         label,
                         span: self.span(call.method.span()),
                         coverage,
                     });
+                }
+            }
+            "fallback_service" => {
+                if let Some(Value::Service(child)) = self.arguments(&call.args).pop() {
+                    service.join_routes(child, Coverage::min);
                 }
             }
             _ if name.starts_with("typed_") => {
@@ -259,8 +263,15 @@ impl Evaluator<'_> {
     }
 
     fn layer_argument(&mut self, call: &ExprMethodCall) -> Coverage {
-        let layer = self.arguments(&call.args).first().and_then(Value::coverage);
-        layer.unwrap_or_else(|| self.unknown_argument(&call.args))
+        let args = self.arguments(&call.args);
+        self.argument_coverage(&args, &call.args)
+    }
+
+    fn argument_coverage(&self, values: &[Value], args: &Punctuated<Expr, Token![,]>) -> Coverage {
+        values
+            .last()
+            .and_then(Value::coverage)
+            .unwrap_or_else(|| self.unknown_argument(args))
     }
 
     fn unknown_argument(&self, args: &Punctuated<Expr, Token![,]>) -> Coverage {

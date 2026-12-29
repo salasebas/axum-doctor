@@ -116,12 +116,7 @@ pub(super) fn wrap(inner: Value, layer: &Coverage) -> Value {
             service.cover(layer);
             Value::Service(service)
         }
-        inner => Value::Component(
-            inner
-                .coverage()
-                .unwrap_or(Coverage::Missing)
-                .max(layer.clone()),
-        ),
+        _ => Value::Component(layer.clone()),
     }
 }
 

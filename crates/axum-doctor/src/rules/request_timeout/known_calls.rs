@@ -13,6 +13,7 @@ pub(super) enum KnownCall {
     TimeoutLayer,
     TimeoutService,
     ServiceBuilder,
+    EmptyMethodRouter,
     MethodRouter,
     Constructor,
 }
@@ -30,6 +31,7 @@ pub(super) fn known_call(path: &[String]) -> Option<KnownCall> {
         ("", "Ok" | "Some") => return Some(KnownCall::Wrapper),
         ("" | "axum", "serve") => return Some(KnownCall::Serve),
         ("ServiceBuilder", "new" | "default") => return Some(KnownCall::ServiceBuilder),
+        ("MethodRouter", "new" | "default") => return Some(KnownCall::EmptyMethodRouter),
         _ => {}
     }
     match name {
@@ -72,7 +74,7 @@ pub(super) fn registers_method(name: &str) -> bool {
     )
 }
 
-fn is_type_name(name: &str) -> bool {
+pub(super) fn is_type_name(name: &str) -> bool {
     name.starts_with(|first: char| first.is_ascii_uppercase())
 }
 
@@ -107,7 +109,6 @@ pub(super) fn keeps_receiver(method: &str) -> bool {
             | "wrap_err_with"
             | "with_state"
             | "fallback"
-            | "fallback_service"
             | "method_not_allowed_fallback"
             | "reset_fallback"
             | "without_v07_checks"
