@@ -1,0 +1,17 @@
+[package]
+name = "salvo-doctor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Detect wildcards before the end of Salvo routes."
+readme = "README.md"
+keywords = ["salvo", "diagnostics", "routing"]
+categories = ["development-tools", "web-programming"]
+
+[dependencies]
+web-doctor-core.workspace = true
+
+[lints]
+workspace = true
