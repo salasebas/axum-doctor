@@ -86,6 +86,12 @@ fn selecting_one_member_keeps_workspace_relative_findings() -> TestResult {
     let (_dir, mut options) = workspace()?;
     options.package = Some("child".into());
     assert_eq!(findings(&options)?, [CHILD]);
+
+    options.overlays = vec![FileOverlay::new("src/nested.rs", SOURCE, "1")];
+    let report = run_check(&options)?;
+    let expected =
+        "AXD3005:child:crates/child/src/nested.rs:symbol-nested-app:permissive-cors-in-production";
+    assert!(report.diagnostics.iter().any(|d| d.fingerprint == expected));
     Ok(())
 }
 
