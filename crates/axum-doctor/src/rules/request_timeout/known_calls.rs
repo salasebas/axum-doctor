@@ -74,7 +74,7 @@ pub(super) fn registers_method(name: &str) -> bool {
     )
 }
 
-pub(super) fn is_type_name(name: &str) -> bool {
+fn is_type_name(name: &str) -> bool {
     name.starts_with(|first: char| first.is_ascii_uppercase())
 }
 

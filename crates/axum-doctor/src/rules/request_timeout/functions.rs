@@ -1,16 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Range;
 
-use camino::Utf8Path;
-use proc_macro2::LineColumn;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{Block, ImplItem, Item, ItemFn, Path, Signature, TraitItem, Type};
 use web_doctor_core::rust_rules::is_test_only;
 
-use crate::model::{ProjectSnapshot, SourceFile, SourceSpan, UseImport};
+use crate::model::{ProjectSnapshot, SourceFile, UseImport};
 use crate::route_index::{candidate_paths, FunctionSymbolIndex, FunctionSymbolKey};
-use crate::source_index::collect_use_tree;
 
 use super::known_calls::segments;
 use super::production_code::ParsedFile;
@@ -24,23 +20,11 @@ pub(super) struct Function<'p> {
     pub(super) block: &'p Block,
 }
 
-struct Local<T> {
-    block: Range<LineColumn>,
-    item: T,
-}
-
-#[derive(Default)]
-struct LocalItems {
-    imports: Vec<Local<UseImport>>,
-    functions: Vec<Local<(String, usize)>>,
-}
-
 pub(super) struct FunctionIndex<'p> {
     pub(super) functions: Vec<Function<'p>>,
     symbols: FunctionSymbolIndex,
     free: BTreeMap<FunctionSymbolKey, usize>,
     methods: BTreeMap<(&'p str, String, String), Vec<usize>>,
-    local_items: BTreeMap<(&'p str, &'p Utf8Path), LocalItems>,
     type_aliases: BTreeMap<(&'p str, Vec<String>), Vec<Vec<String>>>,
     names: BTreeSet<String>,
 }
@@ -63,7 +47,6 @@ impl<'p> FunctionIndex<'p> {
             symbols: FunctionSymbolIndex::new(&project.source_index).with_crates(crates),
             free: BTreeMap::new(),
             methods: BTreeMap::new(),
-            local_items: BTreeMap::new(),
             type_aliases: BTreeMap::new(),
             names: BTreeSet::new(),
         };
@@ -171,33 +154,12 @@ impl<'p> FunctionIndex<'p> {
             signature,
             block,
         });
-        let mut collector = LocalItemCollector {
-            file,
-            block: block.span().start()..block.span().end(),
-            imports: Vec::new(),
-            functions: Vec::new(),
-        };
-        collector.visit_block(block);
-        for Local { block, item } in collector.functions {
-            let nested = self.push(file, module, None, &item.sig, &item.block);
-            self.local_items_mut(file).functions.push(Local {
-                block,
-                item: (item.sig.ident.to_string(), nested),
-            });
+        let mut nested = NestedFunctions(Vec::new());
+        nested.visit_block(block);
+        for function in nested.0 {
+            self.push(file, module, None, &function.sig, &function.block);
         }
-        self.local_items_mut(file).imports.extend(collector.imports);
         id
-    }
-
-    fn local_items_mut(&mut self, file: &'p SourceFile) -> &mut LocalItems {
-        self.local_items
-            .entry((&file.package, &file.relative_path))
-            .or_default()
-    }
-
-    fn local_items<'a>(&'a self, file: &'a SourceFile) -> Option<&'a LocalItems> {
-        self.local_items
-            .get(&(file.package.as_str(), file.relative_path.as_path()))
     }
 
     pub(super) fn resolve(&self, caller: &Function<'_>, path: &Path) -> Option<usize> {
@@ -205,17 +167,6 @@ impl<'p> FunctionIndex<'p> {
         let name = canonical.last()?;
         if !self.names.contains(name) {
             return None;
-        }
-        if let [name] = segments(path).as_slice() {
-            let functions = self
-                .local_items(caller.file)
-                .map(|local| local.functions.as_slice());
-            let nested = innermost(functions.unwrap_or_default(), path.span().start(), |item| {
-                *name == item.0
-            });
-            if let Some((_, id)) = nested {
-                return Some(*id);
-            }
         }
         let key = self
             .symbols
@@ -234,14 +185,7 @@ impl<'p> FunctionIndex<'p> {
 
     pub(super) fn canonical_path(&self, caller: &Function<'_>, path: &Path) -> Vec<String> {
         let names = segments(path);
-        let imports = self
-            .local_items(caller.file)
-            .map(|local| local.imports.as_slice());
-        let import = innermost(imports.unwrap_or_default(), path.span().start(), |import| {
-            names.first() == Some(&import.alias)
-        })
-        .or_else(|| module_import(caller.file, &caller.module, &names));
-        let path = match import {
+        let path = match module_import(caller.file, &caller.module, &names) {
             Some(import) => imported_path(import, &names),
             None => names,
         };
@@ -276,18 +220,6 @@ impl<'p> FunctionIndex<'p> {
     }
 }
 
-fn innermost<T>(
-    items: &[Local<T>],
-    position: LineColumn,
-    matches: impl Fn(&T) -> bool,
-) -> Option<&T> {
-    items
-        .iter()
-        .filter(|local| local.block.contains(&position) && matches(&local.item))
-        .max_by_key(|local| local.block.start)
-        .map(|local| &local.item)
-}
-
 fn module_import<'a>(
     file: &'a SourceFile,
     module: &[String],
@@ -310,45 +242,12 @@ fn imported_path(import: &UseImport, path: &[String]) -> Vec<String> {
         .collect()
 }
 
-struct LocalItemCollector<'p> {
-    file: &'p SourceFile,
-    block: Range<LineColumn>,
-    imports: Vec<Local<UseImport>>,
-    functions: Vec<Local<&'p ItemFn>>,
-}
+struct NestedFunctions<'p>(Vec<&'p ItemFn>);
 
-impl<'p> Visit<'p> for LocalItemCollector<'p> {
-    fn visit_block(&mut self, block: &'p Block) {
-        let span = block.span();
-        let outer = std::mem::replace(&mut self.block, span.start()..span.end());
-        syn::visit::visit_block(self, block);
-        self.block = outer;
-    }
-
+impl<'p> Visit<'p> for NestedFunctions<'p> {
     fn visit_item(&mut self, item: &'p Item) {
-        match item {
-            Item::Fn(function) => self.functions.push(Local {
-                block: self.block.clone(),
-                item: function,
-            }),
-            Item::Use(item) => {
-                let mut imports = Vec::new();
-                collect_use_tree(
-                    &item.tree,
-                    &mut Vec::new(),
-                    &[],
-                    false,
-                    false,
-                    SourceSpan::new(self.file.relative_path.clone(), 1, 1),
-                    &mut imports,
-                );
-                let block = &self.block;
-                self.imports.extend(imports.into_iter().map(|import| Local {
-                    block: block.clone(),
-                    item: import,
-                }));
-            }
-            _ => {}
+        if let Item::Fn(function) = item {
+            self.0.push(function);
         }
     }
 }

@@ -1,20 +1,23 @@
 use syn::visit::Visit;
-use syn::{
-    Expr, ExprAsync, ExprAwait, ExprCall, ExprClosure, ExprMethodCall, ExprPath, FnArg, Ident,
-    Local, Macro, Pat,
-};
+use syn::{Expr, ExprAsync, ExprAwait, ExprCall, ExprClosure, ExprPath, FnArg, Ident, Macro, Pat};
 
 use super::functions::{Function, FunctionIndex};
-use super::known_calls::{describe, identifiers, is_type_name};
+use super::known_calls::identifiers;
 use super::value::Coverage;
-
-const MAX_FOLLOWED_HELPERS: usize = 32;
 
 pub(super) fn function_coverage(index: &FunctionIndex<'_>, id: usize) -> Coverage {
     let function = &index.functions[id];
-    let next = function.signature.inputs.len().saturating_sub(1);
-    let mut visitor = DeadlineVisitor::new(index, function, Vec::new());
-    visitor.follow(id, &[next]);
+    let next = match function.signature.inputs.last() {
+        Some(FnArg::Typed(input)) => binding(&input.pat),
+        _ => None,
+    };
+    let mut visitor = DeadlineVisitor::new(
+        index,
+        function,
+        next,
+        format!("`{}`", function.signature.ident),
+    );
+    visitor.visit_block(function.block);
     visitor.coverage
 }
 
@@ -23,17 +26,25 @@ pub(super) fn closure_coverage(
     caller: &Function<'_>,
     closure: &ExprClosure,
 ) -> Coverage {
-    let next = closure.inputs.last().and_then(binding);
-    let mut visitor = DeadlineVisitor::new(index, caller, next.into_iter().collect());
-    visitor.visit_expr(&closure.body);
+    let mut visitor = DeadlineVisitor::new(
+        index,
+        caller,
+        closure.inputs.last().and_then(binding),
+        "a middleware closure".to_owned(),
+    );
+    match closure.body.as_ref() {
+        Expr::Async(body) => visitor.visit_block(&body.block),
+        body => visitor.visit_expr(body),
+    }
     visitor.coverage
 }
 
 struct DeadlineVisitor<'p> {
     index: &'p FunctionIndex<'p>,
     function: &'p Function<'p>,
-    request: Vec<Ident>,
-    followed: Vec<usize>,
+    next: Option<&'p Ident>,
+    in_future: bool,
+    name: String,
     coverage: Coverage,
 }
 
@@ -41,167 +52,97 @@ impl<'p> DeadlineVisitor<'p> {
     const fn new(
         index: &'p FunctionIndex<'p>,
         function: &'p Function<'p>,
-        request: Vec<Ident>,
+        next: Option<&'p Ident>,
+        name: String,
     ) -> Self {
         Self {
             index,
             function,
-            request,
-            followed: Vec::new(),
+            next,
+            in_future: false,
+            name,
             coverage: Coverage::Missing,
         }
     }
 
-    fn raise(&mut self, coverage: Coverage) {
-        if self.coverage < coverage {
-            self.coverage = coverage;
-        }
+    fn mentions_next(&self, expr: &Expr) -> bool {
+        let mut inner = Self::new(self.index, self.function, self.next, String::new());
+        inner.in_future = true;
+        inner.visit_expr(expr);
+        inner.coverage != Coverage::Missing
     }
 
-    fn follow(&mut self, id: usize, positions: &[usize]) {
-        if self.followed.contains(&id) {
-            return;
-        }
-        if self.followed.len() == MAX_FOLLOWED_HELPERS {
-            let name = &self.index.functions[id].signature.ident;
-            self.raise(Coverage::Unresolved(format!("`{name}`")));
-            return;
-        }
-        self.followed.push(id);
-        let index = self.index;
-        let function = &index.functions[id];
-        let inputs = &function.signature.inputs;
-        let request = positions
-            .iter()
-            .filter_map(|position| match inputs.get(*position)? {
-                FnArg::Typed(input) => binding(&input.pat),
-                FnArg::Receiver(_) => None,
-            })
-            .collect();
-        let caller = std::mem::replace(&mut self.function, function);
-        let outer = std::mem::replace(&mut self.request, request);
-        self.visit_block(function.block);
-        self.function = caller;
-        self.request = outer;
-    }
-
-    fn runs_request(&self, expr: &Expr) -> bool {
-        let mut pending = PendingRequest {
-            names: &self.request,
-            in_async_block: false,
-            found: false,
-        };
-        pending.visit_expr(expr);
-        pending.found
+    fn inside_future(&mut self, visit: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.in_future, true);
+        visit(self);
+        self.in_future = outer;
     }
 }
 
 impl<'ast> Visit<'ast> for DeadlineVisitor<'_> {
-    fn visit_local(&mut self, local: &'ast Local) {
-        if let Some(init) = &local.init {
-            if self.runs_request(&init.expr) {
-                self.request.extend(binding(&local.pat));
-            }
+    fn visit_expr_await(&mut self, expr: &'ast ExprAwait) {
+        if self.in_future || !self.next.is_some_and(|next| runs_next(&expr.base, next)) {
+            syn::visit::visit_expr_await(self, expr);
         }
-        syn::visit::visit_local(self, local);
     }
 
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
-        let positions = (0..call.args.len())
-            .filter(|position| self.runs_request(&call.args[*position]))
-            .collect::<Vec<_>>();
-        if let (Expr::Path(callee), [.., last]) = (call.func.as_ref(), positions.as_slice()) {
-            if let Some(id) = self.index.resolve(self.function, &callee.path) {
-                self.follow(id, &positions);
-            } else {
-                let path = self.index.canonical_path(self.function, &callee.path);
-                self.raise(external_coverage(&path, *last));
-            }
+        let is_timeout = matches!(call.func.as_ref(), Expr::Path(function)
+            if self.index.canonical_path(self.function, &function.path).last()
+                .is_some_and(|name| name == "timeout" || name == "timeout_at"));
+        if is_timeout && call.args.iter().skip(1).any(|arg| self.mentions_next(arg)) {
+            self.coverage = Coverage::Covered;
+        } else {
+            syn::visit::visit_expr_call(self, call);
         }
-        syn::visit::visit_expr_call(self, call);
     }
 
-    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
-        if call.method == "timeout" && self.runs_request(&call.receiver) {
-            self.raise(Coverage::Covered);
+    fn visit_expr_async(&mut self, block: &'ast ExprAsync) {
+        self.inside_future(|visitor| syn::visit::visit_expr_async(visitor, block));
+    }
+
+    fn visit_expr_closure(&mut self, closure: &'ast ExprClosure) {
+        self.inside_future(|visitor| syn::visit::visit_expr_closure(visitor, closure));
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast ExprPath) {
+        if self.next.is_some_and(|next| path.path.is_ident(next)) {
+            self.raise_unresolved();
         }
-        let hands_over = call
-            .args
-            .iter()
-            .any(|arg| !matches!(arg, Expr::Closure(_)) && self.runs_request(arg));
-        if hands_over && call.method != "scope" {
-            let method = &call.method;
-            self.raise(Coverage::Unresolved(match describe(&call.receiver) {
-                Some(receiver) => format!("`{receiver}.{method}(..)`"),
-                None => format!("`.{method}(..)`"),
-            }));
-        }
-        syn::visit::visit_expr_method_call(self, call);
     }
 
     fn visit_macro(&mut self, item: &'ast Macro) {
         let names = identifiers(item.tokens.clone());
-        let runs_request = names
-            .iter()
-            .any(|name| self.request.iter().any(|request| request == name));
-        let has_deadline = names
-            .iter()
-            .any(|name| name.contains("sleep") || name.contains("timeout"));
-        if runs_request && has_deadline {
-            self.raise(Coverage::Unresolved(
-                "a deadline inside a middleware macro".to_owned(),
-            ));
+        if self
+            .next
+            .is_some_and(|next| names.iter().any(|name| next == name))
+        {
+            self.raise_unresolved();
         }
     }
 }
 
-fn external_coverage(path: &[String], request_position: usize) -> Coverage {
-    let name = path.last().map(String::as_str).unwrap_or_default();
-    if matches!(name, "timeout" | "timeout_at") && request_position > 0 {
-        return Coverage::Covered;
-    }
-    let has_no_deadline = match path {
-        [name] => is_type_name(name),
-        [root, ..] => matches!(
-            root.as_str(),
-            "std" | "core" | "tokio" | "futures" | "futures_util" | "axum" | "Box" | "Pin" | "Next"
-        ),
-        [] => false,
-    };
-    if has_no_deadline {
-        Coverage::Missing
-    } else {
-        Coverage::Unresolved(format!("`{}`", path.join("::")))
-    }
-}
-
-struct PendingRequest<'a> {
-    names: &'a [Ident],
-    in_async_block: bool,
-    found: bool,
-}
-
-impl<'ast> Visit<'ast> for PendingRequest<'_> {
-    fn visit_expr_path(&mut self, path: &'ast ExprPath) {
-        self.found |= self.names.iter().any(|name| path.path.is_ident(name));
-    }
-
-    fn visit_expr_async(&mut self, block: &'ast ExprAsync) {
-        let outer = std::mem::replace(&mut self.in_async_block, true);
-        syn::visit::visit_expr_async(self, block);
-        self.in_async_block = outer;
-    }
-
-    fn visit_expr_await(&mut self, expr: &'ast ExprAwait) {
-        if self.in_async_block {
-            syn::visit::visit_expr_await(self, expr);
+impl DeadlineVisitor<'_> {
+    fn raise_unresolved(&mut self) {
+        if self.coverage == Coverage::Missing {
+            self.coverage = Coverage::Unresolved(self.name.clone());
         }
     }
 }
 
-fn binding(pat: &Pat) -> Option<Ident> {
+fn runs_next(expr: &Expr, next: &Ident) -> bool {
+    match expr {
+        Expr::MethodCall(call) if call.method == "run" => {
+            matches!(call.receiver.as_ref(), Expr::Path(path) if path.path.is_ident(next))
+        }
+        Expr::MethodCall(call) => call.method != "timeout" && runs_next(&call.receiver, next),
+        _ => false,
+    }
+}
+
+fn binding(pat: &Pat) -> Option<&Ident> {
     match pat {
-        Pat::Ident(pat) => Some(pat.ident.clone()),
+        Pat::Ident(pat) => Some(&pat.ident),
         Pat::Type(pat) => binding(&pat.pat),
         _ => None,
     }

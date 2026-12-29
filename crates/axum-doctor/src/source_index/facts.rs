@@ -202,7 +202,7 @@ fn path_attribute(attr: &syn::Attribute) -> Option<Utf8PathBuf> {
     meta.path.is_ident("path").then(|| path.value().into())
 }
 
-pub(crate) fn collect_use_tree(
+fn collect_use_tree(
     tree: &UseTree,
     prefix: &mut Vec<String>,
     module_path: &[String],

@@ -147,9 +147,3 @@ pub(super) fn handed_over(args: Vec<Value>, callee: &str) -> Value {
         .fold(Value::Opaque, Value::join)
         .unresolved(callee)
 }
-
-pub(super) fn handler_coverage(args: &[Value]) -> Coverage {
-    args.last()
-        .and_then(Value::coverage)
-        .unwrap_or(Coverage::Missing)
-}

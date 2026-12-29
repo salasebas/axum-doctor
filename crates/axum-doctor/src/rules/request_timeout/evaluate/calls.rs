@@ -12,7 +12,7 @@ use super::super::known_calls::{
     describe, keeps_receiver, known_call, last_segment, registers_method, segments, KnownCall,
 };
 use super::super::value::{
-    cover_routes, handed_over, handler_coverage, join_routes, wrap, Coverage, Route, Service, Value,
+    cover_routes, handed_over, join_routes, wrap, Coverage, Route, Service, Value,
 };
 use super::Evaluator;
 
@@ -69,7 +69,7 @@ impl Evaluator<'_> {
             Some(KnownCall::MethodRouter) => Value::MethodRouter(vec![Route {
                 label: last_segment(&function.path),
                 span: self.span(function.span()),
-                coverage: handler_coverage(&args),
+                coverage: self.handler_coverage(&args, &call.args),
             }]),
             Some(KnownCall::Constructor) if !args.iter().any(Value::holds_service) => {
                 Value::Component(Coverage::Missing)
@@ -209,7 +209,7 @@ impl Evaluator<'_> {
             _ if registers_method(&name) => methods.push(Route {
                 label: name,
                 span: self.span(call.method.span()),
-                coverage: handler_coverage(&args),
+                coverage: self.handler_coverage(&args, &call.args),
             }),
             _ => {}
         }
@@ -272,7 +272,7 @@ impl Evaluator<'_> {
                 service.routes.push(Route {
                     label: format!(".{name}(..)"),
                     span: self.span(call.method.span()),
-                    coverage: handler_coverage(&handlers),
+                    coverage: self.handler_coverage(&handlers, &call.args),
                 });
             }
             _ => {
@@ -294,6 +294,14 @@ impl Evaluator<'_> {
             .last()
             .and_then(Value::coverage)
             .unwrap_or_else(|| self.unknown_argument(args))
+    }
+
+    fn handler_coverage(&self, values: &[Value], args: &Punctuated<Expr, Token![,]>) -> Coverage {
+        match (values.last().and_then(Value::coverage), args.last()) {
+            (Some(coverage), _) => coverage,
+            (None, Some(Expr::Call(_))) => self.unknown_argument(args),
+            (None, _) => Coverage::Missing,
+        }
     }
 
     fn unknown_argument(&self, args: &Punctuated<Expr, Token![,]>) -> Coverage {
