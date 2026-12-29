@@ -1,12 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter::successors;
 
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{Block, ImplItem, Item, ItemFn, Path, Signature, TraitItem, Type};
 use web_doctor_core::rust_rules::is_test_only;
 
-use crate::model::{ProjectSnapshot, SourceFile, UseImport};
+use crate::model::{ProjectSnapshot, SourceFile, SourceSpan, UseImport};
 use crate::route_index::{candidate_paths, FunctionSymbolIndex, FunctionSymbolKey};
+
+use crate::source_index::collect_use_tree;
 
 use super::known_calls::segments;
 use super::production_code::ParsedFile;
@@ -18,6 +21,9 @@ pub(super) struct Function<'p> {
     pub(super) is_trait_default: bool,
     pub(super) signature: &'p Signature,
     pub(super) block: &'p Block,
+    imports: Vec<UseImport>,
+    nested: BTreeSet<String>,
+    enclosing: Option<usize>,
 }
 
 pub(super) struct FunctionIndex<'p> {
@@ -146,6 +152,13 @@ impl<'p> FunctionIndex<'p> {
     ) -> usize {
         let id = self.functions.len();
         self.names.insert(signature.ident.to_string());
+        let mut local = LocalItems {
+            file,
+            imports: Vec::new(),
+            functions: Vec::new(),
+        };
+        local.visit_block(block);
+        let nested = local.functions.iter();
         self.functions.push(Function {
             file,
             module: module.to_vec(),
@@ -153,16 +166,32 @@ impl<'p> FunctionIndex<'p> {
             is_trait_default: false,
             signature,
             block,
+            imports: local.imports,
+            nested: nested
+                .map(|function| function.sig.ident.to_string())
+                .collect(),
+            enclosing: None,
         });
-        let mut nested = NestedFunctions(Vec::new());
-        nested.visit_block(block);
-        for function in nested.0 {
-            self.push(file, module, None, &function.sig, &function.block);
+        for function in local.functions {
+            let nested = self.push(file, module, None, &function.sig, &function.block);
+            self.functions[nested].enclosing = Some(id);
         }
         id
     }
 
-    pub(super) fn resolve(&self, caller: &Function<'_>, path: &Path) -> Option<usize> {
+    pub(super) fn defines(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+
+    pub(super) fn resolve(&self, caller: &Function<'p>, path: &Path) -> Option<usize> {
+        if let [name] = segments(path).as_slice() {
+            if self
+                .enclosing_scopes(caller)
+                .any(|scope| scope.nested.contains(name))
+            {
+                return None;
+            }
+        }
         let canonical = self.canonical_path(caller, path);
         let name = canonical.last()?;
         if !self.names.contains(name) {
@@ -183,9 +212,30 @@ impl<'p> FunctionIndex<'p> {
         }
     }
 
-    pub(super) fn canonical_path(&self, caller: &Function<'_>, path: &Path) -> Vec<String> {
+    fn enclosing_scopes<'a>(
+        &'a self,
+        function: &'a Function<'p>,
+    ) -> impl Iterator<Item = &'a Function<'p>> {
+        successors(Some(function), |function| {
+            function.enclosing.map(|id| &self.functions[id])
+        })
+    }
+
+    pub(super) fn canonical_path(&self, caller: &Function<'p>, path: &Path) -> Vec<String> {
         let names = segments(path);
-        let path = match module_import(caller.file, &caller.module, &names) {
+        let mut imports = self
+            .enclosing_scopes(caller)
+            .flat_map(|scope| &scope.imports)
+            .filter(|import| !import.is_glob && names.first() == Some(&import.alias))
+            .collect::<Vec<_>>();
+        imports.extend(module_import(caller.file, &caller.module, &names));
+        let is_ambiguous = imports
+            .windows(2)
+            .any(|imports| imports[0].target != imports[1].target);
+        if is_ambiguous {
+            return Vec::new();
+        }
+        let path = match imports.first() {
             Some(import) => imported_path(import, &names),
             None => names,
         };
@@ -207,7 +257,7 @@ impl<'p> FunctionIndex<'p> {
         }
     }
 
-    pub(super) fn method(&self, caller: &Function<'_>, owner: &str, name: &str) -> Option<usize> {
+    pub(super) fn method(&self, caller: &Function<'p>, owner: &str, name: &str) -> Option<usize> {
         let key = (
             caller.file.package.as_str(),
             owner.to_owned(),
@@ -242,12 +292,26 @@ fn imported_path(import: &UseImport, path: &[String]) -> Vec<String> {
         .collect()
 }
 
-struct NestedFunctions<'p>(Vec<&'p ItemFn>);
+struct LocalItems<'p> {
+    file: &'p SourceFile,
+    imports: Vec<UseImport>,
+    functions: Vec<&'p ItemFn>,
+}
 
-impl<'p> Visit<'p> for NestedFunctions<'p> {
+impl<'p> Visit<'p> for LocalItems<'p> {
     fn visit_item(&mut self, item: &'p Item) {
-        if let Item::Fn(function) = item {
-            self.0.push(function);
+        match item {
+            Item::Fn(function) => self.functions.push(function),
+            Item::Use(item) => collect_use_tree(
+                &item.tree,
+                &mut Vec::new(),
+                &[],
+                false,
+                false,
+                SourceSpan::new(self.file.relative_path.clone(), 1, 1),
+                &mut self.imports,
+            ),
+            _ => {}
         }
     }
 }

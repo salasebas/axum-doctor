@@ -320,6 +320,26 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
             &[],
         ),
         (
+            "names imported inside the function",
+            r#"fn app() -> Router {
+                use tower::ServiceBuilder as Stack;
+                use tower_http::timeout::TimeoutLayer as Deadline;
+                Router::new()
+                    .merge(Router::new().route("/a", get(handler)).layer(Deadline::new(LIMIT)))
+                    .merge(Router::new().route("/b", get(handler)).layer(Stack::new().timeout(LIMIT)))
+            }"#,
+            &[],
+        ),
+        (
+            "deadline inside an async block",
+            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
+            async fn limit(request: Request, next: Next) -> Response {
+                use tokio::time::timeout;
+                timeout(LIMIT, async { annotate(next.run(request).await) }).await.unwrap_or_else(|_| timed_out())
+            }"#,
+            &[],
+        ),
+        (
             "router used only by tests",
             r#"#[cfg(test)] mod tests { fn app() -> Router { Router::new().route("/", get(handler)) } }"#,
             &[],
@@ -473,9 +493,6 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
                 #[cfg(test)]
                 { return bounded(request, next).await; }
                 next.run(request).await
-            }
-            async fn bounded(request: Request, next: Next) -> Response {
-                tokio::time::timeout(LIMIT, next.run(request)).await.unwrap_or_else(|_| timed_out())
             }"#,
             &[Severity::Warn],
         ),
@@ -483,6 +500,22 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
             "router name aliased in another module",
             r#"mod outbound { type Router = SomeOtherRouter; }
             fn app() -> axum::Router { axum::Router::new().route("/", get(handler)) }"#,
+            &[Severity::Warn],
+        ),
+        (
+            "middleware that times the body of a finished response",
+            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(buffer)) }
+            async fn buffer(request: Request, next: Next) -> Response {
+                tokio::time::timeout(LIMIT, to_bytes(next.run(request).await.into_body(), 1024)).await.into_response()
+            }"#,
+            &[Severity::Warn],
+        ),
+        (
+            "router renamed inside the function",
+            r#"fn app() -> Router {
+                use axum::Router as App;
+                App::new().route("/", get(handler))
+            }"#,
             &[Severity::Warn],
         ),
         (
@@ -625,6 +658,45 @@ fn unresolved_chains_never_claim_a_missing_timeout() -> Result<(), Box<dyn std::
             &[Severity::Info],
         ),
         (
+            "nested function that shadows one without a timeout",
+            r#"fn protect(app: Router) -> Router { app }
+            fn app() -> Router {
+                fn protect(app: Router) -> Router { app.layer(TimeoutLayer::new(LIMIT)) }
+                protect(Router::new().route("/", get(handler)))
+            }"#,
+            &[Severity::Info],
+        ),
+        (
+            "nested function that shadows one with a timeout",
+            r#"fn protect(app: Router) -> Router { app.layer(TimeoutLayer::new(LIMIT)) }
+            fn app() -> Router {
+                fn protect(app: Router) -> Router { app }
+                protect(Router::new().route("/", get(handler)))
+            }"#,
+            &[Severity::Info],
+        ),
+        (
+            "same name imported twice in one function",
+            r#"fn app() -> Router {
+                let layer = {
+                    use tower_http::timeout::RequestBodyTimeoutLayer as Limit;
+                    Limit::new(LIMIT)
+                };
+                use tower_http::timeout::TimeoutLayer as Limit;
+                Router::new().route("/", get(handler)).layer(layer).layer(Limit::new(LIMIT))
+            }"#,
+            &[Severity::Info],
+        ),
+        (
+            "middleware that calls a project function named timeout",
+            r#"mod wrappers { pub async fn timeout<F: Future>(_: Duration, future: F) -> F::Output { future.await } }
+            fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
+            async fn limit(request: Request, next: Next) -> Response {
+                wrappers::timeout(LIMIT, next.run(request)).await
+            }"#,
+            &[Severity::Info],
+        ),
+        (
             "covered after an unresolved layer",
             r#"fn app() -> Router {
                 Router::new().route("/", get(handler)).layer(sdk::stack()).layer(TimeoutLayer::new(LIMIT))
@@ -673,6 +745,20 @@ fn step_14(app: Router) -> Router { app.layer(TimeoutLayer::new(LIMIT)) }
     }
     let findings = findings(&[("src/lib.rs", &source)])?;
     assert_eq!(findings, [(Severity::Info, "src/lib.rs".to_owned(), 1)]);
+    Ok(())
+}
+
+#[test]
+fn nested_timeouts_around_other_work_are_scanned_once() -> Result<(), Box<dyn std::error::Error>> {
+    let nested = (0..40).fold("load_session()".to_owned(), |inner, _| {
+        format!("tokio::time::timeout(LIMIT, {inner})")
+    });
+    let source = format!(
+        "fn app() -> Router {{ Router::new().route(\"/\", get(handler)).layer(from_fn(session)) }}
+async fn session(request: Request, next: Next) -> Response {{ {nested}.await; next.run(request).await }}"
+    );
+    let findings = findings(&[("src/lib.rs", &source)])?;
+    assert_eq!(findings, [(Severity::Warn, "src/lib.rs".to_owned(), 1)]);
     Ok(())
 }
 

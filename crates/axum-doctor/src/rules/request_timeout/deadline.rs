@@ -65,11 +65,30 @@ impl<'p> DeadlineVisitor<'p> {
         }
     }
 
-    fn mentions_next(&self, expr: &Expr) -> bool {
-        let mut inner = Self::new(self.index, self.function, self.next, String::new());
-        inner.in_future = true;
-        inner.visit_expr(expr);
-        inner.coverage != Coverage::Missing
+    fn is_timeout(&self, call: &ExprCall) -> bool {
+        let Expr::Path(callee) = call.func.as_ref() else {
+            return false;
+        };
+        let path = self.index.canonical_path(self.function, &callee.path);
+        match path.as_slice() {
+            [name] => is_timeout_name(name) && !self.index.defines(name),
+            [root, .., name] => root == "tokio" && is_timeout_name(name),
+            [] => false,
+        }
+    }
+
+    fn receives_pending_next(&self, call: &ExprCall) -> bool {
+        self.next.is_some_and(|next| {
+            let mut pending = PendingNext {
+                next,
+                in_future: false,
+                found: false,
+            };
+            for arg in &call.args {
+                pending.visit_expr(arg);
+            }
+            pending.found
+        })
     }
 
     fn inside_future(&mut self, visit: impl FnOnce(&mut Self)) {
@@ -87,10 +106,7 @@ impl<'ast> Visit<'ast> for DeadlineVisitor<'_> {
     }
 
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
-        let is_timeout = matches!(call.func.as_ref(), Expr::Path(function)
-            if self.index.canonical_path(self.function, &function.path).last()
-                .is_some_and(|name| name == "timeout" || name == "timeout_at"));
-        if is_timeout && call.args.iter().skip(1).any(|arg| self.mentions_next(arg)) {
+        if self.is_timeout(call) && self.receives_pending_next(call) {
             self.coverage = Coverage::Covered;
         } else {
             syn::visit::visit_expr_call(self, call);
@@ -128,6 +144,34 @@ impl DeadlineVisitor<'_> {
             self.coverage = Coverage::Unresolved(self.name.clone());
         }
     }
+}
+
+struct PendingNext<'a> {
+    next: &'a Ident,
+    in_future: bool,
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for PendingNext<'_> {
+    fn visit_expr_path(&mut self, path: &'ast ExprPath) {
+        self.found |= path.path.is_ident(self.next);
+    }
+
+    fn visit_expr_await(&mut self, expr: &'ast ExprAwait) {
+        if self.in_future {
+            syn::visit::visit_expr_await(self, expr);
+        }
+    }
+
+    fn visit_expr_async(&mut self, block: &'ast ExprAsync) {
+        let outer = std::mem::replace(&mut self.in_future, true);
+        syn::visit::visit_expr_async(self, block);
+        self.in_future = outer;
+    }
+}
+
+fn is_timeout_name(name: &str) -> bool {
+    matches!(name, "timeout" | "timeout_at")
 }
 
 fn runs_next(expr: &Expr, next: &Ident) -> bool {

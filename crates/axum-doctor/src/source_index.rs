@@ -8,6 +8,8 @@ use crate::config::{DoctorConfig, IncludeBase};
 use crate::model::{FileOverlay, SourceIndex, WorkspaceInfo};
 use crate::DoctorResult;
 
+pub(crate) use self::facts::collect_use_tree;
+
 use self::overlay::SourceBoundary;
 use self::walk::scan_package;
 
