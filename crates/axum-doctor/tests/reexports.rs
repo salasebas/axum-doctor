@@ -1,0 +1,391 @@
+#![cfg(feature = "unstable-api")]
+
+use std::fs;
+
+use axum_doctor::unstable::build_project_snapshot;
+use axum_doctor::{Confidence, ScanOptions};
+use camino::Utf8PathBuf;
+
+const HANDLERS: &str = "
+pub mod users {
+    pub async fn list() {}
+    async fn hidden() {}
+    pub mod nested { pub async fn show() {} }
+}
+pub mod admins {
+    pub async fn list() {}
+    pub async fn hidden() {}
+}
+";
+
+type Case = (&'static str, &'static str, Option<&'static str>);
+type Handler = (String, Option<String>);
+
+fn resolved_handlers(files: &[(&str, &str)]) -> Result<Vec<Handler>, Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    fs::create_dir(temp.path().join("src"))?;
+    fs::write(
+        temp.path().join("Cargo.toml"),
+        "[package]\nname = \"service\"\nversion = \"0.1.0\"\n[dependencies]\naxum = \"0.8\"\n",
+    )?;
+    for (path, source) in files {
+        fs::write(temp.path().join(path), source)?;
+    }
+    let manifest = Utf8PathBuf::from_path_buf(temp.path().join("Cargo.toml"))
+        .map_err(|path| format!("path is not UTF-8: {}", path.display()))?;
+    let (snapshot, _) = build_project_snapshot(&ScanOptions {
+        manifest_path: Some(manifest),
+        ..ScanOptions::default()
+    })?;
+    let mut handlers = snapshot
+        .route_index
+        .routes
+        .into_iter()
+        .map(|route| {
+            let handler = route
+                .handler_qualified_path
+                .filter(|_| route.confidence != Confidence::Low);
+            (route.span.file.to_string(), handler)
+        })
+        .collect::<Vec<_>>();
+    handlers.sort();
+    Ok(handlers)
+}
+
+fn app(handler: &str) -> String {
+    format!("fn app() -> axum::Router {{ axum::Router::new().route(\"/\", axum::routing::get({handler})) }}")
+}
+
+fn assert_handlers(cases: &[Case]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut root = String::new();
+    let mut files = Vec::new();
+    for (index, (items, handler, _)) in cases.iter().enumerate() {
+        root.push_str(&format!("mod case_{index};\n"));
+        let source = if items.contains("APP") {
+            items.replace("APP", &app(handler))
+        } else {
+            format!("{items}\n{}", app(handler))
+        };
+        let path = format!("src/case_{index}.rs");
+        files.push((path, format!("{HANDLERS}{source}")));
+    }
+    files.push(("src/lib.rs".to_owned(), root));
+    let files = files
+        .iter()
+        .map(|(path, source)| (path.as_str(), source.as_str()))
+        .collect::<Vec<_>>();
+    let handlers = resolved_handlers(&files)?;
+
+    let mut failures = Vec::new();
+    for (index, (items, handler, expected)) in cases.iter().enumerate() {
+        let file = format!("src/case_{index}.rs");
+        let (_, actual) = handlers
+            .iter()
+            .find(|(path, _)| *path == file)
+            .ok_or_else(|| format!("no route for `{handler}` with {items}"))?;
+        let expected = expected.map(|path| format!("case_{index}::{path}"));
+        if *actual != expected {
+            failures.push(format!(
+                "{items}\n`{handler}`: expected {expected:?}, found {actual:?}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    Ok(())
+}
+
+#[test]
+fn a_glob_reexport_provides_the_visible_names_of_its_module(
+) -> Result<(), Box<dyn std::error::Error>> {
+    assert_handlers(&[
+        (
+            "mod api { pub use super::users::*; }",
+            "api::list",
+            Some("users::list"),
+        ),
+        (
+            "mod api { pub use super::users::*; }",
+            "api::nested::show",
+            Some("users::nested::show"),
+        ),
+        (
+            "mod api { pub use super::inner::*; } mod inner { pub(crate) use super::users::*; }",
+            "api::list",
+            Some("users::list"),
+        ),
+        (
+            "mod api { mod health { pub async fn health() {} } pub use health::*; }",
+            "api::health",
+            Some("api::health::health"),
+        ),
+        (
+            "mod source {
+                mod deep { pub async fn show() {} }
+                pub mod nested { pub use super::deep::show; }
+            }
+            mod api { pub use super::source::*; }",
+            "api::nested::show",
+            Some("source::deep::show"),
+        ),
+        ("use users::*;", "nested::show", Some("users::nested::show")),
+        (
+            "mod api { pub use super::other::*; } mod other { pub use super::api::*; }",
+            "api::list",
+            None,
+        ),
+    ])
+}
+
+#[test]
+fn a_glob_does_not_provide_names_hidden_from_it() -> Result<(), Box<dyn std::error::Error>> {
+    assert_handlers(&[
+        (
+            "mod api { pub use super::users::*; pub use super::admins::*; }",
+            "api::hidden",
+            Some("admins::hidden"),
+        ),
+        (
+            "mod api { pub use super::users::*; pub use sdk::*; }",
+            "api::hidden",
+            None,
+        ),
+        (
+            "mod outer { pub mod inner { pub(super) use super::super::users::list; } }
+            mod api { pub use super::outer::inner::*; pub use sdk::*; }",
+            "api::list",
+            None,
+        ),
+        (
+            "mod outer { pub mod inner { pub(super) use super::super::users::*; } }
+            mod api { pub use super::outer::inner::*; pub use sdk::*; }",
+            "api::list",
+            None,
+        ),
+        (
+            "mod source { mod nested { pub async fn show() {} } }
+            mod api { pub use super::source::*; pub use sdk::*; }",
+            "api::nested::show",
+            None,
+        ),
+        (
+            "mod outer {
+                pub mod source { pub(super) async fn list() {} }
+                pub mod relay { pub use super::source::*; }
+            }
+            mod api { pub use super::outer::relay::*; pub use sdk::*; }",
+            "api::list",
+            None,
+        ),
+    ])
+}
+
+#[test]
+fn an_explicit_name_wins_over_a_glob() -> Result<(), Box<dyn std::error::Error>> {
+    assert_handlers(&[
+        (
+            "mod api { pub use super::users::*; pub use super::admins::list; }",
+            "api::list",
+            Some("admins::list"),
+        ),
+        (
+            "mod api { pub use super::users::*; pub async fn list() {} }",
+            "api::list",
+            Some("api::list"),
+        ),
+        (
+            "mod api { pub use super::users::*; pub use sdk::list; }",
+            "api::list",
+            None,
+        ),
+        (
+            "mod api { pub use super::users::*; pub const list: fn() = sdk::list; }",
+            "api::list",
+            None,
+        ),
+        (
+            "mod api { pub use super::users::*; pub mod nested { pub use sdk::show; } }",
+            "api::nested::show",
+            None,
+        ),
+        ("use users::*; async fn list() {}", "list", Some("list")),
+        (
+            "use users::*; use admins::list;",
+            "list",
+            Some("admins::list"),
+        ),
+    ])
+}
+
+#[test]
+fn globs_that_provide_different_functions_stay_unresolved() -> Result<(), Box<dyn std::error::Error>>
+{
+    assert_handlers(&[(
+        "mod api {
+            #[cfg(feature = \"a\")] pub use super::users::*;
+            #[cfg(not(feature = \"a\"))] pub use super::admins::*;
+        }",
+        "api::list",
+        None,
+    )])
+}
+
+#[test]
+fn a_library_function_does_not_replace_a_name_the_binary_gets_from_a_glob(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let library = format!("pub async fn list() {{}}\n{HANDLERS}");
+    let binary = format!(
+        "mod routes {{ pub async fn list() {{}} }} use routes::*;\n{}",
+        app("list")
+    );
+    assert_eq!(
+        resolved_handlers(&[("src/lib.rs", &library), ("src/main.rs", &binary)])?,
+        [("src/main.rs".to_owned(), None)]
+    );
+    Ok(())
+}
+
+#[test]
+fn globs_of_unknown_modules_do_not_multiply_the_search() -> Result<(), Box<dyn std::error::Error>> {
+    let external = (0..40)
+        .map(|index| format!("pub use sdk_{index}::*;"))
+        .collect::<String>();
+    let source = format!(
+        "{HANDLERS} mod api {{ {external} pub use super::users::*; }}\n{}",
+        app("api::list")
+    );
+    assert_eq!(
+        resolved_handlers(&[("src/lib.rs", &source)])?,
+        [("src/lib.rs".to_owned(), Some("users::list".to_owned()))]
+    );
+    Ok(())
+}
+
+#[test]
+fn restricted_reexports_resolve_like_public_ones() -> Result<(), Box<dyn std::error::Error>> {
+    assert_handlers(&[
+        (
+            "mod api { pub(crate) use super::users::list; }",
+            "api::list",
+            Some("users::list"),
+        ),
+        (
+            "mod api { pub(super) use super::users::nested as v1; }",
+            "api::v1::show",
+            Some("users::nested::show"),
+        ),
+        (
+            "mod api { pub(in super::super) use super::users::list as index; }",
+            "api::index",
+            Some("users::list"),
+        ),
+    ])
+}
+
+#[test]
+fn a_restricted_reexport_does_not_replace_a_module_in_scope(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let source = format!(
+        "{HANDLERS}
+        mod api {{ pub mod v1 {{ pub(crate) use crate::admins::list; }} }}
+        mod router {{
+            mod api {{ pub use crate::users as v1; }}
+            {}
+        }}",
+        app("api::v1::list")
+    );
+    assert_eq!(
+        resolved_handlers(&[("src/lib.rs", &source)])?,
+        [("src/lib.rs".to_owned(), Some("users::list".to_owned()))]
+    );
+    Ok(())
+}
+
+#[test]
+fn production_code_ignores_test_only_names() -> Result<(), Box<dyn std::error::Error>> {
+    assert_handlers(&[
+        (
+            "#[cfg(test)] pub use self::users as backend;
+            #[cfg(not(test))] pub use self::admins as backend;",
+            "backend::list",
+            Some("admins::list"),
+        ),
+        (
+            "mod api {
+                #[cfg(test)] pub use super::users::list;
+                #[cfg(not(test))] pub use super::admins::list;
+            }",
+            "api::list",
+            Some("admins::list"),
+        ),
+        (
+            "mod api {
+                #[cfg(test)] pub use super::users::list;
+                #[cfg(not(test))] pub use sdk::list;
+            }",
+            "api::list",
+            None,
+        ),
+        (
+            "mod api {
+                #[cfg(test)] pub use super::users::*;
+                #[cfg(not(test))] pub use sdk::*;
+            }",
+            "api::list",
+            None,
+        ),
+        (
+            "mod api { #[cfg(test)] pub async fn list() {} pub use super::users::*; }",
+            "api::list",
+            Some("users::list"),
+        ),
+    ])
+}
+
+#[test]
+fn test_code_sees_test_only_names() -> Result<(), Box<dyn std::error::Error>> {
+    assert_handlers(&[
+        (
+            "#[cfg(test)] pub use self::users as backend;
+            #[cfg(test)] mod tests { APP }",
+            "super::backend::list",
+            Some("users::list"),
+        ),
+        (
+            "#[cfg(test)] pub use self::users as backend;
+            #[cfg(not(test))] pub use self::admins as backend;
+            #[cfg(test)] mod tests { APP }",
+            "super::backend::list",
+            None,
+        ),
+        (
+            "mod api { #[cfg(test)] pub use super::users::list; pub use super::admins::*; }
+            #[cfg(test)] APP",
+            "api::list",
+            Some("users::list"),
+        ),
+    ])
+}
+
+#[test]
+fn a_test_only_file_stays_out_of_production() -> Result<(), Box<dyn std::error::Error>> {
+    let root = format!(
+        "#[cfg(test)] mod backend;
+        #[cfg(not(test))] use sdk as backend;
+        mod checks;
+        {}",
+        app("backend::list")
+    );
+    let checks = format!("#![cfg(test)]\nuse crate::backend::list;\n{}", app("list"));
+    assert_eq!(
+        resolved_handlers(&[
+            ("src/lib.rs", &root),
+            ("src/backend.rs", "pub async fn list() {}"),
+            ("src/checks.rs", &checks),
+        ])?,
+        [
+            ("src/checks.rs".to_owned(), Some("backend::list".to_owned())),
+            ("src/lib.rs".to_owned(), None),
+        ]
+    );
+    Ok(())
+}

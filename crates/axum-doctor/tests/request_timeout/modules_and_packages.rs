@@ -89,6 +89,44 @@ fn middleware_reached_through_a_module_reexport_is_inspected(
             &[],
         ),
         (
+            "function renamed by its re-export",
+            "mod http { pub use super::layers::bounded as limit; }",
+            "http::limit",
+            &[],
+        ),
+        (
+            "glob",
+            "mod http { pub use super::layers::*; }",
+            "http::bounded",
+            &[],
+        ),
+        (
+            "module visible in the crate",
+            "mod http { pub(crate) use super::quiet as server; }",
+            "http::server::bounded",
+            &[Severity::Warn],
+        ),
+        (
+            "another module in tests",
+            "mod http {
+                #[cfg(test)] pub use super::quiet as server;
+                #[cfg(not(test))] pub use super::layers as server;
+            }",
+            "http::server::bounded",
+            &[],
+        ),
+        (
+            "two imports in one function next to a glob",
+            "use quiet::*;
+            fn local() -> Router {
+                #[cfg(feature = \"a\")] use self::layers::bounded as limit;
+                #[cfg(not(feature = \"a\"))] use self::quiet::bounded as limit;
+                Router::new().route(\"/\", get(handler)).layer(from_fn(limit))
+            }",
+            "layers::bounded",
+            unresolved,
+        ),
+        (
             "two targets in the project",
             "mod http {
                 #[cfg(feature = \"a\")] pub use super::layers as server;
