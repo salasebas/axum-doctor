@@ -6,7 +6,6 @@ use std::mem;
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 use syn::{Block, Expr, FnArg, Local, Macro, Pat, Stmt, Token};
-use web_doctor_core::rust_rules::{is_test_only, is_test_only_expr};
 
 use super::functions::{Function, FunctionIndex};
 use super::known_calls::{describe, identifiers, last_segment};
@@ -41,7 +40,8 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>) -> Vec<Service> {
             continue;
         };
         let name = function.signature.ident.to_string();
-        let may_have_caller = evaluator.unresolved_paths.contains(&name)
+        let may_have_caller = function.is_trait_default
+            || evaluator.unresolved_paths.contains(&name)
             || (function.owner.is_some() && evaluator.unresolved_methods.contains(&name));
         let value = if may_have_caller {
             value.unresolved(&format!("a caller of `{name}`"))
@@ -180,9 +180,6 @@ impl<'p> Evaluator<'p> {
         let mut value = Value::Opaque;
         for (position, statement) in block.stmts.iter().enumerate() {
             match statement {
-                Stmt::Local(local) if is_test_only(&local.attrs) => {}
-                Stmt::Macro(statement) if is_test_only(&statement.attrs) => {}
-                Stmt::Expr(expr, _) if is_test_only_expr(expr) => {}
                 Stmt::Local(local) => self.local(local),
                 Stmt::Expr(expr, None) if position + 1 == block.stmts.len() => {
                     value = self.eval(expr);
@@ -303,7 +300,6 @@ impl<'p> Evaluator<'p> {
                 let arms = expr
                     .arms
                     .iter()
-                    .filter(|arm| !is_test_only(&arm.attrs))
                     .map(|arm| Branch {
                         bindings: self
                             .bindings(|evaluator| evaluator.bind(&arm.pat, value.clone())),

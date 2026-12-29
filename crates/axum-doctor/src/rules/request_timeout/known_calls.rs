@@ -109,6 +109,7 @@ pub(super) fn keeps_receiver(method: &str) -> bool {
             | "wrap_err_with"
             | "with_state"
             | "fallback"
+            | "fallback_service"
             | "method_not_allowed_fallback"
             | "reset_fallback"
             | "without_v07_checks"

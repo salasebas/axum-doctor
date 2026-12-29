@@ -5,8 +5,10 @@ use syn::{
 };
 
 use super::functions::{Function, FunctionIndex};
-use super::known_calls::{describe, identifiers, is_type_name, segments};
+use super::known_calls::{describe, identifiers, is_type_name};
 use super::value::Coverage;
+
+const MAX_FOLLOWED_HELPERS: usize = 32;
 
 pub(super) fn function_coverage(index: &FunctionIndex<'_>, id: usize) -> Coverage {
     let function = &index.functions[id];
@@ -60,6 +62,11 @@ impl<'p> DeadlineVisitor<'p> {
         if self.followed.contains(&id) {
             return;
         }
+        if self.followed.len() == MAX_FOLLOWED_HELPERS {
+            let name = &self.index.functions[id].signature.ident;
+            self.raise(Coverage::Unresolved(format!("`{name}`")));
+            return;
+        }
         self.followed.push(id);
         let index = self.index;
         let function = &index.functions[id];
@@ -104,11 +111,10 @@ impl<'ast> Visit<'ast> for DeadlineVisitor<'_> {
             .filter(|position| self.runs_request(&call.args[*position]))
             .collect::<Vec<_>>();
         if let (Expr::Path(callee), [.., last]) = (call.func.as_ref(), positions.as_slice()) {
-            let path = segments(&callee.path);
-            if let Some(id) = self.index.resolve(self.function, &path) {
+            if let Some(id) = self.index.resolve(self.function, &callee.path) {
                 self.follow(id, &positions);
             } else {
-                let path = self.index.canonical_path(self.function, &path);
+                let path = self.index.canonical_path(self.function, &callee.path);
                 self.raise(external_coverage(&path, *last));
             }
         }
@@ -154,9 +160,14 @@ fn external_coverage(path: &[String], request_position: usize) -> Coverage {
     if matches!(name, "timeout" | "timeout_at") && request_position > 0 {
         return Coverage::Covered;
     }
-    let root = path.first().map(String::as_str).unwrap_or_default();
-    let has_no_deadline = matches!(root, "std" | "core" | "tokio" | "futures" | "futures_util")
-        || path.iter().any(|segment| is_type_name(segment));
+    let has_no_deadline = match path {
+        [name] => is_type_name(name),
+        [root, ..] => matches!(
+            root.as_str(),
+            "std" | "core" | "tokio" | "futures" | "futures_util" | "axum" | "Box" | "Pin" | "Next"
+        ),
+        [] => false,
+    };
     if has_no_deadline {
         Coverage::Missing
     } else {

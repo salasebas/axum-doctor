@@ -145,7 +145,7 @@ pub(crate) fn path_segments(path: &Path) -> Option<Vec<String>> {
     (!segments.is_empty()).then_some(segments)
 }
 
-pub(super) fn candidate_paths(current_module: &[String], segments: &[String]) -> Vec<Vec<String>> {
+pub(crate) fn candidate_paths(current_module: &[String], segments: &[String]) -> Vec<Vec<String>> {
     let Some(first) = segments.first() else {
         return Vec::new();
     };

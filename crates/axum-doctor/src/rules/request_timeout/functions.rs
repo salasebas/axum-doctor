@@ -1,36 +1,38 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::iter::successors;
+use std::ops::Range;
 
+use camino::Utf8Path;
+use proc_macro2::LineColumn;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{Block, ImplItem, Item, ItemFn, Signature, TraitItem, Type};
+use syn::{Block, ImplItem, Item, ItemFn, Path, Signature, TraitItem, Type};
 use web_doctor_core::rust_rules::is_test_only;
 
 use crate::model::{ProjectSnapshot, SourceFile, SourceSpan, UseImport};
-use crate::route_index::{FunctionSymbolIndex, FunctionSymbolKey};
-use crate::rules::production::production_files;
+use crate::route_index::{candidate_paths, FunctionSymbolIndex, FunctionSymbolKey};
 use crate::source_index::collect_use_tree;
 
 use super::known_calls::segments;
-
-pub(super) type ParsedFile<'p> = (&'p SourceFile, syn::File);
-
-pub(super) fn parse_production_files(project: &ProjectSnapshot) -> Vec<ParsedFile<'_>> {
-    production_files(project)
-        .filter_map(|file| Some((file, syn::parse_file(&file.text).ok()?)))
-        .filter(|(_, parsed)| !is_test_only(&parsed.attrs))
-        .collect()
-}
+use super::production_code::ParsedFile;
 
 pub(super) struct Function<'p> {
     pub(super) file: &'p SourceFile,
     pub(super) module: Vec<String>,
     pub(super) owner: Option<String>,
+    pub(super) is_trait_default: bool,
     pub(super) signature: &'p Signature,
     pub(super) block: &'p Block,
-    imports: Vec<UseImport>,
-    nested: BTreeMap<String, usize>,
-    enclosing: Option<usize>,
+}
+
+struct Local<T> {
+    block: Range<LineColumn>,
+    item: T,
+}
+
+#[derive(Default)]
+struct LocalItems {
+    imports: Vec<Local<UseImport>>,
+    functions: Vec<Local<(String, usize)>>,
 }
 
 pub(super) struct FunctionIndex<'p> {
@@ -38,7 +40,8 @@ pub(super) struct FunctionIndex<'p> {
     symbols: FunctionSymbolIndex,
     free: BTreeMap<FunctionSymbolKey, usize>,
     methods: BTreeMap<(&'p str, String, String), Vec<usize>>,
-    type_aliases: BTreeMap<(&'p str, String), Vec<Vec<String>>>,
+    local_items: BTreeMap<(&'p str, &'p Utf8Path), LocalItems>,
+    type_aliases: BTreeMap<(&'p str, Vec<String>), Vec<Vec<String>>>,
     names: BTreeSet<String>,
 }
 
@@ -60,6 +63,7 @@ impl<'p> FunctionIndex<'p> {
             symbols: FunctionSymbolIndex::new(&project.source_index).with_crates(crates),
             free: BTreeMap::new(),
             methods: BTreeMap::new(),
+            local_items: BTreeMap::new(),
             type_aliases: BTreeMap::new(),
             names: BTreeSet::new(),
         };
@@ -116,20 +120,24 @@ impl<'p> FunctionIndex<'p> {
                         };
                         if !is_test_only(&method.attrs) {
                             let owner = item.ident.to_string();
-                            self.push(file, module, Some(owner), &method.sig, block);
+                            let id = self.push(file, module, Some(owner), &method.sig, block);
+                            self.functions[id].is_trait_default = true;
                         }
                     }
                 }
                 Item::Type(item) if !is_test_only(&item.attrs) => {
                     if let Type::Path(target) = item.ty.as_ref() {
-                        let imports = file
-                            .uses
-                            .iter()
-                            .filter(|import| import.module_path == *module);
+                        let mut alias = module.clone();
+                        alias.push(item.ident.to_string());
+                        let path = segments(&target.path);
+                        let target = match module_import(file, module, &path) {
+                            Some(import) => imported_path(import, &path),
+                            None => path,
+                        };
                         self.type_aliases
-                            .entry((&file.package, item.ident.to_string()))
+                            .entry((&file.package, alias))
                             .or_default()
-                            .push(imported_path(imports, &segments(&target.path)));
+                            .push(target);
                     }
                 }
                 Item::Mod(item) if !is_test_only(&item.attrs) => {
@@ -155,43 +163,58 @@ impl<'p> FunctionIndex<'p> {
     ) -> usize {
         let id = self.functions.len();
         self.names.insert(signature.ident.to_string());
-        let mut local = LocalItems {
-            file,
-            imports: Vec::new(),
-            functions: Vec::new(),
-        };
-        local.visit_block(block);
         self.functions.push(Function {
             file,
             module: module.to_vec(),
             owner,
+            is_trait_default: false,
             signature,
             block,
-            imports: local.imports,
-            nested: BTreeMap::new(),
-            enclosing: None,
         });
-        for function in local.functions {
-            let nested = self.push(file, module, None, &function.sig, &function.block);
-            self.functions[nested].enclosing = Some(id);
-            let name = function.sig.ident.to_string();
-            self.functions[id].nested.insert(name, nested);
+        let mut collector = LocalItemCollector {
+            file,
+            block: block.span().start()..block.span().end(),
+            imports: Vec::new(),
+            functions: Vec::new(),
+        };
+        collector.visit_block(block);
+        for Local { block, item } in collector.functions {
+            let nested = self.push(file, module, None, &item.sig, &item.block);
+            self.local_items_mut(file).functions.push(Local {
+                block,
+                item: (item.sig.ident.to_string(), nested),
+            });
         }
+        self.local_items_mut(file).imports.extend(collector.imports);
         id
     }
 
-    pub(super) fn resolve(&self, caller: &Function<'p>, path: &[String]) -> Option<usize> {
+    fn local_items_mut(&mut self, file: &'p SourceFile) -> &mut LocalItems {
+        self.local_items
+            .entry((&file.package, &file.relative_path))
+            .or_default()
+    }
+
+    fn local_items<'a>(&'a self, file: &'a SourceFile) -> Option<&'a LocalItems> {
+        self.local_items
+            .get(&(file.package.as_str(), file.relative_path.as_path()))
+    }
+
+    pub(super) fn resolve(&self, caller: &Function<'_>, path: &Path) -> Option<usize> {
         let canonical = self.canonical_path(caller, path);
         let name = canonical.last()?;
         if !self.names.contains(name) {
             return None;
         }
-        if let [name] = path {
-            let nested = self
-                .enclosing_scopes(caller)
-                .find_map(|scope| scope.nested.get(name));
-            if nested.is_some() {
-                return nested.copied();
+        if let Some(name) = path.get_ident() {
+            let functions = self
+                .local_items(caller.file)
+                .map(|local| local.functions.as_slice());
+            let nested = innermost(functions.unwrap_or_default(), name.span().start(), |item| {
+                name == &item.0
+            });
+            if let Some((_, id)) = nested {
+                return Some(*id);
             }
         }
         let key = self
@@ -209,36 +232,35 @@ impl<'p> FunctionIndex<'p> {
         }
     }
 
-    pub(super) fn canonical_path(&self, caller: &Function<'p>, path: &[String]) -> Vec<String> {
-        let local = self
-            .enclosing_scopes(caller)
-            .flat_map(|scope| &scope.imports);
-        let module = caller
-            .file
-            .uses
-            .iter()
-            .filter(|import| import.module_path == caller.module);
-        let path = imported_path(local.chain(module), path);
-        let [.., owner, name] = path.as_slice() else {
+    pub(super) fn canonical_path(&self, caller: &Function<'_>, path: &Path) -> Vec<String> {
+        let names = segments(path);
+        let imports = self
+            .local_items(caller.file)
+            .map(|local| local.imports.as_slice());
+        let import = innermost(imports.unwrap_or_default(), path.span().start(), |import| {
+            names.first() == Some(&import.alias)
+        })
+        .or_else(|| module_import(caller.file, &caller.module, &names));
+        let path = match import {
+            Some(import) => imported_path(import, &names),
+            None => names,
+        };
+        let Some((name, owner)) = path.split_last() else {
             return path;
         };
-        let key = (caller.file.package.as_str(), owner.clone());
-        match self.type_aliases.get(&key).map(Vec::as_slice) {
+        let alias = candidate_paths(&caller.module, owner)
+            .into_iter()
+            .find_map(|owner| {
+                self.type_aliases
+                    .get(&(caller.file.package.as_str(), owner))
+            });
+        match alias.map(Vec::as_slice) {
             Some([target]) => target.iter().chain([name]).cloned().collect(),
             _ => path,
         }
     }
 
-    fn enclosing_scopes<'a>(
-        &'a self,
-        function: &'a Function<'p>,
-    ) -> impl Iterator<Item = &'a Function<'p>> {
-        successors(Some(function), |function| {
-            function.enclosing.map(|id| &self.functions[id])
-        })
-    }
-
-    pub(super) fn method(&self, caller: &Function<'p>, owner: &str, name: &str) -> Option<usize> {
+    pub(super) fn method(&self, caller: &Function<'_>, owner: &str, name: &str) -> Option<usize> {
         let key = (
             caller.file.package.as_str(),
             owner.to_owned(),
@@ -251,38 +273,78 @@ impl<'p> FunctionIndex<'p> {
     }
 }
 
-fn imported_path<'a>(
-    mut imports: impl Iterator<Item = &'a UseImport>,
+fn innermost<T>(
+    items: &[Local<T>],
+    position: LineColumn,
+    matches: impl Fn(&T) -> bool,
+) -> Option<&T> {
+    items
+        .iter()
+        .filter(|local| local.block.contains(&position) && matches(&local.item))
+        .max_by_key(|local| local.block.start)
+        .map(|local| &local.item)
+}
+
+fn module_import<'a>(
+    file: &'a SourceFile,
+    module: &[String],
     path: &[String],
-) -> Vec<String> {
-    let Some((first, rest)) = path.split_first() else {
-        return Vec::new();
-    };
-    match imports.find(|import| !import.is_glob && !import.test_only && import.alias == *first) {
-        Some(import) => import.target.iter().chain(rest).cloned().collect(),
-        None => path.to_vec(),
-    }
+) -> Option<&'a UseImport> {
+    file.uses.iter().find(|import| {
+        !import.is_glob
+            && !import.test_only
+            && import.module_path == module
+            && path.first() == Some(&import.alias)
+    })
 }
 
-struct LocalItems<'p> {
+fn imported_path(import: &UseImport, path: &[String]) -> Vec<String> {
+    import
+        .target
+        .iter()
+        .chain(path.iter().skip(1))
+        .cloned()
+        .collect()
+}
+
+struct LocalItemCollector<'p> {
     file: &'p SourceFile,
-    imports: Vec<UseImport>,
-    functions: Vec<&'p ItemFn>,
+    block: Range<LineColumn>,
+    imports: Vec<Local<UseImport>>,
+    functions: Vec<Local<&'p ItemFn>>,
 }
 
-impl<'p> Visit<'p> for LocalItems<'p> {
+impl<'p> Visit<'p> for LocalItemCollector<'p> {
+    fn visit_block(&mut self, block: &'p Block) {
+        let span = block.span();
+        let outer = std::mem::replace(&mut self.block, span.start()..span.end());
+        syn::visit::visit_block(self, block);
+        self.block = outer;
+    }
+
     fn visit_item(&mut self, item: &'p Item) {
         match item {
-            Item::Fn(function) if !is_test_only(&function.attrs) => self.functions.push(function),
-            Item::Use(item) if !is_test_only(&item.attrs) => collect_use_tree(
-                &item.tree,
-                &mut Vec::new(),
-                &[],
-                false,
-                false,
-                SourceSpan::new(self.file.relative_path.clone(), 1, 1),
-                &mut self.imports,
-            ),
+            Item::Fn(function) => self.functions.push(Local {
+                block: self.block.clone(),
+                item: function,
+            }),
+            Item::Use(item) => {
+                let mut imports = Vec::new();
+                collect_use_tree(
+                    &item.tree,
+                    &mut Vec::new(),
+                    &[],
+                    false,
+                    false,
+                    SourceSpan::new(self.file.relative_path.clone(), 1, 1),
+                    &mut imports,
+                );
+                let block = &self.block;
+                self.imports.extend(imports.into_iter().map(|import| Local {
+                    block: block.clone(),
+                    item: import,
+                }));
+            }
             _ => {}
         }
     }

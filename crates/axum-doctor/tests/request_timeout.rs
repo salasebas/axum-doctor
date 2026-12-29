@@ -325,6 +325,32 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
             &[],
         ),
         (
+            "same alias in another module",
+            r#"mod other { type TimeoutLayer = tower_http::timeout::RequestBodyTimeoutLayer; }
+            fn app() -> Router {
+                Router::new().route("/", get(handler)).layer(tower_http::timeout::TimeoutLayer::new(LIMIT))
+            }"#,
+            &[],
+        ),
+        (
+            "test router nested in a test-only block",
+            r#"fn app() -> Router {
+                #[cfg(test)]
+                { fn fixture() -> Router { Router::new().route("/test", get(handler)) } }
+                Router::new().route("/", get(handler)).layer(TimeoutLayer::new(LIMIT))
+            }"#,
+            &[],
+        ),
+        (
+            "methods added conditionally before the layer",
+            r#"fn app(writable: bool) -> Router {
+                let mut methods = MethodRouter::new().get(handler);
+                if writable { methods = methods.post(handler); }
+                Router::new().route("/", methods.layer(TimeoutLayer::new(LIMIT)))
+            }"#,
+            &[],
+        ),
+        (
             "router used only by tests",
             r#"#[cfg(test)] mod tests { fn app() -> Router { Router::new().route("/", get(handler)) } }"#,
             &[],
@@ -412,14 +438,6 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
             &[Severity::Warn],
         ),
         (
-            "router mounted as a fallback",
-            r#"fn app() -> Router {
-                let pages = Router::new().route("/", get(handler));
-                Router::new().route("/api", get(handler)).layer(TimeoutLayer::new(LIMIT)).fallback_service(pages)
-            }"#,
-            &[Severity::Warn],
-        ),
-        (
             "timeout applied only in tests",
             r#"fn app() -> Router {
                 let mut app = Router::new().route("/", get(handler));
@@ -462,15 +480,62 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
             &[Severity::Warn],
         ),
         (
-            "router built by a trait default method",
-            r#"trait Api { fn app(&self) -> Router { Router::new().route("/", get(handler)) } }"#,
-            &[Severity::Warn],
-        ),
-        (
             "server builder and typed routes",
             r#"async fn run(address: Address) {
                 let app = Router::new().typed_get(handler);
                 axum_server::bind(address).serve(app.into_make_service()).await;
+            }"#,
+            &[Severity::Warn],
+        ),
+        (
+            "method registered conditionally on an empty method router",
+            r#"fn app(enabled: bool) -> Router {
+                let mut methods = MethodRouter::new();
+                if enabled { methods = methods.get(handler); }
+                Router::new().route("/", methods)
+            }"#,
+            &[Severity::Warn],
+        ),
+        (
+            "method added conditionally after the layer",
+            r#"fn app(writable: bool) -> Router {
+                let mut methods = get(handler).layer(TimeoutLayer::new(LIMIT));
+                if writable { methods = methods.post(handler); }
+                Router::new().route("/", methods)
+            }"#,
+            &[Severity::Warn],
+        ),
+        (
+            "middleware that delegates to a deadline only in tests",
+            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
+            async fn limit(request: Request, next: Next) -> Response {
+                #[cfg(test)]
+                { return bounded(request, next).await; }
+                next.run(request).await
+            }
+            async fn bounded(request: Request, next: Next) -> Response {
+                tokio::time::timeout(LIMIT, next.run(request)).await.unwrap_or_else(|_| timed_out())
+            }"#,
+            &[Severity::Warn],
+        ),
+        (
+            "router name aliased in another module",
+            r#"mod outbound { type Router = SomeOtherRouter; }
+            fn app() -> axum::Router { axum::Router::new().route("/", get(handler)) }"#,
+            &[Severity::Warn],
+        ),
+        (
+            "same local alias in sibling blocks",
+            r#"fn app() -> Router {
+                let bounded = {
+                    use tower_http::timeout::TimeoutLayer as Limit;
+                    Router::new().route("/a", get(handler)).layer(Limit::new(LIMIT))
+                };
+                let unbounded = {
+                    use tower_http::timeout::RequestBodyTimeoutLayer as Limit;
+                    Router::new().route("/b", get(handler)).layer(Limit::new(LIMIT))
+                };
+                bounded.merge(unbounded)
             }"#,
             &[Severity::Warn],
         ),
@@ -552,6 +617,14 @@ fn unresolved_chains_never_claim_a_missing_timeout() -> Result<(), Box<dyn std::
             &[Severity::Info],
         ),
         (
+            "middleware that hands the request to a type in another crate",
+            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
+            async fn limit(request: Request, next: Next) -> Response {
+                sdk::Deadline::bounded(next.run(request)).await
+            }"#,
+            &[Severity::Info],
+        ),
+        (
             "middleware that hands the request to a method",
             r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
             async fn limit(limits: Limits, request: Request, next: Next) -> Response {
@@ -574,6 +647,29 @@ fn unresolved_chains_never_claim_a_missing_timeout() -> Result<(), Box<dyn std::
             "recursive builder",
             r#"fn app() -> Router { build(3, Router::new().route("/", get(handler))) }
             fn build(left: u8, app: Router) -> Router { if left == 0 { app } else { build(left - 1, app) } }"#,
+            &[Severity::Info],
+        ),
+        (
+            "router mounted as a fallback",
+            r#"fn app() -> Router {
+                let pages = Router::new().route("/page", get(handler));
+                Router::new()
+                    .route("/api", get(handler))
+                    .fallback_service(pages)
+                    .route_layer(TimeoutLayer::new(LIMIT))
+            }"#,
+            &[Severity::Info],
+        ),
+        (
+            "trait default that an implementor can replace",
+            r#"trait Api { fn app(&self) -> Router { Router::new().route("/", get(handler)) } }"#,
+            &[Severity::Info],
+        ),
+        (
+            "trait default called through its implementor",
+            r#"trait Factory { fn routes() -> Router { Router::new().route("/", get(handler)) } }
+            impl Factory for Api {}
+            fn app() -> Router { Api::routes().layer(TimeoutLayer::new(LIMIT)) }"#,
             &[Severity::Info],
         ),
         (
@@ -621,6 +717,24 @@ fn step_14(app: Router) -> Router { app.layer(TimeoutLayer::new(LIMIT)) }
         let next = step + 1;
         source.push_str(&format!(
             "fn step_{step}(app: Router) -> Router {{ step_{next}(app.clone()).merge(step_{next}(app)) }}\n"
+        ));
+    }
+    let findings = findings(&[("src/lib.rs", &source)])?;
+    assert_eq!(findings, [(Severity::Info, "src/lib.rs".to_owned(), 1)]);
+    Ok(())
+}
+
+#[test]
+fn a_long_chain_of_middleware_helpers_stays_unresolved() -> Result<(), Box<dyn std::error::Error>> {
+    let mut source =
+        r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(step_0)) }
+async fn step_1600(request: Request, next: Next) -> Response { next.run(request).await }
+"#
+        .to_owned();
+    for step in 0..1_600 {
+        let next = step + 1;
+        source.push_str(&format!(
+            "async fn step_{step}(request: Request, next: Next) -> Response {{ step_{next}(request, next).await }}\n"
         ));
     }
     let findings = findings(&[("src/lib.rs", &source)])?;

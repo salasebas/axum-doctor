@@ -11,7 +11,9 @@ use super::super::deadline::{closure_coverage, function_coverage};
 use super::super::known_calls::{
     describe, keeps_receiver, known_call, last_segment, registers_method, segments, KnownCall,
 };
-use super::super::value::{handed_over, handler_coverage, wrap, Coverage, Route, Service, Value};
+use super::super::value::{
+    cover_routes, handed_over, handler_coverage, join_routes, wrap, Coverage, Route, Service, Value,
+};
 use super::Evaluator;
 
 impl Evaluator<'_> {
@@ -20,10 +22,9 @@ impl Evaluator<'_> {
             self.visit_expr(&call.func);
             return handed_over(self.arguments(&call.args), "a call");
         };
-        let path = segments(&function.path);
         let caller = self.function();
-        let known = known_call(&self.index.canonical_path(caller, &path));
-        if let Some(id) = self.index.resolve(caller, &path) {
+        let known = known_call(&self.index.canonical_path(caller, &function.path));
+        if let Some(id) = self.index.resolve(caller, &function.path) {
             let mut args = self.arguments(&call.args);
             if self.index.functions[id].signature.receiver().is_some() && !args.is_empty() {
                 args.remove(0);
@@ -64,14 +65,18 @@ impl Evaluator<'_> {
                 wrap(args.remove(0), &Coverage::Covered)
             }
             Some(KnownCall::ServiceBuilder) => Value::Builder(Coverage::Missing),
-            Some(KnownCall::EmptyMethodRouter) => Value::Component(Coverage::Covered),
-            Some(KnownCall::MethodRouter) => Value::Component(handler_coverage(&args)),
+            Some(KnownCall::EmptyMethodRouter) => Value::MethodRouter(Vec::new()),
+            Some(KnownCall::MethodRouter) => Value::MethodRouter(vec![Route {
+                label: last_segment(&function.path),
+                span: self.span(function.span()),
+                coverage: handler_coverage(&args),
+            }]),
             Some(KnownCall::Constructor) if !args.iter().any(Value::holds_service) => {
                 Value::Component(Coverage::Missing)
             }
             Some(KnownCall::Constructor | KnownCall::Wrapper | KnownCall::MiddlewareFn) | None => {
                 self.unresolved_paths.insert(last_segment(&function.path));
-                handed_over(args, &format!("`{}`", path.join("::")))
+                handed_over(args, &format!("`{}`", segments(&function.path).join("::")))
             }
         }
     }
@@ -83,13 +88,10 @@ impl Evaluator<'_> {
     fn middleware(&self, function: Option<&Expr>) -> Value {
         let coverage = match function {
             Some(Expr::Closure(closure)) => closure_coverage(self.index, self.function(), closure),
-            Some(Expr::Path(path)) => {
-                let path = segments(&path.path);
-                match self.index.resolve(self.function(), &path) {
-                    Some(id) => function_coverage(self.index, id),
-                    None => Coverage::Unresolved(format!("`{}`", path.join("::"))),
-                }
-            }
+            Some(Expr::Path(path)) => match self.index.resolve(self.function(), &path.path) {
+                Some(id) => function_coverage(self.index, id),
+                None => Coverage::Unresolved(format!("`{}`", segments(&path.path).join("::"))),
+            },
             _ => Coverage::Unresolved("a middleware function".to_owned()),
         };
         Value::Component(coverage)
@@ -161,6 +163,7 @@ impl Evaluator<'_> {
                 },
                 _ => Value::Builder(coverage),
             },
+            Value::MethodRouter(methods) => self.method_router_method(methods, name, call),
             Value::Component(coverage) => {
                 let mut args = self.arguments(&call.args);
                 if name == "layer" && args.iter().any(Value::holds_service) {
@@ -169,14 +172,6 @@ impl Evaluator<'_> {
                 if name == "layer" || name == "route_layer" {
                     let layer = self.argument_coverage(&args, &call.args);
                     return Value::Component(coverage.max(layer));
-                }
-                if name == "merge" {
-                    return Value::Component(
-                        coverage.min(self.argument_coverage(&args, &call.args)),
-                    );
-                }
-                if registers_method(&name) {
-                    return Value::Component(coverage.min(handler_coverage(&args)));
                 }
                 if args.iter().any(Value::holds_service) {
                     return handed_over(args, &format!("`.{name}(..)`"));
@@ -187,6 +182,38 @@ impl Evaluator<'_> {
                 self.opaque_method(receiver, &name, call)
             }
         }
+    }
+
+    fn method_router_method(
+        &mut self,
+        mut methods: Vec<Route>,
+        name: String,
+        call: &ExprMethodCall,
+    ) -> Value {
+        let mut args = self.arguments(&call.args);
+        match name.as_str() {
+            "layer" | "route_layer" => {
+                let layer = self.argument_coverage(&args, &call.args);
+                cover_routes(&mut methods, &layer);
+            }
+            "merge" => match args.pop() {
+                Some(Value::MethodRouter(other)) => {
+                    join_routes(&mut methods, other, Coverage::min);
+                }
+                other => methods.push(Route {
+                    label: name,
+                    span: self.span(call.method.span()),
+                    coverage: self.argument_coverage(other.as_slice(), &call.args),
+                }),
+            },
+            _ if registers_method(&name) => methods.push(Route {
+                label: name,
+                span: self.span(call.method.span()),
+                coverage: handler_coverage(&args),
+            }),
+            _ => {}
+        }
+        Value::MethodRouter(methods)
     }
 
     fn opaque_method(&mut self, receiver: Value, name: &str, call: &ExprMethodCall) -> Value {
@@ -220,7 +247,7 @@ impl Evaluator<'_> {
         match name {
             "layer" | "route_layer" => {
                 let layer = self.layer_argument(call);
-                service.cover(&layer);
+                cover_routes(&mut service.routes, &layer);
             }
             "route" | "route_service" | "nest" | "nest_service" | "merge" | "routes" => {
                 let label = call
@@ -230,7 +257,7 @@ impl Evaluator<'_> {
                     .unwrap_or_else(|| format!(".{name}(..)"));
                 let arg = self.arguments(&call.args).pop().unwrap_or(Value::Opaque);
                 if let Value::Service(child) = arg {
-                    service.join_routes(child, Coverage::min);
+                    join_routes(&mut service.routes, child.routes, Coverage::min);
                 } else {
                     let coverage = self.argument_coverage(&[arg], &call.args);
                     service.routes.push(Route {
@@ -238,11 +265,6 @@ impl Evaluator<'_> {
                         span: self.span(call.method.span()),
                         coverage,
                     });
-                }
-            }
-            "fallback_service" => {
-                if let Some(Value::Service(child)) = self.arguments(&call.args).pop() {
-                    service.join_routes(child, Coverage::min);
                 }
             }
             _ if name.starts_with("typed_") => {

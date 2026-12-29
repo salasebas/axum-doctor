@@ -12,7 +12,7 @@ use self::model::ExtractedTopology;
 pub(crate) use self::model::FunctionSymbolKey;
 #[cfg(feature = "unstable-api")]
 pub use self::paths::canonicalize_route;
-pub(crate) use self::paths::{path_segments, route_path_literal};
+pub(crate) use self::paths::{candidate_paths, path_segments, route_path_literal};
 pub(crate) use self::symbols::FunctionSymbolIndex;
 
 /// Build an Axum route topology index from Rust syntax.
