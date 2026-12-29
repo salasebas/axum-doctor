@@ -206,7 +206,8 @@ fn a_symlinked_module_prefers_its_own_names_over_a_glob() -> TestResult {
 fn a_file_is_test_only_when_only_tests_reach_it_by_any_path() -> TestResult {
     let admin = "AXD4004 src/admin.rs:1";
     let kid = "AXD4004 src/alias/kid.rs:1";
-    let cases: [(&str, &[&str]); 3] = [
+    let cases: [(&str, &[&str]); 4] = [
+        ("#[cfg(test)] mod alias;", &[]),
         ("#[cfg(test)] mod admin; mod alias;", &[admin, kid]),
         ("mod admin; #[cfg(test)] mod alias;", &[admin]),
         ("#[cfg(test)] mod admin; #[cfg(test)] mod alias;", &[]),

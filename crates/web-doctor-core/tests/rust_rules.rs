@@ -84,7 +84,13 @@ fn masking_test_code_excludes_test_markers_inside_production_items(
     let text = "struct State { #[cfg(test)] trace: TraceLayer, pool: Pool }
                 fn add(#[cfg(test)] user: AuthUser, id: Id) { save(id); }";
     let syntax = syn::parse_file(text)?;
-    let masked = TestCode::find(&syntax).mask(text);
+    let tests = TestCode::find(&syntax);
+    let masked = tests.mask(text);
+    let function = syntax.items.last().ok_or("missing function")?;
+    assert_eq!(
+        tests.masked_source_text(function.span()).as_deref(),
+        masked.lines().last().map(str::trim_start)
+    );
     assert_eq!(
         masked.split_whitespace().collect::<Vec<_>>().join(" "),
         "struct State { , pool: Pool } fn add( , id: Id) { save(id); }"

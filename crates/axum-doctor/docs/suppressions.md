@@ -25,3 +25,7 @@ Suppress a block:
 By default, a directive without a reason triggers `AXD0006` even if the
 suppressed rule is off. When reasons are required, `AXD0007` skips directives
 without one. It reports unused directives only for enabled rules.
+
+This includes suppressions for test-only routes and binds. Once the analyzer
+excludes the test code, remove any directive that only covered those findings.
+An unused directive can fail a check run with `--fail-on warn`.

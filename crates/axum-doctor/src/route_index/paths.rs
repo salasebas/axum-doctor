@@ -1,4 +1,4 @@
-use proc_macro2::{LineColumn, Span};
+use proc_macro2::Span;
 use syn::spanned::Spanned;
 use syn::{Expr, ExprCall, ExprMethodCall, Lit, Pat, Path};
 
@@ -337,24 +337,7 @@ pub(super) fn span_start(span: Span) -> proc_macro2::LineColumn {
 }
 
 fn span_snippet(file: &SourceFile, span: Span) -> String {
-    let Some(text) = file.masked_text.as_deref() else {
-        return span.source_text().unwrap_or_default();
-    };
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let offset = |position: LineColumn| {
-        let line_start = text
-            .split_inclusive('\n')
-            .take(position.line.saturating_sub(1))
-            .map(str::len)
-            .sum::<usize>();
-        line_start
-            + text[line_start..]
-                .chars()
-                .take(position.column)
-                .map(char::len_utf8)
-                .sum::<usize>()
-    };
-    text[offset(span.start())..offset(span.end())].to_owned()
+    file.test_code.masked_source_text(span).unwrap_or_default()
 }
 
 /// Canonicalize an Axum route path for duplicate detection.

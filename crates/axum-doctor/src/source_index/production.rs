@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
+use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
+use syn::visit::Visit;
 use syn::{Expr, Token};
 use web_doctor_core::rust_rules::TestCode;
 
-use crate::model::{ModuleDeclaration, ModuleKind, SourceFile, SourceTarget, WorkspaceInfo};
+use crate::model::{SourceFile, SourceTarget, WorkspaceInfo};
 
 pub(crate) fn production_args<'a>(
     args: &'a Punctuated<Expr, Token![,]>,
@@ -36,6 +38,7 @@ pub(super) fn classify_targets(workspace: &WorkspaceInfo, files: &mut [SourceFil
         })
         .collect::<Vec<_>>();
     let mut origins = BTreeMap::new();
+    let mut tests = BTreeSet::new();
     let mut visited = BTreeSet::new();
     while let Some((file, directory, kind)) = pending.pop() {
         let kind = if file.target == SourceTarget::Test {
@@ -46,17 +49,25 @@ pub(super) fn classify_targets(workspace: &WorkspaceInfo, files: &mut [SourceFil
         if !visited.insert((file.path.as_path(), directory.clone(), kind)) {
             continue;
         }
-        let origin = origins.entry(file.path.as_path()).or_insert(kind);
-        *origin = (*origin).max(kind);
-        for module in &file.modules {
-            if module.kind != ModuleKind::FileBacked {
-                continue;
-            }
-            if let Some((child, dir)) = resolve_module(&by_path, file, &directory, module) {
+        if kind == SourceTarget::Test {
+            tests.insert((&file.package, &file.relative_path));
+        } else {
+            let origin = origins.entry(file.path.as_path()).or_insert(kind);
+            *origin = (*origin).max(kind);
+        }
+        let Some(syntax) = file.parsed() else {
+            continue;
+        };
+        let mut modules = ModuleFiles::default();
+        modules.visit_file(syntax);
+        for (inline_dir, module) in modules.declarations {
+            if let Some((child, dir)) =
+                resolve_module(&by_path, file, &directory, &inline_dir, module)
+            {
                 pending.push((
                     child,
                     dir,
-                    if module.test_only {
+                    if file.test_code.contains(module.ident.span()) {
                         SourceTarget::Test
                     } else {
                         kind
@@ -79,23 +90,61 @@ pub(super) fn classify_targets(workspace: &WorkspaceInfo, files: &mut [SourceFil
     }
 }
 
+#[derive(Default)]
+struct ModuleFiles<'ast> {
+    inline_dir: Utf8PathBuf,
+    declarations: Vec<(Utf8PathBuf, &'ast syn::ItemMod)>,
+}
+
+impl<'ast> Visit<'ast> for ModuleFiles<'ast> {
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        if module.content.is_none() {
+            self.declarations.push((self.inline_dir.clone(), module));
+            return;
+        }
+        let parent = self.inline_dir.clone();
+        self.inline_dir.push(
+            module
+                .attrs
+                .iter()
+                .find_map(path_attribute)
+                .unwrap_or_else(|| module.ident.unraw().to_string().into()),
+        );
+        syn::visit::visit_item_mod(self, module);
+        self.inline_dir = parent;
+    }
+}
+
+fn path_attribute(attr: &syn::Attribute) -> Option<Utf8PathBuf> {
+    let meta = attr.meta.require_name_value().ok()?;
+    let syn::Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Str(path),
+        ..
+    }) = &meta.value
+    else {
+        return None;
+    };
+    meta.path.is_ident("path").then(|| path.value().into())
+}
+
 fn resolve_module<'a>(
     files: &BTreeMap<&Utf8Path, &'a SourceFile>,
     file: &SourceFile,
     directory: &Utf8Path,
-    module: &ModuleDeclaration,
+    inline_dir: &Utf8Path,
+    module: &syn::ItemMod,
 ) -> Option<(&'a SourceFile, Utf8PathBuf)> {
-    let mut child = join_module_path(directory, &module.inline_dir);
-    if let Some(path) = &module.path_override {
-        let base = if module.inline_dir.as_str().is_empty() {
+    let mut child = join_module_path(directory, inline_dir);
+    if let Some(path) = module.attrs.iter().find_map(path_attribute) {
+        let base = if inline_dir.as_str().is_empty() {
             file.path.parent()?
         } else {
             &child
         };
-        let child = join_module_path(base, path);
+        let child = join_module_path(base, &path);
         return Some((*files.get(child.as_path())?, child.parent()?.to_owned()));
     }
-    child.push(module.name.strip_prefix("r#").unwrap_or(&module.name));
+    child.push(module.ident.unraw().to_string());
     let source = files
         .get(child.with_extension("rs").as_path())
         .or_else(|| files.get(child.join("mod.rs").as_path()))?;

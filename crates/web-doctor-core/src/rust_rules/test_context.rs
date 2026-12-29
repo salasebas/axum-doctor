@@ -41,26 +41,27 @@ impl TestCode {
         if self.0.is_empty() {
             return Cow::Borrowed(text);
         }
-        let mut masked = String::with_capacity(text.len());
-        let mut ranges = self.0.iter().peekable();
-        let mut position = LineColumn { line: 1, column: 0 };
-        for ch in text.chars() {
-            while ranges.peek().is_some_and(|range| range.end <= position) {
-                ranges.next();
-            }
-            if ch == '\n' {
-                masked.push(ch);
-                position.line += 1;
-                position.column = 0;
-            } else if masked.is_empty() && ch == '\u{feff}' {
-                masked.push(ch);
-            } else {
-                let excluded = ranges.peek().is_some_and(|range| range.contains(&position));
-                masked.push(if excluded && ch != '\r' { ' ' } else { ch });
-                position.column += 1;
-            }
+        Cow::Owned(mask_ranges(
+            text,
+            LineColumn { line: 1, column: 0 },
+            &self.0,
+        ))
+    }
+
+    /// Returns the span's source text with test-only syntax blanked out.
+    #[must_use]
+    pub fn masked_source_text(&self, span: Span) -> Option<String> {
+        let text = span.source_text()?;
+        if self.0.is_empty() {
+            return Some(text);
         }
-        Cow::Owned(masked)
+        let start = span.start();
+        let index = self.0.partition_point(|range| range.end <= start);
+        let ranges = &self.0[index..];
+        if ranges.first().is_some_and(|range| range.start < span.end()) {
+            return Some(mask_ranges(&text, start, ranges));
+        }
+        Some(text)
     }
 
     fn skip_or(&mut self, test_only: bool, node: &impl Spanned, visit: impl FnOnce(&mut Self)) {
@@ -71,6 +72,28 @@ impl TestCode {
             visit(self);
         }
     }
+}
+
+fn mask_ranges(text: &str, mut position: LineColumn, ranges: &[Range<LineColumn>]) -> String {
+    let mut masked = String::with_capacity(text.len());
+    let mut ranges = ranges.iter().peekable();
+    for ch in text.chars() {
+        while ranges.peek().is_some_and(|range| range.end <= position) {
+            ranges.next();
+        }
+        if ch == '\n' {
+            masked.push(ch);
+            position.line += 1;
+            position.column = 0;
+        } else if masked.is_empty() && ch == '\u{feff}' {
+            masked.push(ch);
+        } else {
+            let excluded = ranges.peek().is_some_and(|range| range.contains(&position));
+            masked.push(if excluded && ch != '\r' { ' ' } else { ch });
+            position.column += 1;
+        }
+    }
+    masked
 }
 
 impl<'ast> Visit<'ast> for TestCode {

@@ -5,7 +5,6 @@ use std::rc::Rc;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use proc_macro2::Span;
-use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::UseTree;
@@ -74,7 +73,6 @@ pub(super) fn read_source_views(
                         test_code: &test_code,
                         relative_path: relative_path.to_owned(),
                         module_path: module_path.clone(),
-                        inline_dir: Utf8PathBuf::new(),
                         facts: SourceFacts::default(),
                     };
                     collector.visit_file(file);
@@ -126,7 +124,6 @@ struct SourceCollector<'a> {
     test_code: &'a TestCode,
     relative_path: Utf8PathBuf,
     module_path: Vec<String>,
-    inline_dir: Utf8PathBuf,
     facts: SourceFacts,
 }
 
@@ -200,12 +197,9 @@ impl<'ast> Visit<'ast> for SourceCollector<'_> {
         let mut module_path = self.module_path.clone();
         module_path.push(module.ident.to_string());
         let start = span_start(module.span());
-        let path_override = module.attrs.iter().find_map(path_attribute);
         self.facts.modules.push(ModuleDeclaration {
             visibility: Visibility::new(&module.vis, &self.module_path),
             test_only: self.test_code.contains(module.ident.span()),
-            inline_dir: self.inline_dir.clone(),
-            path_override: path_override.clone(),
             name: module.ident.to_string(),
             module_path: module_path.clone(),
             kind: if module.content.is_some() {
@@ -224,28 +218,12 @@ impl<'ast> Visit<'ast> for SourceCollector<'_> {
             return;
         };
 
-        let parent_dir = self.inline_dir.clone();
-        self.inline_dir
-            .push(path_override.unwrap_or_else(|| module.ident.unraw().to_string().into()));
         self.module_path.push(module.ident.to_string());
         for item in items {
             self.visit_item(item);
         }
         self.module_path.pop();
-        self.inline_dir = parent_dir;
     }
-}
-
-fn path_attribute(attr: &syn::Attribute) -> Option<Utf8PathBuf> {
-    let meta = attr.meta.require_name_value().ok()?;
-    let syn::Expr::Lit(syn::ExprLit {
-        lit: syn::Lit::Str(path),
-        ..
-    }) = &meta.value
-    else {
-        return None;
-    };
-    meta.path.is_ident("path").then(|| path.value().into())
 }
 
 pub(crate) fn imports_of(
