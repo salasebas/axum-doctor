@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD2010",
+      "file_suffix": "src/lib.rs",
+      "line": 17
+    },
+    {
+      "id": "AXD3004",
+      "severity": "warn",
+      "file_suffix": "src/lib.rs",
+      "line": 14
+    },
+    {
+      "id": "AXD3004",
+      "severity": "info",
+      "file_suffix": "src/lib.rs",
+      "line": 22,
+      "message_contains": "could not be confirmed"
+    }
+  ],
+  "allow_extra_diagnostics": false
+}

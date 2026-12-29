@@ -1,16 +1,16 @@
 use crate::config::DoctorConfig;
-use crate::model::ProjectSnapshot;
+use crate::rules::RuleProject;
 
 pub(crate) use web_doctor_core::RuleMetadataSpec;
 
 pub(crate) type RuleMetadata = web_doctor_core::RuleMetadata<RuleExecutionMode>;
-pub(crate) type RuleContext<'a> = web_doctor_core::RuleContext<'a, ProjectSnapshot, DoctorConfig>;
+pub(crate) type RuleContext<'a> = web_doctor_core::RuleContext<'a, RuleProject, DoctorConfig>;
 pub(crate) type RuleCheck =
-    web_doctor_core::RuleCheck<ProjectSnapshot, DoctorConfig, RuleExecutionMode>;
+    web_doctor_core::RuleCheck<RuleProject, DoctorConfig, RuleExecutionMode>;
 pub(crate) type RuleDefinition =
-    web_doctor_core::RuleDefinition<ProjectSnapshot, DoctorConfig, RuleExecutionMode>;
+    web_doctor_core::RuleDefinition<RuleProject, DoctorConfig, RuleExecutionMode>;
 pub(crate) type RuleRegistry =
-    web_doctor_core::RuleRegistry<ProjectSnapshot, DoctorConfig, RuleExecutionMode>;
+    web_doctor_core::RuleRegistry<RuleProject, DoctorConfig, RuleExecutionMode>;
 
 const DOCS_REPOSITORY_ROOT: &str = concat!(
     env!("CARGO_PKG_REPOSITORY"),

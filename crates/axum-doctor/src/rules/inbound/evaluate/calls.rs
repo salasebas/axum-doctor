@@ -7,12 +7,13 @@ use syn::{Expr, ExprCall, ExprMethodCall, Token};
 use crate::model::SourceSpan;
 use crate::route_index::route_path_literal;
 
+use super::super::body::{Method, Policy};
 use super::super::deadline::{closure_coverage, function_coverage};
 use super::super::known_calls::{
     describe, keeps_receiver, known_call, last_segment, registers_method, segments, KnownCall,
 };
 use super::super::value::{
-    cover_routes, handed_over, join_routes, wrap, Coverage, Route, Service, Value,
+    cover_routes, handed_over, join_routes, wrap, Coverage, Join, Layer, Route, Service, Value,
 };
 use super::super::wait::handler_wait;
 use super::Evaluator;
@@ -32,17 +33,18 @@ impl Evaluator<'_> {
                 args.remove(0);
             }
             return match self.invoke(id, args) {
-                Value::Opaque if known == Some(KnownCall::Constructor) => {
-                    Value::Component(Coverage::Missing)
-                }
+                Value::Opaque if known == Some(KnownCall::Constructor) => Value::Component(Layer {
+                    timeout: Coverage::Missing,
+                    body: Policy::constructor(&path),
+                }),
                 value => value,
             };
         }
 
-        if known == Some(KnownCall::MiddlewareFn) {
-            return self.middleware(call.args.last());
-        }
-        let mut args = self.arguments(&call.args);
+        let mut args = match known {
+            Some(KnownCall::MiddlewareFn | KnownCall::MethodRouter) => Vec::new(),
+            _ => self.arguments(&call.args),
+        };
         match known {
             Some(KnownCall::Router) => Value::Service(Service {
                 package: caller.file.package.clone(),
@@ -59,33 +61,34 @@ impl Evaluator<'_> {
             Some(KnownCall::Drop) => Value::Opaque,
             Some(KnownCall::Wrapper) if args.len() == 1 => args.remove(0),
             Some(KnownCall::OptionalLayer) => {
-                Value::Component(self.argument_coverage(&args, &call.args))
+                let mut layer = self.layer(&args, &call.args);
+                layer.body = layer.body.join(Policy::INHERITED);
+                Value::Component(layer)
             }
-            Some(KnownCall::TimeoutLayer) => Value::Component(Coverage::Covered),
+            Some(KnownCall::TimeoutLayer) => Value::Component(Layer::timeout(Coverage::Covered)),
             Some(KnownCall::TimeoutService) => {
                 if args.is_empty() {
                     return Value::Opaque;
                 }
-                wrap(args.remove(0), &Coverage::Covered)
+                wrap(args.remove(0), &Layer::timeout(Coverage::Covered))
             }
-            Some(KnownCall::ServiceBuilder) => Value::Builder(Coverage::Missing),
+            Some(KnownCall::ServiceBuilder) => Value::Builder(Layer::timeout(Coverage::Missing)),
             Some(KnownCall::EmptyMethodRouter) => Value::MethodRouter(Vec::new()),
-            Some(KnownCall::MethodRouter) => Value::MethodRouter(
-                self.registration(
-                    path.last().cloned().unwrap_or_default(),
-                    function.span(),
-                    &args,
-                    &call.args,
-                )
-                .into_iter()
-                .collect(),
-            ),
+            Some(KnownCall::MiddlewareFn) => self.middleware(call.args.last()),
+            Some(KnownCall::MethodRouter) => Value::MethodRouter(vec![self.handler_route(
+                path.last().cloned().unwrap_or_default(),
+                function.span(),
+                &call.args,
+            )]),
             Some(KnownCall::Constructor) if !args.iter().any(Value::holds_service) => {
                 self.indirect_call(&function.path);
                 self.unresolved_method(last_segment(&function.path));
-                Value::Component(Coverage::Missing)
+                Value::Component(Layer {
+                    timeout: Coverage::Missing,
+                    body: Policy::constructor(&path),
+                })
             }
-            Some(KnownCall::Constructor | KnownCall::Wrapper | KnownCall::MiddlewareFn) | None => {
+            Some(KnownCall::Constructor | KnownCall::Wrapper) | None => {
                 self.indirect_call(&function.path);
                 handed_over(args, &format!("`{}`", segments(&function.path).join("::")))
             }
@@ -105,7 +108,7 @@ impl Evaluator<'_> {
             },
             _ => Coverage::Unresolved("a middleware function".to_owned()),
         };
-        Value::Component(coverage)
+        Value::Component(Layer::timeout(coverage))
     }
 
     pub(super) fn method_chain(&mut self, expr: &Expr) -> Value {
@@ -161,34 +164,45 @@ impl Evaluator<'_> {
         }
         match receiver {
             Value::Service(service) => self.service_method(service, &name, call),
-            Value::Builder(coverage) => match name.as_str() {
-                "timeout" => Value::Builder(Coverage::Covered),
+            Value::Builder(stack) => match name.as_str() {
+                "timeout" => Value::Builder(Layer {
+                    timeout: Coverage::Covered,
+                    ..stack
+                }),
+                "request_body_limit" => Value::Builder(Layer {
+                    body: Policy::CAPPED,
+                    ..stack
+                }),
                 "layer" | "option_layer" | "layer_fn" => {
-                    Value::Builder(coverage.max(self.layer_argument(call)))
+                    let mut layer = self.layer_argument(call);
+                    if name == "option_layer" {
+                        layer.body = layer.body.join(Policy::INHERITED);
+                    }
+                    Value::Builder(stack.outside(layer))
                 }
                 "service" => match self.arguments(&call.args).pop() {
-                    Some(inner) if inner.holds_service() => wrap(inner, &coverage),
-                    inner => Value::Component(
-                        coverage.max(self.argument_coverage(inner.as_slice(), &call.args)),
-                    ),
+                    Some(inner) if inner.holds_service() => wrap(inner, &stack),
+                    inner => {
+                        Value::Component(stack.outside(self.layer(inner.as_slice(), &call.args)))
+                    }
                 },
-                _ => Value::Builder(coverage),
+                _ => Value::Builder(stack),
             },
             Value::MethodRouter(methods) => self.method_router_method(methods, name, call),
-            Value::Component(coverage) => {
+            Value::Component(component) => {
                 self.unresolved_method(name.clone());
                 let mut args = self.arguments(&call.args);
                 if name == "layer" && args.first().is_some_and(Value::holds_service) {
-                    return wrap(args.remove(0), &coverage);
+                    return wrap(args.remove(0), &component);
                 }
                 if name == "layer" || name == "route_layer" {
-                    let layer = self.argument_coverage(&args, &call.args);
-                    return Value::Component(coverage.max(layer));
+                    let layer = self.layer(&args, &call.args);
+                    return Value::Component(layer.outside(component));
                 }
                 if args.iter().any(Value::holds_service) {
                     return handed_over(args, &format!("`.{name}(..)`"));
                 }
-                Value::Component(coverage)
+                Value::Component(component)
             }
             Value::Opaque | Value::Moved | Value::Tuple(_) => {
                 self.opaque_method(receiver, &name, call)
@@ -202,20 +216,27 @@ impl Evaluator<'_> {
         name: String,
         call: &ExprMethodCall,
     ) -> Value {
+        if registers_method(&name) {
+            methods.push(self.handler_route(name, call.method.span(), &call.args));
+            return Value::MethodRouter(methods);
+        }
         let mut args = self.arguments(&call.args);
         match name.as_str() {
             "layer" | "route_layer" => {
-                let layer = self.argument_coverage(&args, &call.args);
+                let layer = self.layer(&args, &call.args);
                 cover_routes(&mut methods, &layer);
             }
-            "merge" => {
-                if let Some(Value::MethodRouter(other)) = args.pop() {
-                    join_routes(&mut methods, other, Coverage::min);
+            "merge" => match args.pop() {
+                Some(Value::MethodRouter(other)) => {
+                    join_routes(&mut methods, other, Join::Exposures);
                 }
-            }
-            _ if registers_method(&name) => {
-                methods.extend(self.registration(name, call.method.span(), &args, &call.args))
-            }
+                other => methods.push(self.unresolved_route(
+                    name,
+                    call.method.span(),
+                    other.as_ref(),
+                    "unresolved method router",
+                )),
+            },
             _ => {}
         }
         Value::MethodRouter(methods)
@@ -241,7 +262,10 @@ impl Evaluator<'_> {
             "layer" if !args.iter().any(Value::holds_service) => {
                 match self.argument_coverage(&args, &call.args) {
                     Coverage::Missing => Value::Opaque,
-                    coverage => Value::Component(coverage),
+                    timeout => Value::Component(Layer {
+                        timeout,
+                        body: Policy::UNKNOWN,
+                    }),
                 }
             }
             _ => {
@@ -267,7 +291,7 @@ impl Evaluator<'_> {
                 let arg = self.arguments(&call.args).pop().unwrap_or(Value::Opaque);
                 match arg {
                     Value::Service(child) => {
-                        join_routes(&mut service.routes, child.routes, Coverage::min)
+                        join_routes(&mut service.routes, child.routes, Join::Exposures)
                     }
                     Value::MethodRouter(methods) => {
                         let span = self.span(call.method.span());
@@ -277,20 +301,22 @@ impl Evaluator<'_> {
                             service.routes.push(route);
                         }
                     }
-                    _ => {}
+                    _ => service.routes.push(self.unresolved_route(
+                        label,
+                        call.method.span(),
+                        Some(&arg),
+                        "unresolved route service",
+                    )),
                 }
             }
             _ if name.starts_with("typed_") => {
-                let handlers = self.arguments(&call.args);
-                if let Some(mut route) = self.registration(
+                let mut route = self.handler_route(
                     name.trim_start_matches("typed_").to_owned(),
                     call.method.span(),
-                    &handlers,
                     &call.args,
-                ) {
-                    route.label = format!(".{name}(..)");
-                    service.routes.push(route);
-                }
+                );
+                route.label = format!(".{name}(..)");
+                service.routes.push(route);
             }
             _ => {
                 let mut values = self.arguments(&call.args);
@@ -301,9 +327,16 @@ impl Evaluator<'_> {
         Value::Service(service)
     }
 
-    fn layer_argument(&mut self, call: &ExprMethodCall) -> Coverage {
+    fn layer_argument(&mut self, call: &ExprMethodCall) -> Layer {
         let args = self.arguments(&call.args);
-        self.argument_coverage(&args, &call.args)
+        self.layer(&args, &call.args)
+    }
+
+    fn layer(&self, values: &[Value], args: &Punctuated<Expr, Token![,]>) -> Layer {
+        Layer {
+            timeout: self.argument_coverage(values, args),
+            body: values.last().map_or(Policy::UNKNOWN, Value::body_policy),
+        }
     }
 
     fn argument_coverage(&self, values: &[Value], args: &Punctuated<Expr, Token![,]>) -> Coverage {
@@ -313,28 +346,52 @@ impl Evaluator<'_> {
             .unwrap_or_else(|| self.unknown_argument(args))
     }
 
-    fn registration(
-        &self,
-        method: String,
+    fn handler_route(
+        &mut self,
+        name: String,
         span: Span,
-        values: &[Value],
         args: &Punctuated<Expr, Token![,]>,
-    ) -> Option<Route> {
-        if method.ends_with("_service") {
-            return None;
-        }
-        let verb = if method == "on"
+    ) -> Route {
+        let name = if name == "on"
             && matches!(args.first(), Some(Expr::Path(filter)) if last_segment(&filter.path) == "GET")
         {
-            "get"
+            "get".to_owned()
         } else {
-            &method
+            name
         };
-        let coverage = values
-            .last()
-            .and_then(Value::coverage)
-            .unwrap_or(Coverage::Missing);
-        self.handler_route(verb, span, args.last()?, coverage)
+        let mut arguments = args.iter();
+        let mut handler = arguments.next_back();
+        for argument in arguments {
+            self.eval(argument);
+        }
+        let mut layers = Layer::timeout(Coverage::Missing);
+        while let Some(Expr::MethodCall(call)) = handler {
+            match call.method.to_string().as_str() {
+                "layer" => layers = layers.outside(self.layer_argument(call)),
+                "with_state" | "clone" => {
+                    for arg in &call.args {
+                        self.visit_expr(arg);
+                    }
+                }
+                _ => break,
+            }
+            handler = Some(&call.receiver);
+        }
+        let value = match handler {
+            Some(expr @ Expr::Path(_)) if self.peek(expr).is_some() => {
+                handler = None;
+                self.eval(expr)
+            }
+            Some(Expr::Path(_)) | None => Value::Opaque,
+            Some(expr) => self.eval(expr),
+        };
+        if let Value::Component(_) | Value::MethodRouter(_) = value {
+            layers.body = layers.body.outside(value.body_policy());
+        }
+        if let Some(coverage) = value.coverage() {
+            layers.timeout = layers.timeout.max(coverage);
+        }
+        self.registration(name, span, handler, layers)
     }
 
     pub(super) fn routes_macro(&self, item: &syn::Macro) -> Value {
@@ -343,29 +400,63 @@ impl Evaluator<'_> {
         };
         Value::MethodRouter(
             args.iter()
-                .filter_map(|arg| self.handler_route("routes", arg.span(), arg, Coverage::Missing))
+                .map(|arg| {
+                    self.registration(
+                        "routes".into(),
+                        arg.span(),
+                        Some(arg),
+                        Layer::timeout(Coverage::Missing),
+                    )
+                })
                 .collect(),
         )
     }
 
-    fn handler_route(
+    fn registration(
         &self,
-        method: &str,
+        name: String,
         span: Span,
-        handler: &Expr,
-        coverage: Coverage,
-    ) -> Option<Route> {
-        let wait = handler_wait(self.index, self.function(), handler, method, |name| {
-            self.frame.scope.iter().any(|(binding, _)| binding == name)
-        })?;
-        Some(Route {
-            label: method.to_owned(),
+        handler: Option<&Expr>,
+        layers: Layer,
+    ) -> Route {
+        let wait = handler
+            .filter(|_| !name.ends_with("_service"))
+            .and_then(|expr| {
+                handler_wait(self.index, self.function(), expr, &name, |name| {
+                    self.frame.scope.iter().any(|(binding, _)| binding == name)
+                })
+            });
+        let method = Method::handler(self.index, self.function(), &name, handler, layers.body);
+        Route {
+            label: name,
             factories: Default::default(),
             registration: (self.frame.function, span.start()),
             span: self.span(span),
             wait,
-            coverage,
-        })
+            coverage: layers.timeout,
+            methods: vec![method],
+        }
+    }
+
+    fn unresolved_route(
+        &self,
+        label: String,
+        span: Span,
+        value: Option<&Value>,
+        reason: &str,
+    ) -> Route {
+        Route {
+            label,
+            factories: Default::default(),
+            registration: (self.frame.function, span.start()),
+            span: self.span(span),
+            wait: None,
+            coverage: Coverage::Missing,
+            methods: vec![Method::unresolved(
+                reason,
+                value.map_or(Policy::UNKNOWN, Value::body_policy),
+            )],
+        }
     }
 
     fn unknown_argument(&self, args: &Punctuated<Expr, Token![,]>) -> Coverage {

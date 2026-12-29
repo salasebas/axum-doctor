@@ -5,7 +5,10 @@ use std::ops::Range;
 use proc_macro2::LineColumn;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{Block, ImplItem, Item, ItemFn, Path, Signature, TraitItem, Type};
+use syn::{
+    Block, GenericArgument, GenericParam, Generics, ImplItem, Item, ItemFn, Path, PathArguments,
+    Signature, TraitItem, Type,
+};
 use web_doctor_core::rust_rules::is_test_only;
 
 use crate::model::{ProjectSnapshot, SourceFile, UseImport};
@@ -50,12 +53,18 @@ struct LocalImport {
     import: UseImport,
 }
 
+enum ExtractorKind {
+    PartsOnly,
+    MayReadBody,
+}
+
 pub(super) struct FunctionIndex<'p> {
     pub(super) functions: Vec<Function<'p>>,
     symbols: FunctionSymbolIndex,
     free: BTreeMap<FunctionSymbolKey, usize>,
     methods: BTreeMap<(&'p str, String, String), Vec<usize>>,
     type_aliases: BTreeMap<(&'p str, Vec<String>), Vec<Vec<String>>>,
+    extractors: BTreeMap<(&'p str, Vec<String>), ExtractorKind>,
     names: BTreeSet<String>,
 }
 
@@ -78,6 +87,7 @@ impl<'p> FunctionIndex<'p> {
             free: BTreeMap::new(),
             methods: BTreeMap::new(),
             type_aliases: BTreeMap::new(),
+            extractors: BTreeMap::new(),
             names: BTreeSet::new(),
         };
         let sources = target_files(project)
@@ -152,6 +162,7 @@ impl<'p> FunctionIndex<'p> {
                             .and_then(|package| exports.get(package))
                             .is_some_and(|library| library.contains(path))
                     });
+                    self.index_extractor(file, module, item, owner);
                     let Some(owner) = owner.path.segments.last() else {
                         continue;
                     };
@@ -196,12 +207,7 @@ impl<'p> FunctionIndex<'p> {
                     if let Type::Path(target) = item.ty.as_ref() {
                         let mut alias = module.clone();
                         alias.push(item.ident.to_string());
-                        let path = segments(&target.path);
-                        let import = module_imports(file, module, &path).next();
-                        let target = match import {
-                            Some(import) => imported_path(import, &path),
-                            None => path,
-                        };
+                        let target = module_path(file, module, &target.path);
                         self.type_aliases
                             .entry((&file.package, alias))
                             .or_default()
@@ -268,6 +274,52 @@ impl<'p> FunctionIndex<'p> {
         let name = path.get_ident()?.to_string();
         self.enclosing_scopes(caller)
             .find_map(|scope| scope.nested.get(&name).copied())
+    }
+
+    fn index_extractor(
+        &mut self,
+        file: &'p SourceFile,
+        module: &[String],
+        item: &syn::ItemImpl,
+        owner: &syn::TypePath,
+    ) {
+        let Some((None, trait_path, _)) = &item.trait_ else {
+            return;
+        };
+        if owner.qself.is_some() {
+            return;
+        }
+        let path = module_path(file, module, trait_path).join("::");
+        let kind = match path.trim_start_matches("::") {
+            "axum::extract::FromRequest" | "axum_core::extract::FromRequest" => {
+                ExtractorKind::MayReadBody
+            }
+            "axum::extract::FromRequestParts" | "axum_core::extract::FromRequestParts"
+                if unspecialized_owner(&owner.path, &item.generics) =>
+            {
+                ExtractorKind::PartsOnly
+            }
+            _ => return,
+        };
+        let target = module_path(file, module, &owner.path);
+        if let Some(target) = candidate_paths(module, &target).into_iter().next() {
+            let key = (file.package.as_str(), target);
+            match kind {
+                ExtractorKind::PartsOnly => {
+                    self.extractors.entry(key).or_insert(kind);
+                }
+                ExtractorKind::MayReadBody => {
+                    self.extractors.insert(key, kind);
+                }
+            }
+        }
+    }
+
+    pub(super) fn is_parts_extractor(&self, scope: &Function<'_>, path: &[String]) -> bool {
+        let kind = candidate_paths(&scope.module, path)
+            .into_iter()
+            .find_map(|path| self.extractors.get(&(scope.file.package.as_str(), path)));
+        matches!(kind, Some(ExtractorKind::PartsOnly))
     }
 
     pub(super) fn resolve(&self, caller: &Function<'p>, path: &Path) -> Option<usize> {
@@ -407,6 +459,38 @@ impl<'p> FunctionIndex<'p> {
             [id] => Some(*id),
             _ => None,
         }
+    }
+}
+
+fn unspecialized_owner(path: &Path, generics: &Generics) -> bool {
+    let mut seen = BTreeSet::new();
+    path.segments.iter().all(|part| match &part.arguments {
+        PathArguments::None => true,
+        PathArguments::Parenthesized(_) => false,
+        PathArguments::AngleBracketed(args) => args.args.iter().all(|arg| {
+            let parameter = generics.params.iter().position(|param| match (arg, param) {
+                (GenericArgument::Lifetime(arg), GenericParam::Lifetime(param)) => {
+                    arg.ident == param.lifetime.ident
+                }
+                (GenericArgument::Type(Type::Path(arg)), GenericParam::Type(param)) => {
+                    arg.qself.is_none() && arg.path.is_ident(&param.ident)
+                }
+                (GenericArgument::Type(Type::Path(arg)), GenericParam::Const(param)) => {
+                    arg.qself.is_none() && arg.path.is_ident(&param.ident)
+                }
+                _ => false,
+            });
+            parameter.is_some_and(|index| seen.insert(index))
+        }),
+    })
+}
+
+fn module_path(file: &SourceFile, module: &[String], path: &Path) -> Vec<String> {
+    let path = segments(path);
+    let import = module_imports(file, module, &path).next();
+    match import {
+        Some(import) => imported_path(import, &path),
+        None => path,
     }
 }
 

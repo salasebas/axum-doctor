@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use super::body::{Method, Policy};
 use crate::model::SourceSpan;
 
 use super::wait::Wait;
@@ -17,8 +18,9 @@ pub(in crate::rules) struct Route {
     pub(in crate::rules) span: SourceSpan,
     pub(super) factories: BTreeSet<usize>,
     pub(super) registration: (usize, proc_macro2::LineColumn),
-    pub(in crate::rules) wait: Wait,
+    pub(in crate::rules) wait: Option<Wait>,
     pub(in crate::rules) coverage: Coverage,
+    pub(in crate::rules) methods: Vec<Method>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,19 +31,52 @@ pub(in crate::rules) struct Service {
     pub(super) handed_over: bool,
 }
 
-pub(super) fn cover_routes(routes: &mut [Route], layer: &Coverage) {
-    for route in routes {
-        if route.coverage < *layer {
-            route.coverage = layer.clone();
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Layer {
+    pub(super) timeout: Coverage,
+    pub(super) body: Policy,
+}
+
+impl Layer {
+    pub(super) fn timeout(timeout: Coverage) -> Self {
+        Self {
+            timeout,
+            body: Policy::INHERITED,
+        }
+    }
+
+    pub(super) fn outside(self, inner: Self) -> Self {
+        Self {
+            timeout: self.timeout.max(inner.timeout),
+            body: self.body.outside(inner.body),
+        }
+    }
+
+    fn join(self, other: Self) -> Self {
+        Self {
+            timeout: self.timeout.max(other.timeout),
+            body: self.body.join(other.body),
         }
     }
 }
 
-pub(super) fn join_routes(
-    routes: &mut Vec<Route>,
-    other: Vec<Route>,
-    pick: fn(Coverage, Coverage) -> Coverage,
-) {
+pub(super) fn cover_routes(routes: &mut [Route], layer: &Layer) {
+    for route in routes {
+        if route.coverage < layer.timeout {
+            route.coverage = layer.timeout.clone();
+        }
+        for method in &mut route.methods {
+            method.policy = layer.body.outside(method.policy);
+        }
+    }
+}
+
+pub(super) enum Join {
+    Branches,
+    Exposures,
+}
+
+pub(super) fn join_routes(routes: &mut Vec<Route>, other: Vec<Route>, join: Join) {
     for route in other {
         let known = routes.iter_mut().find(|known| {
             known.span == route.span
@@ -51,11 +86,41 @@ pub(super) fn join_routes(
         });
         if let Some(known) = known {
             known.factories.extend(route.factories);
-            known.coverage = pick(known.coverage.clone(), route.coverage);
+            match join {
+                Join::Branches => {
+                    known.coverage = known.coverage.clone().max(route.coverage);
+                    join_branch_methods(&mut known.methods, route.methods);
+                }
+                Join::Exposures => {
+                    known.coverage = known.coverage.clone().min(route.coverage);
+                    for method in route.methods {
+                        if !known.methods.contains(&method) {
+                            known.methods.push(method);
+                        }
+                    }
+                }
+            }
         } else {
             routes.push(route);
         }
     }
+}
+
+fn join_branch_methods(methods: &mut Vec<Method>, mut incoming: Vec<Method>) {
+    let mut unmatched = Vec::new();
+    for existing in methods.iter_mut() {
+        if let Some(i) = incoming.iter().position(|m| m == existing) {
+            incoming.remove(i);
+        } else {
+            unmatched.push(existing);
+        }
+    }
+    for existing in unmatched {
+        if let Some(i) = incoming.iter().position(|m| m.name == existing.name) {
+            existing.join(incoming.remove(i));
+        }
+    }
+    methods.extend(incoming);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,8 +129,8 @@ pub(super) enum Value {
     Moved,
     Service(Service),
     MethodRouter(Vec<Route>),
-    Builder(Coverage),
-    Component(Coverage),
+    Builder(Layer),
+    Component(Layer),
     Tuple(Vec<Value>),
 }
 
@@ -91,31 +156,40 @@ impl Value {
             (Self::Moved, _) | (_, Self::Moved) => Self::Moved,
             (Self::Service(mut left), Self::Service(right)) => {
                 left.handed_over |= right.handed_over;
-                join_routes(&mut left.routes, right.routes, Coverage::max);
+                join_routes(&mut left.routes, right.routes, Join::Branches);
                 Self::Service(left)
             }
             (Self::MethodRouter(mut left), Self::MethodRouter(right)) => {
-                join_routes(&mut left, right, Coverage::max);
+                join_routes(&mut left, right, Join::Branches);
                 Self::MethodRouter(left)
             }
             (service @ Self::Service(_), _) | (_, service @ Self::Service(_)) => service,
-            (Self::Builder(left), Self::Builder(right)) => Self::Builder(left.max(right)),
-            (Self::Component(left), Self::Component(right)) => Self::Component(left.max(right)),
+            (Self::Builder(left), Self::Builder(right)) => Self::Builder(left.join(right)),
+            (Self::Component(left), Self::Component(right)) => Self::Component(left.join(right)),
+            (Self::Opaque, mut value) | (mut value, Self::Opaque) => {
+                if let Self::Component(layer) | Self::Builder(layer) = &mut value {
+                    layer.body = Policy::UNKNOWN;
+                }
+                value
+            }
             (Self::Tuple(left), Self::Tuple(right)) if left.len() == right.len() => Self::Tuple(
                 left.into_iter()
                     .zip(right)
                     .map(|(left, right)| left.join(right))
                     .collect(),
             ),
-            (Self::Opaque, value) | (value, _) => value,
+            (value, _) => value,
         }
     }
 
     pub(super) fn unresolved(mut self, reason: &str) -> Self {
-        let coverage = Coverage::Unresolved(reason.to_owned());
+        let layer = Layer {
+            timeout: Coverage::Unresolved(reason.to_owned()),
+            body: Policy::UNKNOWN,
+        };
         match &mut self {
-            Self::Service(service) => cover_routes(&mut service.routes, &coverage),
-            Self::MethodRouter(methods) => cover_routes(methods, &coverage),
+            Self::Service(service) => cover_routes(&mut service.routes, &layer),
+            Self::MethodRouter(methods) => cover_routes(methods, &layer),
             Self::Tuple(values) => {
                 for value in values {
                     *value = std::mem::replace(value, Self::Opaque).unresolved(reason);
@@ -134,9 +208,26 @@ impl Value {
         }
     }
 
+    pub(super) fn body_policy(&self) -> Policy {
+        match self {
+            Self::Builder(layer) | Self::Component(layer) => layer.body,
+            Self::MethodRouter(routes) => routes
+                .iter()
+                .flat_map(|route| &route.methods)
+                .map(|method| method.policy)
+                .reduce(Policy::join)
+                .unwrap_or(Policy::UNKNOWN),
+            Self::Tuple(values) => values
+                .iter()
+                .map(Self::body_policy)
+                .fold(Policy::INHERITED, Policy::outside),
+            _ => Policy::UNKNOWN,
+        }
+    }
+
     pub(super) fn coverage(&self) -> Option<Coverage> {
         match self {
-            Self::Builder(coverage) | Self::Component(coverage) => Some(coverage.clone()),
+            Self::Builder(layer) | Self::Component(layer) => Some(layer.timeout.clone()),
             Self::Tuple(values) => values
                 .iter()
                 .map(Self::coverage)
@@ -146,7 +237,7 @@ impl Value {
     }
 }
 
-pub(super) fn wrap(inner: Value, layer: &Coverage) -> Value {
+pub(super) fn wrap(inner: Value, layer: &Layer) -> Value {
     match inner {
         Value::Service(mut service) => {
             cover_routes(&mut service.routes, layer);

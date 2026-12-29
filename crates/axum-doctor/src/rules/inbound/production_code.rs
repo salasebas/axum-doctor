@@ -26,7 +26,7 @@ pub(super) fn is_test_statement(statement: &Stmt) -> bool {
 macro_rules! visit_production_code {
     ($ast:lifetime) => {
         fn visit_stmt(&mut self, statement: &$ast syn::Stmt) {
-            if !$crate::rules::request_timeout::production_code::is_test_statement(statement) {
+            if !$crate::rules::inbound::production_code::is_test_statement(statement) {
                 syn::visit::visit_stmt(self, statement);
             }
         }
