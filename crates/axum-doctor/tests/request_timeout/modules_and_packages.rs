@@ -1,0 +1,322 @@
+use std::fs;
+
+use axum_doctor::Severity;
+
+use super::{assert_severities, findings, scan, write_package};
+
+#[test]
+fn callers_in_other_targets_and_packages_cover_a_factory() -> Result<(), Box<dyn std::error::Error>>
+{
+    let router = "use axum::{routing::get, Router};
+        pub fn router() -> Router { Router::new().route(\"/\", get(handler)) }
+        async fn handler() {}";
+    let main = "fn main() {
+            let app = api::router().layer(tower_http::timeout::TimeoutLayer::new(LIMIT));
+            serve(listener, app);
+        }";
+
+    let temp = tempfile::tempdir()?;
+    write_package(
+        temp.path(),
+        "api",
+        "",
+        &[("src/lib.rs", router), ("src/main.rs", main)],
+    )?;
+    assert_eq!(scan(temp.path())?, []);
+
+    let temp = tempfile::tempdir()?;
+    fs::write(
+        temp.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"api\", \"server\"]\nresolver = \"2\"\n",
+    )?;
+    write_package(
+        &temp.path().join("api"),
+        "api",
+        "",
+        &[("src/lib.rs", router)],
+    )?;
+    write_package(
+        &temp.path().join("server"),
+        "server",
+        "api = { path = \"../api\" }\n",
+        &[("src/main.rs", main)],
+    )?;
+    assert_eq!(scan(temp.path())?, []);
+    Ok(())
+}
+
+const LAYERS: &str = "mod layers {
+    pub async fn bounded(request: Request, next: Next) -> Response {
+        tokio::time::timeout(LIMIT, next.run(request)).await.unwrap_or_else(|_| timed_out())
+    }
+    pub async fn logged(request: Request, next: Next) -> Response { next.run(request).await }
+}
+mod quiet { pub async fn bounded(request: Request, next: Next) -> Response { next.run(request).await } }";
+
+#[test]
+fn middleware_reached_through_a_module_reexport_is_inspected(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let unresolved: &[Severity] = &[Severity::Info];
+    let reexports = [
+        (
+            "renamed module",
+            "mod http { pub use super::layers as server; }",
+            "http::server::bounded",
+            &[] as &[Severity],
+        ),
+        (
+            "renamed module without a timeout",
+            "mod http { pub use super::layers as server; }",
+            "http::server::logged",
+            &[Severity::Warn],
+        ),
+        (
+            "module named by self in a group",
+            "mod http { pub use super::layers::{self}; }",
+            "http::layers::bounded",
+            &[],
+        ),
+        (
+            "module renamed by self in a group",
+            "mod http { pub use super::layers::{self as server}; }",
+            "http::server::bounded",
+            &[],
+        ),
+        (
+            "module inside a re-exported module",
+            "mod http { pub use super::api as v1; } mod api { pub use super::layers as server; }",
+            "http::v1::server::bounded",
+            &[],
+        ),
+        (
+            "two targets in the project",
+            "mod http {
+                #[cfg(feature = \"a\")] pub use super::layers as server;
+                #[cfg(not(feature = \"a\"))] pub use super::quiet as server;
+            }",
+            "http::server::bounded",
+            unresolved,
+        ),
+        (
+            "two targets and one outside the project",
+            "mod http {
+                #[cfg(feature = \"a\")] pub use super::layers as server;
+                #[cfg(not(feature = \"a\"))] pub use sdk::layers as server;
+            }",
+            "http::server::bounded",
+            unresolved,
+        ),
+        (
+            "cycle",
+            "mod http { pub use super::api::server; pub use super::api; }
+            mod api { pub use super::http::server; pub use super::http; }",
+            "http::server::bounded",
+            unresolved,
+        ),
+        (
+            "two targets imported by the module that uses them",
+            "#[cfg(feature = \"a\")] pub use self::layers::{self as server};
+            #[cfg(not(feature = \"a\"))] pub use self::quiet::{self as server};",
+            "server::bounded",
+            unresolved,
+        ),
+        (
+            "two imported targets, one with a function of the same name",
+            "pub fn layers() {}
+            #[cfg(feature = \"a\")] pub use self::layers::{self as server};
+            #[cfg(not(feature = \"a\"))] pub use self::quiet::{self as server};",
+            "server::bounded",
+            unresolved,
+        ),
+        (
+            "module and function imported under one name",
+            "pub use self::layers as server; pub use self::quiet::bounded as server;",
+            "server::bounded",
+            &[],
+        ),
+        (
+            "function that shares its name with a module imported through self",
+            "mod helpers { pub mod limit {} pub use super::layers::bounded as limit; }
+            use helpers::limit::{self};
+            async fn limit(request: Request, next: Next) -> Response { next.run(request).await }",
+            "limit",
+            &[Severity::Warn],
+        ),
+    ];
+    let cases = reexports.map(|(name, reexport, middleware, expected)| {
+        let source = format!(
+            "{LAYERS}\n{reexport}
+            fn app() -> Router {{ Router::new().route(\"/\", get(handler)).layer(from_fn({middleware})) }}"
+        );
+        (name, source, expected)
+    });
+    assert_severities(&cases)
+}
+
+#[test]
+fn an_absolute_path_to_a_dependency_ignores_a_local_reexport(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let api = "pub mod mw {
+        pub async fn limit(request: Request, next: Next) -> Response { next.run(request).await }
+    }";
+    let server = format!(
+        "{LAYERS}
+        mod deadlines {{ pub use crate::layers::bounded as limit; }}
+        mod app {{
+            mod api {{ pub use crate::deadlines as mw; }}
+            fn app() -> Router {{ Router::new().route(\"/\", get(handler)).layer(from_fn(::api::mw::limit)) }}
+        }}"
+    );
+
+    let temp = tempfile::tempdir()?;
+    fs::write(
+        temp.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"api\", \"server\"]\nresolver = \"2\"\n",
+    )?;
+    write_package(&temp.path().join("api"), "api", "", &[("src/lib.rs", api)])?;
+    write_package(
+        &temp.path().join("server"),
+        "server",
+        "api = { path = \"../api\" }\n",
+        &[("src/lib.rs", &server)],
+    )?;
+    let severities = scan(temp.path())?
+        .into_iter()
+        .map(|finding| finding.0)
+        .collect::<Vec<_>>();
+    assert_eq!(severities, [Severity::Warn]);
+    Ok(())
+}
+
+#[test]
+fn a_root_reexport_does_not_replace_a_local_module_or_an_external_crate(
+) -> Result<(), Box<dyn std::error::Error>> {
+    for (local_module, middleware, expected) in [
+        (
+            "mod api { pub use crate::layers::bounded; }",
+            "api::bounded",
+            None,
+        ),
+        (
+            "mod service { pub mod api { pub use crate::layers::bounded; } }",
+            "service::api::bounded",
+            None,
+        ),
+        ("", "api::bounded", Some(Severity::Info)),
+    ] {
+        let source = format!(
+            "{LAYERS}
+            pub use quiet as api;
+            mod server {{
+                {local_module}
+                fn app() -> Router {{ Router::new().route(\"/\", get(handler)).layer(from_fn({middleware})) }}
+            }}"
+        );
+        let severities = findings(&[("src/lib.rs", &source)])?
+            .into_iter()
+            .map(|finding| finding.0)
+            .collect::<Vec<_>>();
+        assert_eq!(severities, Vec::from_iter(expected), "{local_module}");
+    }
+    Ok(())
+}
+
+#[test]
+fn repeated_reexports_that_lengthen_a_path_are_followed_once(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let reexports = "#[cfg(feature = \"a\")] pub use router::router;\n".repeat(8);
+    let source = format!(
+        "mod router {{ pub fn router() {{}} }}
+        {reexports}
+        fn app() -> Router {{ Router::new().route(\"/\", get(router::missing)) }}"
+    );
+    assert_severities(&[("growing path", source, &[Severity::Warn])])
+}
+
+#[test]
+fn middleware_reexported_by_another_package_is_inspected() -> Result<(), Box<dyn std::error::Error>>
+{
+    let middleware = "pub async fn bounded(request: Request, next: Next) -> Response {
+            tokio::time::timeout(LIMIT, next.run(request)).await.unwrap_or_else(|_| timed_out())
+        }
+        pub async fn logged(request: Request, next: Next) -> Response { next.run(request).await }";
+    let app = "use crate::server_middleware::{bounded, logged};
+        fn covered() -> Router { Router::new().route(\"/\", get(handler)).layer(from_fn(bounded)) }
+        fn uncovered() -> Router { Router::new().route(\"/\", get(handler)).layer(from_fn(logged)) }";
+
+    let temp = tempfile::tempdir()?;
+    fs::write(
+        temp.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"core\", \"server\"]\nresolver = \"2\"\n",
+    )?;
+    write_package(
+        &temp.path().join("core"),
+        "server-core",
+        "",
+        &[
+            ("src/lib.rs", "pub mod middleware;"),
+            ("src/middleware.rs", middleware),
+        ],
+    )?;
+    write_package(
+        &temp.path().join("server"),
+        "server",
+        "server-core = { path = \"../core\" }\n",
+        &[
+            (
+                "src/lib.rs",
+                "pub use server_core::middleware as server_middleware;\nmod app;",
+            ),
+            ("src/app.rs", app),
+        ],
+    )?;
+    let findings = scan(temp.path())?;
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!((findings[0].0, findings[0].2), (Severity::Warn, 3));
+    Ok(())
+}
+
+#[test]
+fn type_aliases_resolve_across_targets_and_packages() -> Result<(), Box<dyn std::error::Error>> {
+    let aliases = "pub type Deadline = tower_http::timeout::TimeoutLayer;
+        pub type AppRouter = axum::Router;";
+    let main = "use api::{AppRouter, Deadline};
+        fn bounded() -> AppRouter {
+            axum::Router::new().route(\"/\", get(handler)).layer(Deadline::new(LIMIT))
+        }
+        fn unbounded() -> AppRouter { AppRouter::new().route(\"/\", get(handler)) }";
+
+    let temp = tempfile::tempdir()?;
+    write_package(
+        temp.path(),
+        "api",
+        "",
+        &[("src/lib.rs", aliases), ("src/main.rs", main)],
+    )?;
+    assert_eq!(
+        scan(temp.path())?,
+        [(Severity::Warn, "src/main.rs".to_owned(), 5)]
+    );
+
+    let temp = tempfile::tempdir()?;
+    fs::write(
+        temp.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"api\", \"server\"]\nresolver = \"2\"\n",
+    )?;
+    write_package(
+        &temp.path().join("api"),
+        "api",
+        "",
+        &[("src/lib.rs", aliases)],
+    )?;
+    write_package(
+        &temp.path().join("server"),
+        "server",
+        "api = { path = \"../api\" }\n",
+        &[("src/main.rs", main)],
+    )?;
+    let findings = scan(temp.path())?;
+    assert_eq!(findings.len(), 1);
+    assert_eq!((findings[0].0, findings[0].2), (Severity::Warn, 5));
+    Ok(())
+}
