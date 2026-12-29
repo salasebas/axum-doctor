@@ -77,6 +77,12 @@ and `dbg!` moved to `AXD4004`. On the same pinned commits, `AXD4003` went from
 123 findings just before that change to 2, both in Atuin's shutdown handler.
 `AXD4004` reports nothing there because the scanned files contain no `dbg!`.
 
+`AXD9001` now reads only the markers that apply to each route. On the same pinned
+commits, it went from 103 findings just before that change to 107. The four new
+ones are Kanidm routes that an earlier `/scim/v1/OAuth2Service` path in the same
+chain had hidden. Their handlers use `VerifiedClientInformation`, which is not a
+default marker.
+
 ## Review the diagnostics
 
 Classify each finding as `true_positive`, `false_positive`, or

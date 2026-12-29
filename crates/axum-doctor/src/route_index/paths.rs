@@ -74,42 +74,52 @@ pub(crate) fn route_path_literal(expr: &Expr) -> Option<String> {
     }
 }
 
-pub(super) fn method_router_calls(expr: &Expr) -> Vec<MethodRouterCall> {
+pub(super) fn method_router_calls(expr: &Expr, config: &DoctorConfig) -> Vec<MethodRouterCall> {
     match expr {
-        Expr::Call(call) => method_router_function_call(call).into_iter().collect(),
+        Expr::Call(call) => method_router_function_call(call, config)
+            .into_iter()
+            .collect(),
         Expr::MethodCall(method_call) => {
-            let mut calls = method_router_calls(&method_call.receiver);
+            let mut calls = method_router_calls(&method_call.receiver, config);
+            let argument = method_call.args.first();
             if let Some(method) = http_method_ident(&method_call.method) {
-                calls.push(MethodRouterCall {
-                    method,
-                    handler: method_call
-                        .args
-                        .iter()
-                        .next()
-                        .and_then(HandlerReference::from_expr),
-                });
+                calls.push(method_router_call(method, argument, config));
+            } else if method_call.method == "layer" || method_call.method == "route_layer" {
+                let markers = argument
+                    .map(|expr| auth_markers(expr, config))
+                    .unwrap_or_default();
+                for call in &mut calls {
+                    push_unique_strings(&mut call.auth_markers, &markers);
+                }
             }
             calls
         }
-        Expr::Group(group) => method_router_calls(&group.expr),
-        Expr::Paren(paren) => method_router_calls(&paren.expr),
+        Expr::Group(group) => method_router_calls(&group.expr, config),
+        Expr::Paren(paren) => method_router_calls(&paren.expr, config),
         _ => Vec::new(),
     }
 }
 
-fn method_router_function_call(call: &ExprCall) -> Option<MethodRouterCall> {
+fn method_router_function_call(call: &ExprCall, config: &DoctorConfig) -> Option<MethodRouterCall> {
     let Expr::Path(function) = call.func.as_ref() else {
         return None;
     };
     let method = http_method_ident(&function.path.segments.last()?.ident)?;
-    Some(MethodRouterCall {
+    Some(method_router_call(method, call.args.first(), config))
+}
+
+fn method_router_call(
+    method: HttpMethod,
+    handler: Option<&Expr>,
+    config: &DoctorConfig,
+) -> MethodRouterCall {
+    MethodRouterCall {
         method,
-        handler: call
-            .args
-            .iter()
-            .next()
-            .and_then(HandlerReference::from_expr),
-    })
+        handler: handler.and_then(HandlerReference::from_expr),
+        auth_markers: handler
+            .map(|expr| auth_markers(expr, config))
+            .unwrap_or_default(),
+    }
 }
 
 fn http_method_ident(ident: &proc_macro2::Ident) -> Option<HttpMethod> {
@@ -204,13 +214,14 @@ fn qualified_path_key(path: &[String]) -> String {
     path.join("::")
 }
 
-pub(super) fn auth_markers(arguments: &str, config: &DoctorConfig) -> Vec<String> {
+pub(super) fn auth_markers(expr: &Expr, config: &DoctorConfig) -> Vec<String> {
+    let source = span_snippet(expr.span());
     config
         .detect
         .auth_extractors
         .iter()
         .chain(config.detect.auth_middleware.iter())
-        .filter(|marker| arguments.contains(marker.as_str()))
+        .filter(|marker| source.contains(marker.as_str()))
         .cloned()
         .collect()
 }
@@ -227,13 +238,13 @@ pub(super) fn router_id(file: &SourceFile, span: &SourceSpan) -> String {
     )
 }
 
-pub(super) fn expr_reference(expr: &Expr, source: &str) -> String {
+pub(super) fn expr_reference(expr: &Expr) -> String {
     match expr {
         Expr::Path(path) => path_segments(&path.path)
             .map(|segments| segments.join("::"))
-            .unwrap_or_else(|| span_snippet(source, expr.span()).trim().to_string()),
+            .unwrap_or_else(|| span_snippet(expr.span()).trim().to_string()),
         Expr::Call(call) => {
-            let snippet = span_snippet(source, call.span()).trim().to_string();
+            let snippet = span_snippet(call.span()).trim().to_string();
             if snippet.is_empty() {
                 "call expression".to_string()
             } else {
@@ -241,7 +252,7 @@ pub(super) fn expr_reference(expr: &Expr, source: &str) -> String {
             }
         }
         _ => {
-            let snippet = span_snippet(source, expr.span()).trim().to_string();
+            let snippet = span_snippet(expr.span()).trim().to_string();
             if snippet.is_empty() {
                 "expression".to_string()
             } else {
@@ -295,39 +306,18 @@ pub(super) fn push_unique_string(values: &mut Vec<String>, value: String) {
     }
 }
 
+pub(super) fn push_unique_strings(values: &mut Vec<String>, additions: &[String]) {
+    for value in additions {
+        push_unique_string(values, value.clone());
+    }
+}
+
 pub(super) fn span_start(span: Span) -> proc_macro2::LineColumn {
     span.start()
 }
 
-pub(super) fn span_snippet(text: &str, span: Span) -> String {
-    let start = span.start();
-    let end = span.end();
-    if start.line == 0 || end.line == 0 || end.line < start.line {
-        return String::new();
-    }
-
-    if start.line == end.line {
-        return text
-            .lines()
-            .nth(start.line - 1)
-            .and_then(|line| line.get(start.column..end.column))
-            .unwrap_or_default()
-            .to_string();
-    }
-
-    (start.line..=end.line)
-        .zip(text.lines().skip(start.line - 1))
-        .map(|(line_number, line)| {
-            if line_number == start.line {
-                line.get(start.column..).unwrap_or_default()
-            } else if line_number == end.line {
-                line.get(..end.column).unwrap_or_default()
-            } else {
-                line
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+fn span_snippet(span: Span) -> String {
+    span.source_text().unwrap_or_default()
 }
 
 /// Canonicalize an Axum route path for duplicate detection.

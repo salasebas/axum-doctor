@@ -54,7 +54,6 @@ pub(super) struct RouteCall {
     pub(super) path: String,
     pub(super) methods: Vec<MethodRouterCall>,
     pub(super) span: SourceSpan,
-    pub(super) auth_markers: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +78,7 @@ pub(super) struct FallbackCall {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LayerCall {
     pub(super) layer: String,
+    pub(super) auth_markers: Vec<String>,
     pub(super) span: SourceSpan,
 }
 
@@ -113,6 +113,7 @@ pub(super) struct MaterializedRoute {
 pub(super) struct MethodRouterCall {
     pub(super) method: HttpMethod,
     pub(super) handler: Option<HandlerReference>,
+    pub(super) auth_markers: Vec<String>,
 }
 
 impl MethodRouterCall {
