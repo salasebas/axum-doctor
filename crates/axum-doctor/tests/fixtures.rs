@@ -164,7 +164,7 @@ fn inspect_routes_only_lists_production_routes() -> Result<(), Box<dyn std::erro
         .lines()
         .map(|line| line.split_whitespace().take(2).collect::<Vec<_>>())
         .collect::<Vec<_>>();
-    assert_eq!(routes, [["GET", "/ready"]], "{stdout}");
+    assert_eq!(routes, [["GET", "/ready"], ["POST", "/café"]], "{stdout}");
     Ok(())
 }
 
