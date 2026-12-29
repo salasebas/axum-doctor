@@ -1,0 +1,124 @@
+use crate::model::Diagnostic;
+use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
+use web_doctor_core::rust_rules::{reqwest_client_without_timeout, HandlerRule};
+
+use super::helpers::{handler_body_diagnostics, handler_body_rule, source_file_scan_rule};
+
+pub(super) fn database_rules() -> Vec<RuleDefinition> {
+    vec![handler_body_rule(
+        HandlerRule::DatabasePool.spec("AXD5002"),
+        check_pool_inside_handler,
+    )]
+}
+
+pub(super) fn http_client_rules() -> Vec<RuleDefinition> {
+    vec![
+        handler_body_rule(
+            HandlerRule::HttpClient.spec("AXD6001"),
+            check_reqwest_client_inside_handler,
+        ),
+        source_file_scan_rule(
+            reqwest_client_without_timeout::spec("AXD6002"),
+            check_reqwest_client_without_timeout,
+        ),
+    ]
+}
+
+pub(super) fn errors_rules() -> Vec<RuleDefinition> {
+    vec![
+        handler_body_rule(
+            HandlerRule::Unwrap.spec("AXD8002"),
+            check_unwrap_inside_handler,
+        ),
+        handler_body_rule(
+            HandlerRule::Placeholder.spec("AXD8003"),
+            check_todo_inside_handler,
+        ),
+        handler_body_rule(
+            HandlerRule::Panic.spec("AXD8004"),
+            check_panic_inside_handler,
+        ),
+    ]
+}
+
+pub(super) fn check_pool_inside_handler(
+    context: &RuleContext<'_>,
+    metadata: &RuleMetadata,
+) -> Vec<Diagnostic> {
+    handler_body_diagnostics(
+        context,
+        metadata,
+        HandlerRule::DatabasePool,
+        "A database pool appears to be created inside an Axum handler.",
+        "Create pools once at startup and put them in AppState.",
+    )
+}
+
+pub(super) fn check_reqwest_client_inside_handler(
+    context: &RuleContext<'_>,
+    metadata: &RuleMetadata,
+) -> Vec<Diagnostic> {
+    handler_body_diagnostics(
+        context,
+        metadata,
+        HandlerRule::HttpClient,
+        "A reqwest Client appears to be created inside an Axum handler.",
+        "Create one reqwest Client at startup and share it through AppState.",
+    )
+}
+
+pub(super) fn check_reqwest_client_without_timeout(
+    context: &RuleContext<'_>,
+    metadata: &RuleMetadata,
+) -> Vec<Diagnostic> {
+    context
+        .project
+        .source_index
+        .files
+        .iter()
+        .flat_map(|file| {
+            file.functions.iter().filter_map(move |function| {
+                reqwest_client_without_timeout::check(metadata, file.rust_function(function))
+            })
+        })
+        .collect()
+}
+
+pub(super) fn check_unwrap_inside_handler(
+    context: &RuleContext<'_>,
+    metadata: &RuleMetadata,
+) -> Vec<Diagnostic> {
+    handler_body_diagnostics(
+        context,
+        metadata,
+        HandlerRule::Unwrap,
+        "unwrap/expect was found inside an Axum handler.",
+        "Return a typed error that implements IntoResponse instead of panicking the request task.",
+    )
+}
+
+pub(super) fn check_todo_inside_handler(
+    context: &RuleContext<'_>,
+    metadata: &RuleMetadata,
+) -> Vec<Diagnostic> {
+    handler_body_diagnostics(
+        context,
+        metadata,
+        HandlerRule::Placeholder,
+        "todo!/unimplemented!() was found inside an Axum handler.",
+        "Replace placeholder code before shipping the route.",
+    )
+}
+
+pub(super) fn check_panic_inside_handler(
+    context: &RuleContext<'_>,
+    metadata: &RuleMetadata,
+) -> Vec<Diagnostic> {
+    handler_body_diagnostics(
+        context,
+        metadata,
+        HandlerRule::Panic,
+        "panic! was found inside an Axum handler.",
+        "Return a typed error response instead of panicking from request handling code.",
+    )
+}

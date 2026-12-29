@@ -1,0 +1,27 @@
+[package]
+name = "web-doctor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Static diagnostics for Rust web backends, starting with Axum."
+readme = "README.md"
+keywords = ["rust", "diagnostics", "web", "cli", "axum"]
+categories = ["command-line-utilities", "development-tools", "web-programming"]
+
+[[bin]]
+name = "cargo-web-doctor"
+path = "src/main.rs"
+
+[dependencies]
+axum-doctor.workspace = true
+web-doctor-core.workspace = true
+
+[dev-dependencies]
+assert_cmd.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

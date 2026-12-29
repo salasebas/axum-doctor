@@ -1,6 +1,8 @@
 # Contributing
 
-`axum-doctor` is an experimental Rust diagnostic tool for Axum applications.
+Web Doctor checks Rust web backends. The workspace contains the Cargo CLI,
+shared diagnostics, and the Axum analyzer. See [the design](docs/design.md)
+for package boundaries.
 
 ## Setup
 
@@ -31,8 +33,8 @@ CI also checks the declared MSRV from `Cargo.toml`. If Rust 1.91 is installed
 locally, run:
 
 ```bash
-rustup run 1.91 cargo check -p axum-doctor --all-features --locked
-rustup run 1.91 cargo check -p axum-doctor --no-default-features --locked
+rustup run 1.91 cargo check --workspace --all-features --locked
+rustup run 1.91 cargo check --workspace --no-default-features --locked
 ```
 
 The equivalent aliases are `cargo ci-msrv-check` and

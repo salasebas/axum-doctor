@@ -1,0 +1,47 @@
+[package]
+name = "axum-doctor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Static production-readiness checks for Axum applications."
+documentation = "https://docs.rs/axum-doctor"
+readme = "README.md"
+keywords = ["axum", "diagnostics", "web", "cli"]
+categories = ["command-line-utilities", "development-tools", "web-programming"]
+include = [
+    "/Cargo.toml",
+    "/LICENSE",
+    "/README.md",
+    "/docs/**",
+    "/src/**",
+]
+
+[[bin]]
+name = "cargo-axum-doctor"
+path = "src/main.rs"
+
+[features]
+default = []
+unstable-api = []
+
+[dependencies]
+camino.workspace = true
+cargo_metadata = "0.23.1"
+clap = { version = "4.6.1", features = ["derive", "env", "wrap_help"] }
+ignore = "0.4.26"
+proc-macro2.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+syn.workspace = true
+toml = "1.1.2"
+web-doctor-core = { workspace = true, features = ["rust-rules"] }
+
+[dev-dependencies]
+assert_cmd.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

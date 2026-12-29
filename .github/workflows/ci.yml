@@ -52,7 +52,8 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-      - run: cargo check -p axum-doctor --no-default-features --locked
+      - run: cargo check --workspace --no-default-features --locked
+      - run: cargo test -p web-doctor-core --no-default-features --locked
 
   msrv:
     name: MSRV 1.91
@@ -65,8 +66,8 @@ jobs:
         with:
           toolchain: "1.91"
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-      - run: cargo check -p axum-doctor --all-features --locked
-      - run: cargo check -p axum-doctor --no-default-features --locked
+      - run: cargo check --workspace --all-features --locked
+      - run: cargo check --workspace --no-default-features --locked
 
   test:
     name: Test ${{ matrix.package }}
@@ -75,7 +76,9 @@ jobs:
       fail-fast: true
       matrix:
         package:
+          - web-doctor
           - axum-doctor
+          - web-doctor-core
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -84,9 +87,10 @@ jobs:
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - uses: taiki-e/install-action@cfdc41eb4dcb5a6d098e06c87a1e91076b799307 # nextest
       - run: cargo nextest run -p ${{ matrix.package }} --all-features --locked
-      - run: cargo test -p ${{ matrix.package }} --doc --all-features --locked
-      - run: cargo test --examples --all-features --locked
-      - run: cargo doc --all-features --no-deps --locked
+      - if: matrix.package != 'web-doctor'
+        run: cargo test -p ${{ matrix.package }} --doc --all-features --locked
+      - run: cargo test -p ${{ matrix.package }} --examples --all-features --locked
+      - run: cargo doc -p ${{ matrix.package }} --all-features --no-deps --locked
 
   publish-dry-run:
     name: Publish dry run
@@ -97,7 +101,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-      - run: cargo publish --dry-run --locked
+      - run: cargo publish --workspace --dry-run --locked --target-dir "$RUNNER_TEMP/package-$GITHUB_SHA"
 
   ci:
     name: CI

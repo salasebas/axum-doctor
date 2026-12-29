@@ -1,7 +1,7 @@
-# Release
+# Releasing Web Doctor
 
-Releases are intended to be managed by `release-plz` after the crate is
-published and the GitHub release environment is configured.
+Publish each new crate once with Cargo. Subsequent releases use
+`release-plz` and the GitHub `release` environment.
 
 Keep this checklist aligned with `.github/workflows/ci.yml`. If CI adds or
 removes a release gate, update this file in the same change.
@@ -13,12 +13,13 @@ Run the same checks as CI with locked dependencies:
 ```bash
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo check -p axum-doctor --no-default-features --locked
+cargo check --workspace --no-default-features --locked
+cargo test -p web-doctor-core --no-default-features --locked
 cargo test --workspace --all-targets --all-features --locked
-cargo test -p axum-doctor --doc --all-features --locked
-cargo test --examples --all-features --locked
-cargo doc --all-features --no-deps --locked
-cargo publish --dry-run --locked
+cargo test --workspace --doc --all-features --locked
+cargo test --workspace --examples --all-features --locked
+cargo doc --workspace --all-features --no-deps --locked
+cargo publish --workspace --dry-run --locked
 ```
 
 CI also checks the configured MSRV from `Cargo.toml` (`rust-version`) on both
@@ -26,15 +27,15 @@ all-features and no-default-features builds. Before a release, install or select
 that toolchain and run:
 
 ```bash
-cargo +1.91 check -p axum-doctor --all-features --locked
-cargo +1.91 check -p axum-doctor --no-default-features --locked
+cargo +1.91 check --workspace --all-features --locked
+cargo +1.91 check --workspace --no-default-features --locked
 ```
 
 CI uses `cargo nextest` for the main test run. If it is installed locally, run
 it before the doc and example tests:
 
 ```bash
-cargo nextest run -p axum-doctor --all-features --locked
+cargo nextest run --workspace --all-features --locked
 ```
 
 If `cargo nextest` is not installed, the workspace `cargo test` command above is
@@ -43,7 +44,7 @@ the local fallback for the same test surface.
 ## Noise sweep
 
 Before 0.1.0, and before later releases that add or materially change default
-rules, run the manual guide in `docs/noise-sweeps.md`. This human-reviewed gate
+rules, run the manual guide in `crates/axum-doctor/docs/noise-sweeps.md`. This human-reviewed gate
 must not upload raw reports automatically. A release is blocked by obvious
 false positives in the minimum five-repo corpus unless they are fixed,
 downgraded, or explicitly documented as accepted for that release.
@@ -53,16 +54,42 @@ downgraded, or explicitly documented as accepted for that release.
 Review the package contents before publishing:
 
 ```bash
-cargo package --list --locked
-cargo publish --dry-run --locked
+cargo package --workspace --list --locked
+cargo publish --workspace --dry-run --locked
 ```
 
-The package should include `Cargo.toml`, `LICENSE`, `README.md`,
-`CHANGELOG.md`, `docs/`, `src/`, `tests/`, and any intended fixture artifacts,
-and it should not include local scratch files, generated vendor trees, or
-release artifacts.
+The workspace dry run builds the packages in dependency order. Check that
+the package list contains only the three implemented crates. Framework
+directories without a manifest are outside the workspace.
 
-Smoke the installed binary from the local checkout in an isolated Cargo home:
+### First publication
+
+Use an account with a verified email address and a crates.io API token
+that can publish new crates. Run `cargo login` locally if needed. From a
+clean, verified commit, publish each new package once in dependency order.
+
+```bash
+cargo publish --registry crates-io -p web-doctor-core --locked
+cargo publish --registry crates-io -p axum-doctor --locked
+cargo publish --registry crates-io -p web-doctor --locked
+```
+
+If a step fails, check the registry and resume at the first unpublished
+package. A published version cannot be overwritten. Configure
+[trusted publishing](https://crates.io/docs/trusted-publishing) on each
+crate for `salasebas/web-doctor`, workflow `release-plz.yml`, environment
+`release`. Keep that binding aligned with the repository name.
+
+When you repeat a dry run after editing the same version of the core, use
+a fresh `--target-dir`. Cargo can reuse an older build of that version
+from its temporary registry.
+
+The `axum-doctor` package should include `Cargo.toml`, `LICENSE`, `README.md`,
+`docs/` and `src/`. Keep its integration tests in the repository because
+Cargo omits the nested fixture packages they require. Check that no local
+scratch files, generated vendor trees or release artifacts are included.
+
+Smoke both installed binaries from the local checkout in an isolated Cargo home:
 
 ```bash
 (
@@ -72,16 +99,16 @@ Smoke the installed binary from the local checkout in an isolated Cargo home:
   export CARGO_HOME="$tmp_cargo_home"
   export PATH="$CARGO_HOME/bin:$PATH"
 
-  cargo install --path . --locked --force
+  cargo install --path crates/web-doctor --locked
+  cargo install --path crates/axum-doctor --locked
+  cargo web-doctor --version
+  cargo web-doctor check --manifest-path crates/axum-doctor/fixtures/minimal_ok/Cargo.toml
   command -v cargo-axum-doctor
   cargo-axum-doctor --version
   cargo axum-doctor --version
-  cargo axum-doctor check --manifest-path fixtures/minimal_ok/Cargo.toml
+  cargo axum-doctor check --manifest-path crates/axum-doctor/fixtures/minimal_ok/Cargo.toml
 )
 ```
-
-The package name is `axum-doctor`; the installed binary must be
-`cargo-axum-doctor` so `cargo axum-doctor ...` works as a Cargo subcommand.
 
 ## Compatibility review
 
@@ -91,9 +118,9 @@ Review the public Rust API facade before every release:
 cargo axum-doctor inspect public-api
 ```
 
-Compare the output with the compatibility notes in `docs/public-api.md`.
+Compare the output with the compatibility notes in `crates/axum-doctor/docs/public-api.md`.
 
-Review machine-readable output compatibility against `docs/output.md`:
+Review machine-readable output compatibility against `crates/axum-doctor/docs/output.md`:
 
 - JSON: `version` is the JSON schema version, not the crate version. Additive
   fields can stay on the same schema version; removed, renamed, or retagged
@@ -104,14 +131,14 @@ Review machine-readable output compatibility against `docs/output.md`:
   and the same processed diagnostics as JSON output.
 
 ```bash
-cargo axum-doctor check --manifest-path fixtures/minimal_ok/Cargo.toml --format json
-cargo axum-doctor check --manifest-path fixtures/minimal_ok/Cargo.toml --format sarif
+cargo web-doctor check --manifest-path crates/axum-doctor/fixtures/minimal_ok/Cargo.toml --format json
+cargo web-doctor check --manifest-path crates/axum-doctor/fixtures/minimal_ok/Cargo.toml --format sarif
 ```
 
 Review docs and install instructions:
 
-- `cargo doc --all-features --no-deps --locked` must render without warnings.
-- The docs.rs target in `Cargo.toml` should continue to point at
+- `cargo doc --workspace --all-features --no-deps --locked` must render without warnings.
+- The docs.rs target in `crates/axum-doctor/Cargo.toml` should continue to point at
   `https://docs.rs/axum-doctor`.
 - README usage and install examples must match the current CLI behavior and
   binary name.

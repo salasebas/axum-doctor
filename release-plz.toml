@@ -2,17 +2,27 @@
 release_always = false
 dependencies_update = false
 pr_labels = ["release"]
-pr_name = "release: axum-doctor{% if version %} v{{ version }}{% endif %}"
+pr_name = "release: web-doctor{% if version %} v{{ version }}{% endif %}"
 git_tag_enable = false
 git_release_enable = false
 semver_check = false
 
 [[package]]
-name = "axum-doctor"
-version_group = "axum-doctor"
+name = "web-doctor"
+version_group = "web-doctor"
 changelog_path = "CHANGELOG.md"
+changelog_include = ["axum-doctor", "web-doctor-core"]
 git_tag_enable = true
 git_tag_name = "v{{ version }}"
 git_release_enable = true
-git_release_name = "axum-doctor v{{ version }}"
-semver_check = false
+git_release_name = "Web Doctor v{{ version }}"
+
+[[package]]
+name = "axum-doctor"
+version_group = "web-doctor"
+changelog_update = false
+
+[[package]]
+name = "web-doctor-core"
+version_group = "web-doctor"
+changelog_update = false

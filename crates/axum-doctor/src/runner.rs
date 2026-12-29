@@ -1,0 +1,273 @@
+use std::collections::BTreeSet;
+use std::fs;
+
+use camino::{Utf8Path, Utf8PathBuf};
+
+use crate::cache::{stable_hash, ROUTE_MODULE_GRAPH_VERSION};
+use crate::config::DoctorConfig;
+use crate::diagnostic_pipeline::{apply_introduced_only, process_diagnostics};
+use crate::model::{
+    DependencyIndex, DoctorReport, FailOn, FileCacheKey, FileOverlay, OutputFormat, Profile,
+    ProjectSnapshot, ScanCacheKey, SourceIndex, SourceRange, WorkspaceInfo, OUTPUT_SCHEMA_VERSION,
+};
+use crate::report_schema::JsonReport;
+use crate::route_index::build_route_index;
+use crate::rule::RuleContext;
+use crate::rules::built_in_rules;
+use crate::source_index::build_source_index_with_overlays;
+use crate::workspace::{discover_workspace, DiscoverOptions};
+use crate::{DoctorError, DoctorResult};
+use web_doctor_core::IntroducedOnlyComparison;
+
+/// Options for a check run.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CheckOptions {
+    pub manifest_path: Option<Utf8PathBuf>,
+    pub package: Option<String>,
+    pub workspace: bool,
+    pub all: bool,
+    pub exclude: Vec<String>,
+    pub locked: bool,
+    pub offline: bool,
+    pub config_path: Option<Utf8PathBuf>,
+    pub profile: Option<Profile>,
+    pub format: Option<OutputFormat>,
+    pub fail_on: Option<FailOn>,
+    pub max_warnings: Option<usize>,
+    pub include_low_confidence: Option<bool>,
+    pub show_suppressions: Option<bool>,
+    pub baseline: Option<Utf8PathBuf>,
+    pub overlays: Vec<FileOverlay>,
+    pub introduced_only: bool,
+    pub base_report: Option<Utf8PathBuf>,
+    pub changed_files: Vec<Utf8PathBuf>,
+    pub changed_ranges: Vec<SourceRange>,
+}
+
+/// Internal check result that preserves resolved configuration for CLI rendering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CheckRun {
+    pub report: DoctorReport,
+    pub config: DoctorConfig,
+    pub stats: crate::model::RunStats,
+}
+
+/// Runs the currently registered diagnostics.
+pub fn run(options: &CheckOptions) -> DoctorResult<DoctorReport> {
+    Ok(run_with_config(options)?.report)
+}
+
+/// Runs diagnostics for editor integrations using the same scanner and rules as `check`.
+pub fn run_editor(options: &CheckOptions) -> DoctorResult<DoctorReport> {
+    let mut report = run(options)?;
+    report.mark_editor();
+    Ok(report)
+}
+
+pub(crate) fn run_without_baseline(options: &CheckOptions) -> DoctorResult<DoctorReport> {
+    Ok(run_with_baseline_application(options, BaselineApplication::Disabled)?.report)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BaselineApplication {
+    Configured,
+    Disabled,
+}
+
+/// Runs diagnostics and returns the resolved config used for the scan.
+pub(crate) fn run_with_config(options: &CheckOptions) -> DoctorResult<CheckRun> {
+    run_with_baseline_application(options, BaselineApplication::Configured)
+}
+
+fn run_with_baseline_application(
+    options: &CheckOptions,
+    baseline_application: BaselineApplication,
+) -> DoctorResult<CheckRun> {
+    let (mut snapshot, config) = build_project_snapshot(options)?;
+    let registry = built_in_rules();
+    let context = RuleContext {
+        project: &snapshot,
+        config: &config,
+    };
+    let raw_diagnostics = registry.run(&context);
+    let baseline_path = match baseline_application {
+        BaselineApplication::Configured => {
+            if let Some(path) = options.baseline.as_deref() {
+                Some(config.resolve_cli_path(path))
+            } else if config.baseline.enabled {
+                Some(config.resolve_config_path(config.baseline.file.as_path()))
+            } else {
+                None
+            }
+        }
+        BaselineApplication::Disabled => None,
+    };
+    let stats = crate::model::RunStats {
+        packages_selected: snapshot.workspace.selected_packages.len(),
+        source_files_scanned: snapshot.source_index.files.len(),
+        routes_detected: snapshot.route_index.routes.len(),
+    };
+    let baseline = baseline_path
+        .as_deref()
+        .map(crate::baseline::read_baseline)
+        .transpose()?;
+    let processed = process_diagnostics(raw_diagnostics, &mut snapshot, &config, baseline.as_ref());
+
+    let report = DoctorReport::from_processed(
+        snapshot.workspace.root,
+        config.profile,
+        config.fail_on,
+        processed,
+    );
+    let report = maybe_apply_introduced_only(report, options, &config)?;
+    Ok(CheckRun {
+        report,
+        config,
+        stats,
+    })
+}
+
+fn maybe_apply_introduced_only(
+    report: DoctorReport,
+    options: &CheckOptions,
+    config: &DoctorConfig,
+) -> DoctorResult<DoctorReport> {
+    if !options.introduced_only {
+        return Ok(report);
+    }
+
+    let Some(base_report_path) = options.base_report.as_deref() else {
+        return Err(DoctorError::Cli {
+            message: "--introduced-only requires --base-report".to_string(),
+        });
+    };
+    let base_report_path = config.resolve_cli_path(base_report_path);
+    let base_report = read_base_json_report(&base_report_path)?;
+    let base_fingerprints = base_report
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.fingerprint.clone())
+        .collect::<BTreeSet<_>>();
+    let comparison = IntroducedOnlyComparison {
+        base_fingerprints,
+        base_diagnostic_count: base_report.diagnostics.len(),
+        base: Some(base_report_path.to_string()),
+        head: None,
+        changed_files: options.changed_files.clone(),
+        changed_ranges: options.changed_ranges.clone(),
+    };
+    Ok(apply_introduced_only(report, comparison))
+}
+
+fn read_base_json_report(path: &Utf8Path) -> DoctorResult<JsonReport> {
+    let text = fs::read_to_string(path).map_err(|source| DoctorError::Io {
+        message: format!("failed to read base report `{path}`"),
+        source: source.to_string(),
+    })?;
+    let report =
+        serde_json::from_str::<JsonReport>(&text).map_err(|source| DoctorError::Config {
+            message: format!("failed to parse base report `{path}`"),
+            source: Some(source.to_string()),
+        })?;
+    if report.version != OUTPUT_SCHEMA_VERSION {
+        return Err(DoctorError::Config {
+            message: format!(
+                "base report `{path}` uses unsupported JSON schema version `{}`",
+                report.version
+            ),
+            source: None,
+        });
+    }
+    Ok(report)
+}
+
+/// Build the static project snapshot used by rules and inspect commands.
+pub fn build_project_snapshot(
+    options: &CheckOptions,
+) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
+    let discover_options = DiscoverOptions {
+        manifest_path: options.manifest_path.clone(),
+        package: options.package.clone(),
+        workspace: options.workspace,
+        all: options.all,
+        exclude: options.exclude.clone(),
+        locked: options.locked,
+        offline: options.offline,
+    };
+    let (workspace, dependencies) = discover_workspace(&discover_options)?;
+    let mut config = DoctorConfig::load(
+        &workspace.root,
+        options.config_path.as_deref(),
+        options.profile,
+        options.format,
+    )?;
+    apply_check_option_overrides(&mut config, options);
+    let selected_packages = workspace.selected().collect::<Vec<_>>();
+    let mut source_index =
+        build_source_index_with_overlays(&selected_packages, &config, &options.overlays)?;
+    let route_index = build_route_index(&mut source_index, &config);
+    let cache_key = build_cache_key(&source_index, &config, &workspace, &dependencies)?;
+    let snapshot = ProjectSnapshot {
+        workspace,
+        dependencies,
+        source_index,
+        route_index,
+        cache_key,
+    };
+    Ok((snapshot, config))
+}
+
+fn apply_check_option_overrides(config: &mut DoctorConfig, options: &CheckOptions) {
+    if let Some(fail_on) = options.fail_on {
+        config.fail_on = fail_on;
+    }
+    if let Some(max_warnings) = options.max_warnings {
+        config.max_warnings = Some(max_warnings);
+    }
+    if let Some(include_low_confidence) = options.include_low_confidence {
+        config.include_low_confidence = include_low_confidence;
+    }
+    if let Some(show_suppressions) = options.show_suppressions {
+        config.suppression.show_suppressions = show_suppressions;
+    }
+}
+
+fn build_cache_key(
+    source_index: &SourceIndex,
+    config: &DoctorConfig,
+    workspace: &WorkspaceInfo,
+    dependencies: &DependencyIndex,
+) -> DoctorResult<ScanCacheKey> {
+    let config_json = serde_json::to_string(config).map_err(|source| DoctorError::Internal {
+        message: "failed to hash scanner config".to_string(),
+        source: Some(source.to_string()),
+    })?;
+    let cargo_json = serde_json::to_string(&(workspace, dependencies)).map_err(|source| {
+        DoctorError::Internal {
+            message: "failed to hash Cargo metadata".to_string(),
+            source: Some(source.to_string()),
+        }
+    })?;
+    let mut files = source_index
+        .files
+        .iter()
+        .map(|file| FileCacheKey {
+            package: file.package.clone(),
+            path: file.relative_path.clone(),
+            content_hash: file.content_hash.clone(),
+            overlay_version: file.overlay_version.clone(),
+        })
+        .collect::<Vec<_>>();
+    files.sort_by(|left, right| {
+        left.package
+            .cmp(&right.package)
+            .then_with(|| left.path.cmp(&right.path))
+    });
+
+    Ok(ScanCacheKey {
+        files,
+        config_hash: stable_hash(&config_json),
+        cargo_metadata_hash: stable_hash(&cargo_json),
+        graph_version: ROUTE_MODULE_GRAPH_VERSION.to_string(),
+    })
+}

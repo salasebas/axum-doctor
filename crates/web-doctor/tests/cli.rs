@@ -1,0 +1,242 @@
+use std::{env, fs};
+
+use assert_cmd::cargo::{cargo_bin, cargo_bin_cmd};
+use assert_cmd::Command;
+use serde_json::Value;
+use tempfile::TempDir;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn axum_project() -> TestResult<TempDir> {
+    let project = tempfile::tempdir()?;
+    let root = project.path();
+    fs::create_dir(root.join("src"))?;
+    fs::create_dir_all(root.join("axum/src"))?;
+    fs::write(
+        root.join("Cargo.toml"),
+        r#"[package]
+name = "sample-app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = { path = "axum" }
+
+[workspace]
+"#,
+    )?;
+    fs::write(
+        root.join("axum/Cargo.toml"),
+        r#"[package]
+name = "axum"
+version = "0.8.0"
+edition = "2021"
+"#,
+    )?;
+    fs::write(root.join("axum/src/lib.rs"), "")?;
+    fs::write(
+        root.join("src/lib.rs"),
+        r#"use axum::{routing::get, Router};
+
+fn app() -> Router {
+    Router::new()
+        .route("/users/{id}", get(user))
+        .route("/users/{name}", get(user))
+}
+
+async fn user() {}
+"#,
+    )?;
+    Ok(project)
+}
+
+#[test]
+fn binary_identifies_itself_in_help_and_version() -> TestResult {
+    cargo_bin_cmd!("cargo-web-doctor")
+        .arg("--version")
+        .assert()
+        .success()
+        .stdout(concat!(
+            "cargo-web-doctor ",
+            env!("CARGO_PKG_VERSION"),
+            "\n"
+        ));
+    let help = cargo_bin_cmd!("cargo-web-doctor")
+        .arg("--help")
+        .assert()
+        .success();
+    assert!(std::str::from_utf8(&help.get_output().stdout)?.contains("Usage: cargo web-doctor"));
+    Ok(())
+}
+
+#[test]
+fn cargo_runs_axum_checks_by_default_and_preserves_diff_metadata() -> TestResult {
+    let project = axum_project()?;
+    let bin_dir = cargo_bin!("cargo-web-doctor")
+        .parent()
+        .ok_or("missing bin directory")?;
+    let path = env::var_os("PATH").unwrap_or_default();
+    let path = env::join_paths(std::iter::once(bin_dir.to_owned()).chain(env::split_paths(&path)))?;
+    let check = Command::new(env!("CARGO"))
+        .current_dir(project.path())
+        .env("CARGO_HOME", project.path().join(".cargo"))
+        .env("PATH", path)
+        .args([
+            "web-doctor",
+            "--offline",
+            "--format",
+            "json",
+            "--fail-on",
+            "error",
+        ])
+        .assert()
+        .code(1);
+    let report: Value = serde_json::from_slice(&check.get_output().stdout)?;
+    assert_eq!(report["tool"]["name"], "cargo-web-doctor");
+    assert_eq!(report["tool"]["version"], env!("CARGO_PKG_VERSION"));
+    let diagnostics = report["diagnostics"]
+        .as_array()
+        .ok_or("missing diagnostics")?;
+    assert!(diagnostics
+        .iter()
+        .any(|finding| finding["id"] == "AXD2003" && finding["package"] == "sample-app"));
+
+    fs::write(project.path().join("base.json"), &check.get_output().stdout)?;
+    let check = cargo_bin_cmd!("cargo-web-doctor")
+        .current_dir(project.path())
+        .args([
+            "check",
+            "--offline",
+            "--format",
+            "json",
+            "--introduced-only",
+            "--base-report",
+            "base.json",
+        ])
+        .assert()
+        .success();
+    let diff: Value = serde_json::from_slice(&check.get_output().stdout)?;
+    assert_eq!(diff["mode"], "introduced-only");
+    assert_eq!(
+        diff["diff"]["unchanged_diagnostic_count"],
+        diagnostics.len()
+    );
+    assert_eq!(diff["diff"]["introduced_diagnostic_count"], 0);
+    Ok(())
+}
+
+#[test]
+fn ci_reports_an_inspected_route_in_sarif() -> TestResult {
+    let project = axum_project()?;
+    let routes = cargo_bin_cmd!("cargo-web-doctor")
+        .current_dir(project.path())
+        .args(["inspect", "routes", "--offline"])
+        .assert()
+        .success();
+    assert!(std::str::from_utf8(&routes.get_output().stdout)?.contains("/users/{id}"));
+
+    let ci = cargo_bin_cmd!("cargo-web-doctor")
+        .current_dir(project.path())
+        .env_remove("WEB_DOCTOR_FAIL_ON")
+        .env_remove("AXUM_DOCTOR_FAIL_ON")
+        .args(["ci", "--offline", "--format", "sarif"])
+        .assert()
+        .code(1);
+    let report: Value = serde_json::from_slice(&ci.get_output().stdout)?;
+    let run = &report["runs"][0];
+    assert_eq!(run["tool"]["driver"]["name"], "cargo-web-doctor");
+    let results = run["results"].as_array().ok_or("missing SARIF results")?;
+    assert!(results.iter().any(|result| result["ruleId"] == "AXD2003"
+        && result["partialFingerprints"]["webDoctorFingerprint"].is_string()));
+    Ok(())
+}
+
+#[test]
+fn sarif_catalog_identifies_web_doctor_and_lists_axum_rules() -> TestResult {
+    let rules = cargo_bin_cmd!("cargo-web-doctor")
+        .args(["rules", "--format", "sarif"])
+        .assert()
+        .success();
+    let catalog: Value = serde_json::from_slice(&rules.get_output().stdout)?;
+    let driver = &catalog["runs"][0]["tool"]["driver"];
+    assert_eq!(driver["name"], "cargo-web-doctor");
+    let rules = driver["rules"].as_array().ok_or("missing SARIF rules")?;
+    assert!(rules.iter().any(|rule| rule["id"] == "AXD2003"));
+    Ok(())
+}
+
+#[test]
+fn stale_baseline_hint_uses_web_doctor() -> TestResult {
+    let project = axum_project()?;
+    fs::write(
+        project.path().join("axum-doctor-baseline.json"),
+        r#"{"version":1,"created_at":"unix:0","tool_version":"0.0.1",
+            "items":[{"fingerprint":"removed","rule_id":"AXD2003"}]}"#,
+    )?;
+    let check = cargo_bin_cmd!("cargo-web-doctor")
+        .current_dir(project.path())
+        .args([
+            "--offline",
+            "--format",
+            "human",
+            "--fail-on",
+            "off",
+            "--baseline",
+            "axum-doctor-baseline.json",
+        ])
+        .assert()
+        .success();
+    let output = std::str::from_utf8(&check.get_output().stdout)?;
+    assert!(output.starts_with("web-doctor "));
+    assert!(output.contains("hint: run cargo web-doctor baseline --prune"));
+    Ok(())
+}
+
+#[test]
+fn init_generates_web_doctor_config_and_workflow() -> TestResult {
+    let project = axum_project()?;
+    cargo_bin_cmd!("cargo-web-doctor")
+        .current_dir(project.path())
+        .env("CARGO_NET_OFFLINE", "true")
+        .args(["init", "--github-action"])
+        .assert()
+        .success();
+    assert!(project.path().join("web-doctor.toml").is_file());
+    let workflow = fs::read_to_string(project.path().join(".github/workflows/web-doctor.yml"))?;
+    assert!(workflow.contains("cargo install web-doctor --locked"));
+    assert!(workflow.contains("cargo web-doctor check --profile ci"));
+    assert!(workflow.contains("sarif_file: web-doctor.sarif"));
+    Ok(())
+}
+
+#[test]
+fn web_settings_precede_legacy_settings_and_cli_flags_win() -> TestResult {
+    let project = axum_project()?;
+    let root = project.path();
+    fs::write(root.join("axum-doctor.toml"), "profile = 'dev'\n")?;
+    let inspect = || {
+        let mut command = cargo_bin_cmd!("cargo-web-doctor");
+        command
+            .current_dir(root)
+            .env_remove("WEB_DOCTOR_PROFILE")
+            .env_remove("AXUM_DOCTOR_PROFILE")
+            .args(["inspect", "config", "--offline"]);
+        command
+    };
+    let check_profile = |command: &mut Command, expected: &str| -> TestResult {
+        let output = command.assert().success();
+        let text = std::str::from_utf8(&output.get_output().stdout)?;
+        assert!(text.contains(&format!("profile: {expected}\n")), "{text}");
+        Ok(())
+    };
+    check_profile(&mut inspect(), "dev")?;
+    fs::write(root.join("web-doctor.toml"), "profile = 'prod'\n")?;
+    check_profile(&mut inspect(), "prod")?;
+    let mut command = inspect();
+    command
+        .env("AXUM_DOCTOR_PROFILE", "dev")
+        .env("WEB_DOCTOR_PROFILE", "ci");
+    check_profile(&mut command, "ci")?;
+    check_profile(command.args(["--profile", "prod"]), "prod")?;
+    Ok(())
+}

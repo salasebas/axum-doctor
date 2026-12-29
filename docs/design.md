@@ -1,31 +1,54 @@
-# Technical Design
+# Web Doctor architecture
 
-The package is currently a single crate named `axum-doctor` with a
-`cargo-axum-doctor` binary. Internally it is split along the future crate
-boundaries described in the product prompt:
+The workspace builds two Cargo commands and a shared library.
 
-- `model`: serializable diagnostics, routes, source, workspace, baseline models
-- `config`: TOML config, profiles, rule overrides
-- `workspace`: Cargo metadata discovery and dependency indexing
-- `source_index`: `.rs` file walking, `syn` parsing, function indexing, suppressions
-- `route_index`: Axum router-chain extraction, route topology, and route
-  canonicalization
-- `rule`: rule metadata, registry, execution, deduplication
-- `rules`: built-in production-readiness checks
-- `baseline`: baseline read/write/filtering
-- `output`: human, JSON, SARIF renderers
-- `cli`: clap commands and exit codes
+- `web-doctor` provides `cargo web-doctor`. It currently runs the Axum
+  analyzer in process and supplies its own identity for reports.
+- `axum-doctor` provides the Axum scanner, its Rust API, and the specialized
+  `cargo axum-doctor` command. Both commands share the parser and rule catalog.
+- `web-doctor-core` defines the rule registry, filtering, and output formats.
 
-This keeps the public package name simple while preserving a clean path to
-future workspace crates:
+## Shared Rust checks
 
-```txt
-crates/axum-doctor-core
-crates/axum-doctor-rules
-crates/cargo-axum-doctor
-```
+`web-doctor-core` works on its own for rule registration, diagnostics,
+severity overrides, suppression matching, baselines and reports. Enable
+its `rust-rules` feature to reuse 18 checks without linking an analyzer.
 
-## Pipeline
+- Twelve checks consume Cargo facts, Dockerfile text, source files, functions
+  or suppression directives. They cover the lockfile, resolver, duplicate
+  runtime dependencies, floating image tags, debug builds, debug prints,
+  tracing initialization, hardcoded binds and secrets, HTTP timeouts, missing
+  suppression reasons and unused suppressions.
+- Six checks consume functions that an analyzer has classified as handlers.
+  They detect pool or HTTP client construction, environment reads, unwraps,
+  placeholders and panics. The analyzer supplies guidance for its framework.
+
+The caller reads files and supplies in-memory text, including editor overlays.
+It assigns IDs and documentation URLs, selects packages and dependencies,
+and decides which checks to register. For example, the Axum adapter assigns
+`AXD6002` to the shared client timeout check and runs it on every indexed
+function. It runs `AXD6001` only on handlers.
+
+## Adding a framework
+
+Depend on `web-doctor-core` directly. The [example framework test](https://github.com/salasebas/web-doctor/blob/main/crates/web-doctor-core/tests/framework/main.rs)
+runs a rule and renders reports without linking the Axum scanner.
+
+- Implement `Tool` for the analyzer's name, version, links, fingerprint key,
+  and baseline command.
+- Supply project facts, config, and an execution mode to `RuleRegistry`.
+  Register executable checks with `extend`. Use `extend_catalog_only` for
+  diagnostics produced after rule execution, such as unused suppressions.
+- Let `DiagnosticPolicy::process` apply overrides and filters. Supply a
+  stable fingerprint function and decide how to report unused directives.
+- Use `DoctorReport::from_processed` to retain filter counts. Pass the report
+  and catalog to the shared renderers. The CLI controls file I/O and exit codes.
+
+Axum owns package selection, source indexing, route and handler detection,
+the `AXD` catalog, router and middleware checks, configuration discovery, and inline directive syntax. It also
+decides when a new route matters outside the changed lines of a diff.
+
+## Axum pipeline
 
 `check` follows this static pipeline:
 
@@ -35,9 +58,10 @@ crates/cargo-axum-doctor
 4. Scan Rust source files.
 5. Build Axum route topology and flattened effective route index.
 6. Execute built-in rules.
-7. Apply inline suppressions.
-8. Apply baseline.
-9. Deduplicate diagnostics.
+7. Apply rule overrides and confidence filters, compute fingerprints, and
+   deduplicate findings by fingerprint and span.
+8. Match inline suppressions and report unused directives.
+9. Apply the baseline, sort findings, and compute the summary.
 10. Render output.
 11. Return a threshold-based exit code.
 

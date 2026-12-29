@@ -1,0 +1,491 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use camino::Utf8PathBuf;
+use semver::Version;
+use serde::{Deserialize, Serialize};
+
+pub use web_doctor_core::{
+    Baseline, BaselineItem, Category, Confidence, Diagnostic, DiagnosticBuilder, Evidence, FailOn,
+    OutputFormat, Profile, RunStats, Severity, SourcePosition, SourceRange, SourceSpan, Summary,
+    Suppression, ToolInfo, OUTPUT_SCHEMA_VERSION,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AxumDoctor;
+
+impl web_doctor_core::Tool for AxumDoctor {
+    const NAME: &'static str = "cargo-axum-doctor";
+    const VERSION: &'static str = crate::VERSION;
+    const DISPLAY_NAME: &'static str = "axum-doctor";
+    const INFORMATION_URI: &'static str = env!("CARGO_PKG_REPOSITORY");
+    const FINGERPRINT_KEY: &'static str = "axumDoctorFingerprint";
+    const PRUNE_COMMAND: &'static str = "cargo axum-doctor baseline --prune";
+}
+
+pub type DoctorReport = web_doctor_core::DoctorReport<AxumDoctor>;
+
+/// Workspace information from Cargo metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceInfo {
+    pub root: Utf8PathBuf,
+    pub manifest_path: Utf8PathBuf,
+    pub packages: Vec<PackageInfo>,
+    pub selected_packages: Vec<String>,
+    pub cargo_lock_exists: bool,
+    pub workspace_resolver: Option<String>,
+}
+
+impl WorkspaceInfo {
+    pub fn selected(&self) -> impl Iterator<Item = &PackageInfo> {
+        self.packages
+            .iter()
+            .filter(|package| self.selected_packages.contains(&package.name))
+    }
+
+    #[must_use]
+    pub fn axum_packages(&self) -> Vec<&PackageInfo> {
+        self.packages
+            .iter()
+            .filter(|package| package.depends_on_axum)
+            .collect()
+    }
+}
+
+/// Package information relevant to Axum analysis.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageInfo {
+    pub name: String,
+    pub version: String,
+    pub manifest_path: Utf8PathBuf,
+    pub package_root: Utf8PathBuf,
+    pub targets: Vec<TargetInfo>,
+    pub direct_dependencies: Vec<String>,
+    pub depends_on_axum: bool,
+    pub axum_version: Option<Version>,
+}
+
+impl PackageInfo {
+    #[must_use]
+    pub fn has_binary_target(&self) -> bool {
+        self.targets.iter().any(|target| target.is_binary())
+    }
+}
+
+/// Cargo target information.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetInfo {
+    pub name: String,
+    pub kind: Vec<String>,
+    pub src_path: Utf8PathBuf,
+}
+
+impl TargetInfo {
+    #[must_use]
+    pub fn is_binary(&self) -> bool {
+        self.kind.iter().any(|kind| kind == "bin")
+    }
+}
+
+/// Dependency versions indexed by crate name.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DependencyIndex {
+    pub versions: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl DependencyIndex {
+    #[must_use]
+    pub fn versions_for(&self, crate_name: &str) -> Option<&BTreeSet<String>> {
+        self.versions.get(crate_name)
+    }
+
+    #[cfg(feature = "unstable-api")]
+    #[must_use]
+    pub fn contains(&self, crate_name: &str) -> bool {
+        self.versions.contains_key(crate_name)
+    }
+}
+
+/// Rust source index.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SourceIndex {
+    pub files: Vec<SourceFile>,
+    pub suppressions: Vec<Suppression>,
+}
+
+impl SourceIndex {
+    pub fn package_files<'a>(&'a self, package: &'a str) -> impl Iterator<Item = &'a SourceFile> {
+        self.files
+            .iter()
+            .filter(move |file| file.package == package)
+    }
+
+    #[must_use]
+    pub fn contains_any(&self, package: &str, needles: &[&str]) -> bool {
+        self.package_files(package)
+            .any(|file| needles.iter().any(|needle| file.text.contains(needle)))
+    }
+}
+
+/// One source file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceFile {
+    pub package: String,
+    pub path: Utf8PathBuf,
+    pub relative_path: Utf8PathBuf,
+    pub module_path: Vec<String>,
+    pub text: String,
+    pub parsed: bool,
+    pub parse_error: Option<String>,
+    pub modules: Vec<ModuleDeclaration>,
+    pub uses: Vec<UseImport>,
+    pub functions: Vec<FunctionInfo>,
+    pub overlay_version: Option<String>,
+    pub content_hash: String,
+}
+
+impl SourceFile {
+    pub(crate) fn rust_function<'a>(
+        &'a self,
+        function: &'a FunctionInfo,
+    ) -> web_doctor_core::rust_rules::Function<'a> {
+        web_doctor_core::rust_rules::Function {
+            package: &self.package,
+            path: &self.relative_path,
+            name: &function.name,
+            start_line: function.start_line,
+            body: &function.body,
+        }
+    }
+
+    pub(crate) fn rust_source(&self) -> web_doctor_core::rust_rules::Source<'_> {
+        web_doctor_core::rust_rules::Source {
+            package: &self.package,
+            path: &self.relative_path,
+            text: &self.text,
+        }
+    }
+
+    #[cfg(feature = "unstable-api")]
+    #[must_use]
+    pub fn line_text(&self, line: usize) -> Option<&str> {
+        self.text.lines().nth(line.saturating_sub(1))
+    }
+
+    #[must_use]
+    pub fn span_at(&self, line: usize, column: usize) -> SourceSpan {
+        SourceSpan::new(self.relative_path.clone(), line, column)
+    }
+}
+
+/// Module declaration found in a Rust source file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleDeclaration {
+    pub name: String,
+    pub module_path: Vec<String>,
+    pub kind: ModuleKind,
+    pub span: SourceSpan,
+}
+
+/// Whether a module declaration is inline or resolved through Rust file layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModuleKind {
+    Inline,
+    FileBacked,
+}
+
+/// `use` or `pub use` item found in a source file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UseImport {
+    pub module_path: Vec<String>,
+    pub alias: String,
+    pub target: Vec<String>,
+    pub is_public: bool,
+    pub is_glob: bool,
+    pub span: SourceSpan,
+}
+
+/// Function-level source information.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FunctionInfo {
+    pub name: String,
+    pub module_path: Vec<String>,
+    pub is_async: bool,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub body: String,
+    pub signature: String,
+    pub is_handler: bool,
+}
+
+impl FunctionInfo {
+    #[must_use]
+    pub const fn contains_line(&self, line: usize) -> bool {
+        line >= self.start_line && line <= self.end_line
+    }
+}
+
+/// In-memory file text supplied by editor or future LSP integrations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileOverlay {
+    pub path: Utf8PathBuf,
+    pub text: String,
+    pub version: String,
+}
+
+impl FileOverlay {
+    #[must_use]
+    pub fn new(
+        path: impl Into<Utf8PathBuf>,
+        text: impl Into<String>,
+        version: impl Into<String>,
+    ) -> Self {
+        Self {
+            path: path.into(),
+            text: text.into(),
+            version: version.into(),
+        }
+    }
+}
+
+/// Cache inputs for editor and introduced-only scans.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanCacheKey {
+    pub files: Vec<FileCacheKey>,
+    pub config_hash: String,
+    pub cargo_metadata_hash: String,
+    pub graph_version: String,
+}
+
+/// Per-file cache input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileCacheKey {
+    pub package: String,
+    pub path: Utf8PathBuf,
+    pub content_hash: String,
+    pub overlay_version: Option<String>,
+}
+
+/// Discovered Axum routes.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteIndex {
+    pub routes: Vec<RouteInfo>,
+    pub routers: Vec<RouterTopology>,
+    pub unresolved_references: Vec<UnresolvedRouteReference>,
+}
+
+impl RouteIndex {
+    pub fn package_routes<'a>(&'a self, package: &'a str) -> impl Iterator<Item = &'a RouteInfo> {
+        self.routes
+            .iter()
+            .filter(move |route| route.package == package)
+    }
+
+    #[must_use]
+    pub fn has_path(&self, paths: &[String]) -> bool {
+        self.routes.iter().any(|route| paths.contains(&route.path))
+    }
+
+    #[must_use]
+    pub fn package_has_fallback(&self, package: &str) -> bool {
+        self.routers
+            .iter()
+            .filter(|router| router.package == package)
+            .any(|router| !router.fallbacks.is_empty())
+    }
+
+    pub fn package_router_layers<'a>(
+        &'a self,
+        package: &'a str,
+    ) -> impl Iterator<Item = &'a RouterLayer> {
+        self.routers
+            .iter()
+            .filter(move |router| router.package == package)
+            .flat_map(|router| router.router_layers.iter())
+    }
+
+    pub fn package_route_layers<'a>(
+        &'a self,
+        package: &'a str,
+    ) -> impl Iterator<Item = &'a RouteLayer> {
+        self.routers
+            .iter()
+            .filter(move |router| router.package == package)
+            .flat_map(|router| router.route_layers.iter())
+    }
+}
+
+/// HTTP method.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Hash)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum HttpMethod {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+    Head,
+    Options,
+    Trace,
+    Any,
+}
+
+impl HttpMethod {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Patch => "PATCH",
+            Self::Delete => "DELETE",
+            Self::Head => "HEAD",
+            Self::Options => "OPTIONS",
+            Self::Trace => "TRACE",
+            Self::Any => "ANY",
+        }
+    }
+
+    #[must_use]
+    pub const fn is_mutating(self) -> bool {
+        matches!(self, Self::Post | Self::Put | Self::Patch | Self::Delete)
+    }
+}
+
+/// Route information extracted from source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteInfo {
+    pub package: String,
+    pub method: HttpMethod,
+    pub router_id: String,
+    pub declared_path: String,
+    pub path: String,
+    pub canonical_path: String,
+    pub handler_name: Option<String>,
+    pub handler_qualified_path: Option<String>,
+    pub span: SourceSpan,
+    pub layers: Vec<String>,
+    pub route_layers: Vec<String>,
+    pub router_layers: Vec<String>,
+    pub state: Vec<String>,
+    pub auth_markers: Vec<String>,
+    pub confidence: Confidence,
+}
+
+/// Statically inferred Axum router expression.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouterTopology {
+    pub id: String,
+    pub package: String,
+    pub label: Option<String>,
+    pub span: SourceSpan,
+    pub routes: Vec<RouteNode>,
+    pub nested: Vec<NestedRouterEdge>,
+    pub merges: Vec<MergeEdge>,
+    pub fallbacks: Vec<FallbackInfo>,
+    pub route_layers: Vec<RouteLayer>,
+    pub router_layers: Vec<RouterLayer>,
+    pub state: Vec<StateAttachment>,
+    pub unresolved_references: Vec<UnresolvedRouteReference>,
+    pub confidence: Confidence,
+}
+
+/// Route node within a router topology.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteNode {
+    pub id: String,
+    pub router_id: String,
+    pub route: RouteInfo,
+}
+
+/// Nested router edge from one router expression to another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NestedRouterEdge {
+    pub parent_router_id: String,
+    pub child_router_id: Option<String>,
+    pub prefix: String,
+    pub span: SourceSpan,
+    pub confidence: Confidence,
+    pub unresolved_reference: Option<String>,
+}
+
+/// Merged router edge from one router expression to another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeEdge {
+    pub parent_router_id: String,
+    pub child_router_id: Option<String>,
+    pub span: SourceSpan,
+    pub confidence: Confidence,
+    pub unresolved_reference: Option<String>,
+}
+
+/// Fallback handler attached to a router expression.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FallbackInfo {
+    pub router_id: String,
+    pub handler: Option<String>,
+    pub handler_qualified_path: Option<String>,
+    pub span: SourceSpan,
+    pub confidence: Confidence,
+}
+
+/// Route-layer middleware attached to routes that already exist at the call site.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteLayer {
+    pub router_id: String,
+    pub layer: String,
+    pub span: SourceSpan,
+    pub routes_before: usize,
+    pub routes_after: usize,
+    pub confidence: Confidence,
+}
+
+/// Router-layer middleware attached to routes that already exist at the call site.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouterLayer {
+    pub router_id: String,
+    pub layer: String,
+    pub span: SourceSpan,
+    pub routes_before: usize,
+    pub routes_after: usize,
+    pub confidence: Confidence,
+}
+
+/// State value attached to a router expression.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateAttachment {
+    pub router_id: String,
+    pub state: String,
+    pub span: SourceSpan,
+    pub confidence: Confidence,
+}
+
+/// Topology reference that static extraction could not resolve.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnresolvedRouteReference {
+    pub package: String,
+    pub router_id: String,
+    pub kind: UnresolvedRouteReferenceKind,
+    pub reference: String,
+    pub span: SourceSpan,
+    pub confidence: Confidence,
+}
+
+/// Kind of unresolved route topology reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UnresolvedRouteReferenceKind {
+    Nest,
+    Merge,
+    Router,
+}
+
+/// Full project snapshot for rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectSnapshot {
+    pub workspace: WorkspaceInfo,
+    pub dependencies: DependencyIndex,
+    pub source_index: SourceIndex,
+    pub route_index: RouteIndex,
+    pub cache_key: ScanCacheKey,
+}
