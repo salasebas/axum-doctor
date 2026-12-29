@@ -93,6 +93,7 @@ dependencies = [
  "clap",
  "ignore",
  "proc-macro2",
+ "quote",
  "semver",
  "serde",
  "serde_json",

@@ -32,13 +32,13 @@ pub fn check<M>(
             metadata
                 .diagnostic_builder()
                 .package(file.package)
-                .span(crate::SourceSpan::new(file.path, line, 1))
+                .span(crate::SourceSpan::new(file.path, line, assignment.column))
                 .message("A hardcoded secret-like value was detected.")
                 .evidence(
                     "rule",
                     format!("{} hardcoded secret-like value", metadata.id),
                 )
-                .evidence("identifier", assignment.identifier)
+                .evidence(super::IDENTIFIER, assignment.identifier)
                 .evidence("value_class", "credential-shaped string")
                 .help(
                     "Move secrets to environment/configuration and avoid committing secret values.",
@@ -56,6 +56,7 @@ pub fn check<M>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SecretAssignment {
     line: usize,
+    column: usize,
     identifier: String,
 }
 
@@ -89,8 +90,10 @@ impl SecretAssignmentCollector {
             return;
         }
 
+        let start = value.span().start();
         self.assignments.push(SecretAssignment {
-            line: value.span().start().line.max(1),
+            line: start.line.max(1),
+            column: start.column + 1,
             identifier,
         });
     }

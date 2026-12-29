@@ -1,5 +1,6 @@
 mod facts;
 mod overlay;
+mod scopes;
 mod server_code;
 mod suppressions;
 mod walk;

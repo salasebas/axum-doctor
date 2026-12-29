@@ -1,5 +1,8 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use camino::Utf8Path;
-use web_doctor_core::rust_rules::unused_suppression;
+use proc_macro2::LineColumn;
+use web_doctor_core::rust_rules::{unused_suppression, CONSTRUCTOR, IDENTIFIER};
 
 use crate::config::DoctorConfig;
 use crate::model::{
@@ -11,8 +14,8 @@ use web_doctor_core::{DiagnosticPolicy, IntroducedOnlyComparison, ProcessedDiagn
 
 struct ScanContext<'a> {
     files: &'a [SourceFile],
-    routes: &'a [RouteInfo],
     workspace_root: &'a Utf8Path,
+    occurrences: BTreeMap<String, BTreeSet<(usize, usize)>>,
 }
 
 pub(crate) fn pipeline_diagnostic_metadata() -> Vec<RuleMetadata> {
@@ -20,15 +23,15 @@ pub(crate) fn pipeline_diagnostic_metadata() -> Vec<RuleMetadata> {
 }
 
 pub(crate) fn process_diagnostics(
-    raw: Vec<Diagnostic>,
+    mut raw: Vec<Diagnostic>,
     project: &mut ProjectSnapshot,
     config: &DoctorConfig,
     baseline: Option<&Baseline>,
 ) -> ProcessedDiagnostics {
-    let scan = ScanContext {
+    let mut scan = ScanContext {
         files: &project.source_index.files,
-        routes: &project.route_index.routes,
         workspace_root: &project.workspace.root,
+        occurrences: BTreeMap::new(),
     };
     let policy = DiagnosticPolicy {
         rules: &config.rules,
@@ -36,10 +39,16 @@ pub(crate) fn process_diagnostics(
         suppression: &config.suppression,
         baseline,
     };
+    raw.sort_by_key(|diagnostic| {
+        diagnostic
+            .span
+            .as_ref()
+            .map(|span| (span.line, span.column))
+    });
     policy.process(
         raw,
         &mut project.source_index.suppressions,
-        |diagnostic| stable_fingerprint(diagnostic, &scan),
+        |diagnostic| stable_fingerprint(diagnostic, &mut scan),
         |suppression| Some(unused_suppression_diagnostic(suppression)),
     )
 }
@@ -55,7 +64,7 @@ fn diagnostic_has_route_identity(diagnostic: &Diagnostic) -> bool {
     diagnostic
         .fingerprint
         .split(':')
-        .any(|part| part.starts_with("route-"))
+        .any(|part| part.starts_with(ROUTE_PREFIX))
 }
 
 fn unused_suppression_diagnostic(suppression: &Suppression) -> Diagnostic {
@@ -69,24 +78,43 @@ fn unused_suppression_metadata() -> RuleMetadata {
     )
 }
 
-fn stable_fingerprint(diagnostic: &Diagnostic, project: &ScanContext<'_>) -> String {
+fn stable_fingerprint(diagnostic: &Diagnostic, project: &mut ScanContext<'_>) -> String {
     let package = diagnostic_package(diagnostic, project);
     let file = diagnostic
         .span
         .as_ref()
         .map(|span| normalized_file_path(&span.file, project))
         .unwrap_or_else(|| "workspace".to_string());
-    let anchor = stable_anchor(diagnostic, project, &package);
+    let mut anchor = stable_anchor(diagnostic, project, &package);
+    for fact in &diagnostic.evidence {
+        match fact.kind.as_str() {
+            IDENTIFIER => anchor.push_str(&format!(":identifier-{}", fact.value)),
+            CONSTRUCTOR => anchor.push_str(&format!(
+                ":constructor-{}",
+                normalize_identifier_part(&fact.value)
+            )),
+            _ => {}
+        }
+    }
     let kind = normalize_fingerprint_part(&diagnostic.title);
 
-    [
+    let fingerprint = [
         normalize_identifier_part(&diagnostic.id),
         normalize_fingerprint_part(&package),
         normalize_path_part(&file),
         anchor,
         kind,
     ]
-    .join(":")
+    .join(":");
+    let Some(span) = &diagnostic.span else {
+        return fingerprint;
+    };
+    let sites = project.occurrences.entry(fingerprint.clone()).or_default();
+    sites.insert((span.line, span.column));
+    match sites.len() {
+        1 => fingerprint,
+        n => format!("{fingerprint}:occurrence-{n}"),
+    }
 }
 
 fn diagnostic_package(diagnostic: &Diagnostic, project: &ScanContext<'_>) -> String {
@@ -101,27 +129,32 @@ fn diagnostic_package(diagnostic: &Diagnostic, project: &ScanContext<'_>) -> Str
         .unwrap_or_else(|| "workspace".to_string())
 }
 
-fn stable_anchor(diagnostic: &Diagnostic, project: &ScanContext<'_>, package: &str) -> String {
-    if let Some(route) = matching_route(diagnostic, project, package) {
-        return format!(
-            "route-{}-{}",
-            normalize_identifier_part(route.method.as_str()),
-            normalize_route_path(&route.canonical_path)
-        );
-    }
+const ROUTE_PREFIX: &str = "route-";
 
+pub(crate) fn route_anchor(route: &RouteInfo) -> String {
+    format!(
+        "{ROUTE_PREFIX}{}-{}",
+        route.method.as_str(),
+        normalize_route_path(&route.canonical_path)
+    )
+}
+
+fn stable_anchor(diagnostic: &Diagnostic, project: &ScanContext<'_>, package: &str) -> String {
+    if diagnostic.fingerprint.starts_with(ROUTE_PREFIX) {
+        return diagnostic.fingerprint.clone();
+    }
     if let Some((file, span)) = diagnostic.span.as_ref().and_then(|span| {
         source_file_for_span(span, project, Some(package)).map(|file| (file, span))
     }) {
-        if let Some(function) = file
-            .functions
-            .iter()
-            .filter(|function| function.contains_line(span.line))
-            .min_by_key(|function| function.end_line.saturating_sub(function.start_line))
-        {
-            let mut symbol = function.module_path.clone();
-            symbol.push(function.name.clone());
-            return format!("symbol-{}", normalize_fingerprint_part(&symbol.join("::")));
+        let position = LineColumn {
+            line: span.line,
+            column: span.column.saturating_sub(1),
+        };
+        if let Some(scope) = file.diagnostic_scopes.iter().find(|scope| {
+            scope.range.contains(&position)
+                || (span.column == 1 && scope.range.start.line == span.line)
+        }) {
+            return format!("symbol-{}", scope.symbol);
         }
 
         return format!("line-{}", span.line);
@@ -132,18 +165,6 @@ fn stable_anchor(diagnostic: &Diagnostic, project: &ScanContext<'_>, package: &s
         .first()
         .map(evidence_anchor)
         .unwrap_or_else(|| "package".to_string())
-}
-
-fn matching_route<'a>(
-    diagnostic: &Diagnostic,
-    project: &'a ScanContext<'_>,
-    package: &str,
-) -> Option<&'a RouteInfo> {
-    let span = diagnostic.span.as_ref()?;
-    project
-        .routes
-        .iter()
-        .find(|route| route.package == package && spans_match(&route.span, span))
 }
 
 fn source_file_for_span<'a>(
@@ -166,12 +187,6 @@ fn span_matches_file(span: &SourceSpan, file: &SourceFile) -> bool {
         || normalize_path_part(span.file.as_str())
             == normalize_path_part(file.relative_path.as_str())
         || normalize_path_part(span.file.as_str()) == normalize_path_part(file.path.as_str())
-}
-
-fn spans_match(left: &SourceSpan, right: &SourceSpan) -> bool {
-    left.line == right.line
-        && (left.file == right.file
-            || normalize_path_part(left.file.as_str()) == normalize_path_part(right.file.as_str()))
 }
 
 fn normalized_file_path(file: &Utf8Path, project: &ScanContext<'_>) -> String {

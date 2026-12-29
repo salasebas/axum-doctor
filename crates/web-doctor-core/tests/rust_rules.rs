@@ -47,7 +47,7 @@ fn source_checks_use_the_callers_ids_paths_and_in_memory_text(
     assert_eq!(findings.len(), 1);
     let diagnostic = &findings[0];
     assert_eq!(diagnostic.id, "APP01");
-    assert_eq!(diagnostic.span, Some(SourceSpan::new(file.path, 2, 1)));
+    assert_eq!(diagnostic.span, Some(SourceSpan::new(file.path, 2, 5)));
     assert_eq!(diagnostic.fingerprint, "APP01:server:src/main.rs:2");
     assert_eq!(
         diagnostic.docs_url.as_deref(),
@@ -183,7 +183,7 @@ fn serve() {
     let findings = debug_prints::check(&rule, file, &syntax, &[4..=5, 6..=11]);
     assert_eq!(
         findings.into_iter().map(|d| d.span).collect::<Vec<_>>(),
-        [5, 6].map(|line| Some(SourceSpan::new(file.path, line, 1)))
+        [5, 6].map(|line| Some(SourceSpan::new(file.path, line, 5)))
     );
     Ok(())
 }
@@ -195,7 +195,7 @@ fn secret_diagnostics_preserve_source_lines_and_redact_values(
     let file = source("fn main() {\n    let password = \"sentinel-value\";\n}");
     let findings = hardcoded_secret::check(&rule, file, &syn::parse_file(file.text)?);
     assert_eq!(findings.len(), 1);
-    assert_eq!(findings[0].span, Some(SourceSpan::new(file.path, 2, 1)));
+    assert_eq!(findings[0].span, Some(SourceSpan::new(file.path, 2, 20)));
     let json = serde_json::to_string(&findings)?;
     assert!(json.contains("APP03 hardcoded secret-like value"));
     assert!(!json.contains("sentinel-value"));
@@ -241,7 +241,8 @@ async fn setup() {
     let findings = hardcoded_secret::check(&rule, file, &syn::parse_file(file.text)?);
     assert_eq!(
         findings.into_iter().map(|d| d.span).collect::<Vec<_>>(),
-        [12, 13, 14, 15, 20].map(|line| Some(SourceSpan::new(file.path, line, 1)))
+        [(12, 61), (13, 42), (14, 43), (15, 33), (20, 58)]
+            .map(|(line, column)| Some(SourceSpan::new(file.path, line, column)))
     );
     let file = source("#![cfg(test)]\nconst SECRET: &str = \"crate\";");
     assert!(hardcoded_secret::check(&rule, file, &syn::parse_file(file.text)?).is_empty());

@@ -37,6 +37,11 @@ pub mod workspace_resolver;
 pub use handler::HandlerRule;
 pub use test_context::{is_test_only, is_test_only_expr};
 
+/// Evidence keys for source identities shared with the diagnostic pipeline.
+pub const IDENTIFIER: &str = "identifier";
+/// The name of the constructor that created a resource.
+pub const CONSTRUCTOR: &str = "constructor";
+
 /// Source text and its workspace-relative path.
 #[derive(Debug, Clone, Copy)]
 pub struct Source<'a> {

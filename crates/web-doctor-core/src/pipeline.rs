@@ -49,10 +49,10 @@ impl DiagnosticPolicy<'_> {
         &self,
         raw: Vec<Diagnostic>,
         suppressions: &mut [Suppression],
-        fingerprint: impl Fn(&Diagnostic) -> String,
+        mut fingerprint: impl FnMut(&Diagnostic) -> String,
         unused: impl Fn(&Suppression) -> Option<Diagnostic>,
     ) -> ProcessedDiagnostics {
-        let apply_policy = |mut diagnostic: Diagnostic| {
+        let mut apply_policy = |mut diagnostic: Diagnostic| {
             if let Some(rule) = self.rules.get(&diagnostic.id) {
                 if !rule.is_enabled() {
                     return None;
@@ -67,7 +67,7 @@ impl DiagnosticPolicy<'_> {
             Some(diagnostic)
         };
 
-        let diagnostics = dedupe_diagnostics(raw.into_iter().filter_map(&apply_policy));
+        let diagnostics = dedupe_diagnostics(raw.into_iter().filter_map(&mut apply_policy));
         let (mut diagnostics, suppressed) =
             apply_suppressions(diagnostics, suppressions, self.suppression);
         diagnostics.extend(
