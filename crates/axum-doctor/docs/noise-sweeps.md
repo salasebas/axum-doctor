@@ -1,13 +1,13 @@
 # Benchmark Axum applications
 
-Run this command from a clean checkout with Git, stable Rust, Python 3.11 or
-later, and network access.
+Run this command from the Web Doctor workspace root in a clean checkout
+with Git, stable Rust, Python 3.11 or later, and network access.
 
 ```sh
 python3 benchmarks/run.py
 ```
 
-[The manifest](../benchmarks/projects.json) pins the repository, commit,
+[The manifest](https://github.com/salasebas/web-doctor/blob/main/benchmarks/projects.json) pins the repository, commit,
 license, Cargo manifest, and profile for each application. All five projects
 are public, unarchived, and active in December 2026. The Rust project
 maintains the first two services.
@@ -24,13 +24,13 @@ The benchmark scans source code locally. It sends no traffic to these services.
 The CLI selects packages with a direct Axum dependency.
 The default paths miss Chroma's `rust/frontend/src` and Kanidm's `server/core/src`.
 With zero source files scanned, the CLI still reports four diagnostics for
-Chroma and none for Kanidm. The [benchmark configuration](../benchmarks/paths.toml)
+Chroma and none for Kanidm. The [benchmark configuration](https://github.com/salasebas/web-doctor/blob/main/benchmarks/paths.toml)
 includes nested `src` directories and disables Git exclusions so local settings
 cannot hide tracked sources. The default rules stay unchanged.
 
 ## Read the results
 
-The script builds the release binary once. For each temporary checkout outside
+The script builds `cargo-web-doctor` in release mode once. For each temporary checkout outside
 this repository, it runs [Cargo metadata](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html)
 with `--locked` and warms up the CLI once. It then times five sequential
 `check --profile prod --locked --offline --fail-on off` runs. Each time
@@ -45,6 +45,8 @@ individual times, medians, and counts by observed rule and severity. Its `elapse
 includes setup and all projects.
 
 ## Baseline
+
+These measurements used `cargo-axum-doctor` before the workspace rename.
 
 On 2026-12-29 UTC, we ran `cb3a02c76e23bbf2b628bbc479c15014719284b7`
 twice on an 18-core Apple M5 Pro with macOS 26.7.3 and Cargo 1.100.1.

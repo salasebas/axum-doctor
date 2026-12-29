@@ -17,7 +17,7 @@ RUNS = 5
 ENV = {
     key: value
     for key, value in os.environ.items()
-    if not key.startswith("AXUM_DOCTOR_")
+    if not key.startswith(("WEB_DOCTOR_", "AXUM_DOCTOR_"))
     and key not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}
 } | {"GIT_TERMINAL_PROMPT": "0"}
 
@@ -45,7 +45,7 @@ def run(*command: str | Path) -> bytes:
 
 
 def build_doctor() -> Path:
-    binary = "cargo-axum-doctor"
+    binary = "cargo-web-doctor"
     messages = run(
         "cargo",
         "build",
@@ -64,7 +64,7 @@ def build_doctor() -> Path:
 
 def fetch(project: Project, repo: Path) -> Path:
     if repo.is_relative_to(ROOT):
-        raise ValueError("Set TMPDIR outside the axum-doctor checkout")
+        raise ValueError("Set TMPDIR outside the Web Doctor checkout")
     git = ["git", "-C", repo]
     run(*git, "init", "--quiet")
     run(*git, "fetch", "--quiet", "--no-tags", "--depth=1", "--", project.url, project.sha)
@@ -78,7 +78,7 @@ def fetch(project: Project, repo: Path) -> Path:
 
 def benchmark(project: Project, doctor: Path, reports: Path) -> dict[str, object]:
     reports.mkdir()
-    with tempfile.TemporaryDirectory(prefix="axum-doctor-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="web-doctor-") as tmp:
         manifest = fetch(project, Path(tmp).resolve())
         command = [
             doctor,
