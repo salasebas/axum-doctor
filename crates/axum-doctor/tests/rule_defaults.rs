@@ -108,6 +108,23 @@ fn rules_and_explain_show_whether_a_rule_is_on_by_default() -> TestResult {
 }
 
 #[test]
+fn inspect_config_shows_effective_activation() -> TestResult {
+    let project = Project::new(ROUTE)?;
+    project.configure("[rules]\nAXD9001 = { confidence = 'high' }\nAXD3005 = {}")?;
+    let manifest = project.root.join("Cargo.toml");
+    let config = cli(&[
+        "inspect",
+        "config",
+        "--offline",
+        "--manifest-path",
+        manifest.as_str(),
+    ])?;
+    assert!(config.contains("AXD9001: enabled=true"), "{config}");
+    assert!(config.contains("AXD3005: enabled=false"), "{config}");
+    Ok(())
+}
+
+#[test]
 fn a_suppression_is_unused_only_while_its_rule_is_on() -> TestResult {
     let directive = format!("// web-doctor: ignore {RULE} reason=\"reviewed\"");
     let needed = Project::new(&format!("{directive}\n{ROUTE}"))?;

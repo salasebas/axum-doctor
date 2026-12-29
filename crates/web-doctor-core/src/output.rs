@@ -407,6 +407,7 @@ fn sarif_rule_from_metadata<M>(metadata: &RuleMetadata<M>) -> serde_json::Value 
     let mut descriptor = json!({
         "id": metadata.id,
         "name": metadata.title,
+        "defaultConfiguration": { "enabled": metadata.enabled_by_default },
         "shortDescription": { "text": metadata.title },
         "fullDescription": { "text": metadata.explanation },
         "help": { "text": metadata.remediation }

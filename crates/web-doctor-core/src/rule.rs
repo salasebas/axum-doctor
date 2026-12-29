@@ -1,4 +1,8 @@
-use crate::{Category, Confidence, Diagnostic, DiagnosticBuilder, RuleSettings, Severity};
+use std::collections::BTreeMap;
+
+use crate::{
+    Category, Confidence, Diagnostic, DiagnosticBuilder, RuleConfig, RuleSettings, Severity,
+};
 
 /// Documentation location for a rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,7 +228,13 @@ impl<P, C, M> RuleRegistry<P, C, M> {
         self.catalog.iter().find(|entry| entry.id == id)
     }
 
-    /// Runs the checks that `settings` leaves on.
+    /// Resolve overrides against this registry's catalog after registering all rules.
+    #[must_use]
+    pub fn settings<'a>(&self, overrides: &'a BTreeMap<String, RuleConfig>) -> RuleSettings<'a> {
+        RuleSettings::new(self.rules(), overrides)
+    }
+
+    /// Run the checks selected by this registry's [settings](Self::settings).
     #[must_use]
     pub fn run(
         &self,

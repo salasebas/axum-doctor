@@ -49,6 +49,7 @@ Setting a severity or confidence enables the rule unless you specify
 - `rules` and `explain` show whether a rule is on by default. JSON output has the
   new `enabled_by_default` field.
 - `explain --format json` returns one object from `rules --format json`.
+- SARIF rule descriptors expose the same default in `defaultConfiguration.enabled`.
 - `inspect config` shows whether each configured rule is on, instead of `default`.
 - A suppression for a rule that is off no longer produces AXD0007.
 - Baseline entries for a rule that is off no longer count as stale, and
@@ -58,6 +59,6 @@ Setting a severity or confidence enables the rule unless you specify
 
 - Replace `rule_config.is_enabled()` with `settings.is_enabled(id)` or
   `DoctorConfig::rule_enabled(id)` to include the rule default.
-- In `web-doctor-core`, `RuleSettings::new(catalog, overrides)` resolves
+- In `web-doctor-core`, `registry.settings(&overrides)` resolves
   overrides against defaults. `RuleRegistry::run`, `Baseline::stale_count` and
   `Baseline::prune` take it as an argument, and `DiagnosticPolicy::rules` holds it.

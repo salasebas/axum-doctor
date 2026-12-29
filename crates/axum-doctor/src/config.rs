@@ -192,7 +192,7 @@ impl DoctorConfig {
     }
 
     pub(crate) fn rule_settings(&self) -> RuleSettings<'_> {
-        RuleSettings::new(built_in_rules().rules(), &self.rules)
+        built_in_rules().settings(&self.rules)
     }
 
     #[must_use]

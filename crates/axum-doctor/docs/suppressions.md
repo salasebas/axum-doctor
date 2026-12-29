@@ -22,7 +22,6 @@ Suppress a block:
 // web-doctor: end-ignore AXD7002
 ```
 
-Reasons are required by default in configuration. A suppression that no longer
-matches any diagnostic is reported as `AXD0007` so stale suppressions can be
-removed before they hide future findings. Suppressions for a rule that is off are
-not reported, because the scan did not look for its findings.
+By default, `AXD0006` reports a missing reason even if the suppressed rule
+is off. When a rule is off, `AXD0007` skips its directives. Once you enable
+the rule, `AXD0007` reports any directives that no longer match a finding.

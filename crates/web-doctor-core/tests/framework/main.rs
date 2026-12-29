@@ -9,8 +9,8 @@ use web_doctor_core::{
     render_github_annotations, render_human, render_json, render_rule_catalog_json,
     render_rule_catalog_sarif, render_sarif, Category, Confidence, Diagnostic, DiagnosticPolicy,
     DoctorReport, FailOn, OutputConfig, Profile, RenderOptions, RuleConfig, RuleContext,
-    RuleDefinition, RuleDocs, RuleMetadata, RuleMetadataSpec, RuleRegistry, RuleSettings,
-    RuleSeverity, Severity, SourceSpan, SuppressionConfig, Tool,
+    RuleDefinition, RuleDocs, RuleMetadata, RuleMetadataSpec, RuleRegistry, RuleSeverity, Severity,
+    SourceSpan, SuppressionConfig, Tool,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,7 +91,7 @@ fn a_rule_that_is_off_never_runs_its_check() {
                 project: &ran,
                 config: &(),
             },
-            &RuleSettings::new(registry.rules(), &overrides),
+            &registry.settings(&overrides),
         );
         assert!(findings.is_empty());
         assert_eq!(
@@ -113,7 +113,7 @@ fn a_framework_can_run_its_own_rule_and_render_its_own_identity(
             ..RuleConfig::default()
         },
     )]);
-    let settings = RuleSettings::new(registry.rules(), &overrides);
+    let settings = registry.settings(&overrides);
     let raw = registry.run(
         &RuleContext {
             project: &3,
@@ -159,6 +159,10 @@ fn a_framework_can_run_its_own_rule_and_render_its_own_identity(
     let sarif: Value = serde_json::from_str(&render_sarif(&report, registry.rules())?)?;
     let run = &sarif["runs"][0];
     assert_eq!(
+        run["tool"]["driver"]["rules"][0]["defaultConfiguration"]["enabled"],
+        false
+    );
+    assert_eq!(
         run["tool"]["driver"]["rules"][0]["helpUri"],
         "https://example.org/web/docs/rules/WEB001.md"
     );
@@ -193,7 +197,7 @@ fn sarif_lists_known_rules_before_unregistered_diagnostics(
             project: &3,
             config: &2,
         },
-        &RuleSettings::new(registry.rules(), &overrides),
+        &registry.settings(&overrides),
     ));
     let report = DoctorReport::<ExampleDoctor>::new("/app", Profile::Dev, FailOn::Off, findings);
     let sarif: Value = serde_json::from_str(&render_sarif(&report, registry.rules())?)?;
