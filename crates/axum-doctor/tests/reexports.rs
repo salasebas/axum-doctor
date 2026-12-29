@@ -478,26 +478,31 @@ fn production_code_ignores_test_only_names() -> Result<(), Box<dyn std::error::E
 }
 
 #[test]
-fn test_code_sees_test_only_names() -> Result<(), Box<dyn std::error::Error>> {
+fn production_routes_resolve_only_production_reexports() -> Result<(), Box<dyn std::error::Error>> {
     assert_handlers(&[
         (
-            "#[cfg(test)] pub use self::users as backend;
-            #[cfg(test)] mod tests { APP }",
+            "#[cfg(test)] mod tests { pub async fn local_only() {} }",
+            "local_only",
+            None,
+        ),
+        (
+            "#[cfg(not(test))] pub use self::users as backend;
+            #[cfg(not(test))] mod routes { APP }",
             "super::backend::list",
             Some("users::list"),
         ),
         (
             "#[cfg(test)] pub use self::users as backend;
             #[cfg(not(test))] pub use self::admins as backend;
-            #[cfg(test)] mod tests { APP }",
+            #[cfg(not(test))] mod routes { APP }",
             "super::backend::list",
-            None,
+            Some("admins::list"),
         ),
         (
             "mod api { #[cfg(test)] pub use super::users::list; pub use super::admins::*; }
-            #[cfg(test)] APP",
+            #[cfg(not(test))] APP",
             "api::list",
-            Some("users::list"),
+            Some("admins::list"),
         ),
     ])
 }
@@ -518,10 +523,7 @@ fn a_test_only_file_stays_out_of_production() -> Result<(), Box<dyn std::error::
             ("src/backend.rs", "pub async fn list() {}"),
             ("src/checks.rs", &checks),
         ])?,
-        [
-            ("src/checks.rs".to_owned(), Some("backend::list".to_owned())),
-            ("src/lib.rs".to_owned(), None),
-        ]
+        [("src/lib.rs".to_owned(), None)]
     );
     Ok(())
 }

@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "expect": [
+    { "id": "AXD2006", "severity": "warn" },
+    { "id": "AXD3001", "severity": "warn" },
+    { "id": "AXD1004", "severity": "warn", "file_suffix": "src/main.rs", "line": 7 }
+  ],
+  "allow_extra_diagnostics": false
+}
