@@ -1,65 +1,94 @@
+use std::error::Error;
 use std::fs;
 use std::process::Command;
 
 use assert_cmd::cargo::CommandCargoExt;
-use axum_doctor::{run_check, JsonReport, Profile, ScanOptions};
+use axum_doctor::{run_check, JsonReport, Profile, ScanOptions, ScanReport, SourceRange};
 use camino::Utf8PathBuf;
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+type TestResult = Result<(), Box<dyn Error>>;
 
-fn assert_new_findings(rule: &str, before: &str, after: &str, lines: &[usize]) -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let root = Utf8PathBuf::try_from(dir.path().canonicalize()?)?;
-    let manifest = root.join("Cargo.toml");
-    let source = root.join("src/lib.rs");
-    fs::create_dir(root.join("src"))?;
-    fs::write(
-        &manifest,
-        "[package]\nname = 'fingerprints'\nversion = '0.1.0'\nedition = '2021'\n\
-         [dependencies]\naxum = { path = 'axum' }\n\
-         [workspace]\nexclude = ['axum']\n",
-    )?;
-    fs::create_dir_all(root.join("axum/src"))?;
-    fs::write(
-        root.join("axum/Cargo.toml"),
-        "[package]\nname = 'axum'\nversion = '0.8.0'\nedition = '2021'\n",
-    )?;
-    fs::write(root.join("axum/src/lib.rs"), "")?;
-    fs::write(&source, before)?;
+struct Project {
+    dir: tempfile::TempDir,
+    options: ScanOptions,
+}
 
-    let options = ScanOptions {
-        manifest_path: Some(manifest.clone()),
-        profile: Some(Profile::Prod),
-        offline: true,
-        ..ScanOptions::default()
-    };
-    let base = run_check(&options)?;
-    assert_eq!(base.diagnostics.iter().filter(|d| d.id == rule).count(), 1);
-    fs::write(
-        root.join("base.json"),
-        serde_json::to_vec(&JsonReport::from(&base))?,
-    )?;
-    let output = Command::cargo_bin("cargo-axum-doctor")?
-        .args([
-            "baseline",
-            "--write",
-            "--profile",
-            "prod",
-            "--offline",
-            "--output",
-            "baseline.json",
-            "--manifest-path",
-        ])
-        .arg(manifest)
-        .output()?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(!fs::read_to_string(root.join("baseline.json"))?.contains("SYNTHETIC"));
+impl Project {
+    fn new(source: &str) -> Result<Self, Box<dyn Error>> {
+        let dir = tempfile::tempdir()?;
+        let root = Utf8PathBuf::try_from(dir.path().canonicalize()?)?;
+        fs::create_dir(root.join("src"))?;
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = 'fingerprints'\nversion = '0.1.0'\nedition = '2021'\n\
+             [dependencies]\naxum = { path = 'axum' }\n\
+             [workspace]\nexclude = ['axum']\n",
+        )?;
+        fs::create_dir_all(root.join("axum/src"))?;
+        fs::write(
+            root.join("axum/Cargo.toml"),
+            "[package]\nname = 'axum'\nversion = '0.8.0'\nedition = '2021'\n",
+        )?;
+        fs::write(root.join("axum/src/lib.rs"), "")?;
+        let project = Self {
+            dir,
+            options: ScanOptions {
+                manifest_path: Some(root.join("Cargo.toml")),
+                profile: Some(Profile::Prod),
+                offline: true,
+                ..ScanOptions::default()
+            },
+        };
+        project.write_source(source)?;
+        Ok(project)
+    }
 
-    fs::write(&source, after)?;
+    fn write_source(&self, source: &str) -> std::io::Result<()> {
+        fs::write(self.dir.path().join("src/lib.rs"), source)
+    }
+
+    fn write_base_report(&self, options: &ScanOptions) -> Result<ScanReport, Box<dyn Error>> {
+        let base = run_check(options)?;
+        fs::write(
+            self.dir.path().join("base.json"),
+            serde_json::to_vec(&JsonReport::from(&base))?,
+        )?;
+        Ok(base)
+    }
+
+    fn write_baseline(&self) -> TestResult {
+        let output = Command::cargo_bin("cargo-axum-doctor")?
+            .args(["baseline", "--write", "--profile", "prod", "--offline"])
+            .args(["--output", "baseline.json", "--manifest-path"])
+            .arg(self.dir.path().join("Cargo.toml"))
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }
+}
+
+fn lines(report: &ScanReport, rule: &str) -> Vec<usize> {
+    report
+        .diagnostics
+        .iter()
+        .filter(|d| d.id == rule)
+        .map(|d| d.span.as_ref().map_or(0, |span| span.line))
+        .collect()
+}
+
+fn assert_new_findings(rule: &str, before: &str, after: &str, expected: &[usize]) -> TestResult {
+    let project = Project::new(before)?;
+    let options = &project.options;
+    let base = project.write_base_report(options)?;
+    assert_eq!(lines(&base, rule).len(), 1);
+    project.write_baseline()?;
+    assert!(!fs::read_to_string(project.dir.path().join("baseline.json"))?.contains("SYNTHETIC"));
+
+    project.write_source(after)?;
     let baseline = run_check(&ScanOptions {
         baseline: Some("baseline.json".into()),
         ..options.clone()
@@ -67,16 +96,10 @@ fn assert_new_findings(rule: &str, before: &str, after: &str, lines: &[usize]) -
     let introduced = run_check(&ScanOptions {
         introduced_only: true,
         base_report: Some("base.json".into()),
-        ..options
+        ..options.clone()
     })?;
     for report in [&baseline, &introduced] {
-        let found = report
-            .diagnostics
-            .iter()
-            .filter(|d| d.id == rule)
-            .map(|d| d.span.as_ref().map_or(0, |span| span.line))
-            .collect::<Vec<_>>();
-        assert_eq!(found, lines, "{:?}", report.mode());
+        assert_eq!(lines(report, rule), expected, "{:?}", report.mode());
     }
     assert_eq!(baseline.summary.baseline_stale, 0);
     assert_eq!(baseline.summary.baseline_ignored, base.diagnostics.len());
@@ -326,4 +349,94 @@ fn hardcoded_binds_keep_their_scope_beside_another_item() -> TestResult {
         &format!("const N: usize = 0; {function}"),
         &[],
     )
+}
+
+fn introduced_in(project: &Project, changed_lines: &[usize]) -> Result<ScanReport, Box<dyn Error>> {
+    Ok(run_check(&ScanOptions {
+        introduced_only: true,
+        base_report: Some("base.json".into()),
+        changed_ranges: changed_lines
+            .iter()
+            .map(|line| SourceRange::new("src/lib.rs", *line, 1, *line, 80, None))
+            .collect(),
+        ..project.options.clone()
+    })?)
+}
+
+#[test]
+fn changed_ranges_attribute_identical_findings_to_the_edited_lines() -> TestResult {
+    const OLD: &str = r#"let api_key = "SYNTHETIC_old";"#;
+    const NEW: &str = r#"let api_key = "SYNTHETIC_new";"#;
+    const OTHER: &str = "let retries = 3;";
+    for (name, before, after, changed, expected) in [
+        (
+            "insert before",
+            &[OLD][..],
+            &[NEW, OLD][..],
+            &[2][..],
+            &[2][..],
+        ),
+        ("insert after", &[OLD], &[OLD, NEW], &[3], &[3]),
+        ("insert between", &[OLD, OLD], &[OLD, NEW, OLD], &[3], &[3]),
+        ("insert around", &[OLD], &[NEW, OLD, NEW], &[2, 4], &[2, 4]),
+        ("edit in place", &[OLD, OLD], &[NEW, OLD], &[2], &[]),
+        (
+            "edit and insert",
+            &[OLD, OLD],
+            &[NEW, NEW, OLD],
+            &[2, 3],
+            &[3],
+        ),
+        ("delete", &[OLD, OLD], &[OTHER, OLD], &[2], &[]),
+        ("delete and insert", &[OLD, OLD], &[OLD, NEW], &[3], &[]),
+        ("unrelated edit", &[OLD, OLD], &[OTHER, OLD, OLD], &[2], &[]),
+    ] {
+        let source = |body: &[&str]| format!("fn run() {{\n{}\n}}", body.join("\n"));
+        let project = Project::new(&source(before))?;
+        project.write_base_report(&project.options)?;
+        project.write_source(&source(after))?;
+
+        let report = introduced_in(&project, changed)?;
+
+        assert_eq!(lines(&report, "AXD7003"), expected, "{name}");
+        let diff = report.diff().ok_or("missing diff")?;
+        assert_eq!(diff.scoped_out_diagnostic_count, 0, "{name}");
+        assert_eq!(
+            diff.unchanged_diagnostic_count,
+            diff.current_diagnostic_count - expected.len(),
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn changed_ranges_keep_a_baselined_finding_matched() -> TestResult {
+    let project = Project::new("fn run() {\nlet token = \"SYNTHETIC_old\";\n}")?;
+    project.write_baseline()?;
+    let project = Project {
+        options: ScanOptions {
+            baseline: Some("baseline.json".into()),
+            ..project.options
+        },
+        ..project
+    };
+    project.write_base_report(&project.options)?;
+    project.write_source(
+        "fn run() {\nlet token = \"SYNTHETIC_new\";\nlet token = \"SYNTHETIC_old\";\n}",
+    )?;
+
+    assert_eq!(lines(&introduced_in(&project, &[2])?, "AXD7003"), [2]);
+    Ok(())
+}
+
+#[test]
+fn changed_ranges_attribute_unused_suppressions_to_the_edited_lines() -> TestResult {
+    let directive = "// web-doctor: ignore AXD7003 reason=\"obsolete\"\nlet retries = 3;";
+    let project = Project::new(&format!("fn run() {{\n{directive}\n}}"))?;
+    project.write_base_report(&project.options)?;
+    project.write_source(&format!("fn run() {{\n{directive}\n{directive}\n}}"))?;
+
+    assert_eq!(lines(&introduced_in(&project, &[2, 3])?, "AXD0007"), [2]);
+    Ok(())
 }
