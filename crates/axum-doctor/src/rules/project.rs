@@ -1,5 +1,8 @@
-use crate::model::{Category, Confidence, Diagnostic, Severity, SourceSpan};
+use crate::model::{Category, Confidence, Diagnostic, Severity};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
+use web_doctor_core::rust_rules::{
+    missing_lockfile, suppression_missing_reason, workspace_resolver,
+};
 
 use super::helpers::{base, selected_axum_packages, workspace_rule, RuleSpec};
 
@@ -32,42 +35,15 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
             check_multiple_axum_apps,
         ),
         workspace_rule(
-            RuleSpec {
-                id: "AXD0003",
-                title: "No Cargo.lock for application package",
-                category: Category::Project,
-                severity: Severity::Warn,
-                confidence: Confidence::Medium,
-                tags: &["project", "ci"],
-                explanation: "Reports application packages without a Cargo.lock file for reproducible builds.",
-                remediation: "Commit Cargo.lock for application packages so CI and deployments resolve the same dependency graph.",
-            },
+            missing_lockfile::spec("AXD0003"),
             check_missing_lockfile,
         ),
         workspace_rule(
-            RuleSpec {
-                id: "AXD0005",
-                title: "Workspace resolver not configured",
-                category: Category::Project,
-                severity: Severity::Info,
-                confidence: Confidence::High,
-                tags: &["project"],
-                explanation: "Reports workspaces that do not set an explicit Cargo feature resolver.",
-                remediation: "Set workspace.resolver to 2 in the workspace manifest.",
-            },
+            workspace_resolver::spec("AXD0005"),
             check_workspace_resolver,
         ),
         workspace_rule(
-            RuleSpec {
-                id: "AXD0006",
-                title: "Suppression missing reason",
-                category: Category::Project,
-                severity: Severity::Info,
-                confidence: Confidence::High,
-                tags: &["project", "suppressions"],
-                explanation: "Reports inline suppression directives that omit the configured reason field.",
-                remediation: "Add reason=\"...\" to each suppression directive that is meant to remain.",
-            },
+            suppression_missing_reason::spec("AXD0006"),
             check_suppression_missing_reason,
         ),
     ]
@@ -114,69 +90,34 @@ pub(super) fn check_missing_lockfile(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    if context.project.workspace.cargo_lock_exists {
-        return Vec::new();
-    }
-    selected_axum_packages(context.project)
-        .filter(|package| package.has_binary_target())
-        .map(|package| {
-            base(metadata)
-                .package(package.name.clone())
-                .message("Application package has a binary target, but the workspace has no Cargo.lock.")
-                .evidence("workspace", "Cargo.lock missing")
-                .help("Commit Cargo.lock for deployable Rust applications so CI and production resolve the same dependency graph.")
-                .fingerprint(format!("AXD0003:{}:missing-lockfile", package.name))
-                .build()
-        })
-        .collect()
+    let lockfile = if context.project.workspace.cargo_lock_exists {
+        missing_lockfile::Lockfile::Present
+    } else {
+        missing_lockfile::Lockfile::Missing
+    };
+    let binaries = selected_axum_packages(context.project)
+        .filter(|pkg| pkg.has_binary_target())
+        .map(|pkg| pkg.name.as_str());
+    missing_lockfile::check(metadata, lockfile, binaries)
 }
 
 pub(super) fn check_workspace_resolver(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    if context.project.workspace.workspace_resolver.is_some() {
-        return Vec::new();
-    }
-    vec![base(metadata)
-        .message("Workspace manifest does not set an explicit resolver.")
-        .evidence("Cargo.toml", "workspace.resolver missing")
-        .help("Set `[workspace] resolver = \"2\"` to make feature resolution explicit.")
-        .fingerprint("AXD0005:workspace:resolver-missing")
-        .build()]
+    workspace_resolver::check(
+        metadata,
+        context.project.workspace.workspace_resolver.as_deref(),
+    )
 }
 
 pub(super) fn check_suppression_missing_reason(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    if !context.config.suppression.require_reason {
-        return Vec::new();
-    }
-    context
-        .project
-        .source_index
-        .suppressions
-        .iter()
-        .filter(|suppression| suppression.reason.is_none())
-        .map(|suppression| {
-            base(metadata)
-                .span(SourceSpan::new(
-                    suppression.file.clone(),
-                    suppression.start_line,
-                    1,
-                ))
-                .message(format!(
-                    "Suppression for {} is missing a reason.",
-                    suppression.rule_id
-                ))
-                .evidence("suppression", format!("ignore {}", suppression.rule_id))
-                .help("Add `reason=\"...\"` to explain why the suppression is intentional.")
-                .fingerprint(format!(
-                    "AXD0006:{}:{}",
-                    suppression.file, suppression.start_line
-                ))
-                .build()
-        })
-        .collect()
+    suppression_missing_reason::check(
+        metadata,
+        &context.config.suppression,
+        &context.project.source_index.suppressions,
+    )
 }

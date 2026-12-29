@@ -1,22 +1,13 @@
-use semver::Version;
+use web_doctor_core::rust_rules::duplicate_runtime_crates;
 
-use crate::model::{Category, Confidence, Diagnostic, Severity};
+use crate::model::Diagnostic;
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
-use super::helpers::{base, dependency_graph_rule, RuleSpec};
+use super::helpers::dependency_graph_rule;
 
 pub(super) fn rules() -> Vec<RuleDefinition> {
     vec![dependency_graph_rule(
-        RuleSpec {
-            id: "AXD12001",
-            title: "Duplicate core runtime crates",
-            category: Category::DependencyHygiene,
-            severity: Severity::Warn,
-            confidence: Confidence::High,
-            tags: &["dependencies"],
-            explanation: "Reports duplicate core runtime crates that can indicate dependency hygiene issues.",
-            remediation: "Align runtime crate versions or remove duplicate direct dependencies where possible.",
-        },
+        duplicate_runtime_crates::spec("AXD12001"),
         check_duplicate_runtime_crates,
     )]
 }
@@ -39,25 +30,14 @@ pub(super) fn check_duplicate_runtime_crates(
         "sqlx",
         "reqwest",
     ];
-    core_crates
-        .iter()
-        .filter_map(|crate_name| {
-            let versions = context.project.dependencies.versions_for(crate_name)?;
-            let majors = versions
-                .iter()
-                .filter_map(|version| Version::parse(version).ok().map(|version| version.major))
-                .collect::<std::collections::BTreeSet<_>>();
-            (majors.len() > 1).then(|| {
-                base(metadata)
-                    .message(format!(
-                        "Multiple major versions of `{crate_name}` were found: {}.",
-                        versions.iter().cloned().collect::<Vec<_>>().join(", ")
-                    ))
-                    .evidence("cargo_metadata", format!("{crate_name}: {versions:?}"))
-                    .help("Review duplicate core runtime crates. cargo-deny can enforce broader dependency policy.")
-                    .fingerprint(format!("AXD12001:{crate_name}:multiple-majors"))
-                    .build()
-            })
-        })
-        .collect()
+    duplicate_runtime_crates::check(
+        metadata,
+        core_crates.into_iter().filter_map(|name| {
+            context
+                .project
+                .dependencies
+                .versions_for(name)
+                .map(|versions| (name, versions))
+        }),
+    )
 }

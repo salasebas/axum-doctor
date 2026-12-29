@@ -1,6 +1,5 @@
-use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{Expr, ExprAssign, ExprCall, ExprMethodCall, ExprStruct, Lit, Member, Pat};
+use syn::{Expr, ExprCall, ExprMethodCall, Lit};
 
 use crate::model::{
     Confidence, Diagnostic, DiagnosticBuilder, FunctionInfo, PackageInfo, ProjectSnapshot,
@@ -131,155 +130,24 @@ pub(super) fn find_lines<'a>(
 pub(super) fn handler_body_diagnostics(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
-    needles: &[&str],
-    message: &'static str,
-    help: &'static str,
-    id: &'static str,
-    slug: &'static str,
+    rule: web_doctor_core::rust_rules::HandlerRule,
+    message: &str,
+    help: &str,
 ) -> Vec<Diagnostic> {
-    let mut diagnostics = Vec::new();
-    for file in &context.project.source_index.files {
-        for function in file.functions.iter().filter(|function| function.is_handler) {
-            if let Some(needle) = needles
-                .iter()
-                .find(|needle| function.body.contains(**needle))
-            {
-                diagnostics.push(
-                    base(metadata)
-                        .package(file.package.clone())
-                        .span(file.span_at(function.start_line, 1))
-                        .message(message)
-                        .evidence("handler", format!("{} contains `{needle}`", function.name))
-                        .help(help)
-                        .fingerprint(format!(
-                            "{id}:{}:{}:{}:{slug}",
-                            file.package, file.relative_path, function.name
-                        ))
-                        .build(),
-                );
-            }
-        }
-    }
-    diagnostics
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct SecretAssignment {
-    pub(super) line: usize,
-    pub(super) identifier: String,
-}
-
-pub(super) fn hardcoded_secret_assignments(file: &SourceFile) -> Vec<SecretAssignment> {
-    let Ok(parsed) = syn::parse_file(&file.text) else {
-        return Vec::new();
-    };
-
-    let mut collector = SecretAssignmentCollector::default();
-    collector.visit_file(&parsed);
-    collector.assignments
-}
-
-#[derive(Default)]
-struct SecretAssignmentCollector {
-    assignments: Vec<SecretAssignment>,
-}
-
-impl SecretAssignmentCollector {
-    fn collect(&mut self, identifier: &syn::Ident, value: &Expr) {
-        let identifier = identifier.to_string();
-        let Some(literal) = direct_string_literal(value) else {
-            return;
-        };
-        if !secret_name_candidate(&identifier)
-            || is_placeholder_secret_example(&identifier, literal)
-        {
-            return;
-        }
-
-        self.assignments.push(SecretAssignment {
-            line: value.span().start().line.max(1),
-            identifier,
-        });
-    }
-
-    fn collect_member(&mut self, member: &Member, value: &Expr) {
-        if let Member::Named(identifier) = member {
-            self.collect(identifier, value);
-        }
-    }
-}
-
-impl<'ast> Visit<'ast> for SecretAssignmentCollector {
-    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
-        self.collect(&item.ident, &item.expr);
-        syn::visit::visit_item_const(self, item);
-    }
-
-    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
-        self.collect(&item.ident, &item.expr);
-        syn::visit::visit_item_static(self, item);
-    }
-
-    fn visit_local(&mut self, local: &'ast syn::Local) {
-        if let (Pat::Ident(identifier), Some(init)) = (&local.pat, &local.init) {
-            self.collect(&identifier.ident, &init.expr);
-        }
-        syn::visit::visit_local(self, local);
-    }
-
-    fn visit_expr_struct(&mut self, expression: &'ast ExprStruct) {
-        for field in &expression.fields {
-            self.collect_member(&field.member, &field.expr);
-        }
-        syn::visit::visit_expr_struct(self, expression);
-    }
-
-    fn visit_expr_assign(&mut self, assign: &'ast ExprAssign) {
-        match ungrouped_expression(&assign.left) {
-            Expr::Field(field) => self.collect_member(&field.member, &assign.right),
-            Expr::Path(path) => {
-                if let Some(identifier) = path.path.get_ident() {
-                    self.collect(identifier, &assign.right);
-                }
-            }
-            _ => {}
-        }
-        syn::visit::visit_expr_assign(self, assign);
-    }
-}
-
-fn direct_string_literal(expression: &Expr) -> Option<&syn::LitStr> {
-    match expression {
-        Expr::Group(group) => direct_string_literal(&group.expr),
-        Expr::Lit(literal) => match &literal.lit {
-            Lit::Str(value) => Some(value),
-            _ => None,
-        },
-        Expr::Paren(paren) => direct_string_literal(&paren.expr),
-        _ => None,
-    }
-}
-
-fn is_placeholder_secret_example(identifier: &str, literal: &syn::LitStr) -> bool {
-    [identifier, &literal.value()].iter().any(|value| {
-        let lower = value.to_ascii_lowercase();
-        lower.contains("example") || lower.contains("placeholder")
-    })
-}
-
-fn secret_name_candidate(candidate: &str) -> bool {
-    let segments = candidate
-        .split('_')
-        .filter(|segment| !segment.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect::<Vec<_>>();
-
-    segments
+    context
+        .project
+        .source_index
+        .files
         .iter()
-        .any(|segment| matches!(segment.as_str(), "secret" | "password" | "apikey" | "token"))
-        || segments
-            .windows(2)
-            .any(|segments| segments[0] == "api" && segments[1] == "key")
+        .flat_map(|file| {
+            file.functions
+                .iter()
+                .filter(|function| function.is_handler)
+                .filter_map(move |function| {
+                    rule.check(metadata, file.rust_function(function), message, help)
+                })
+        })
+        .collect()
 }
 
 pub(super) fn active_cors_credentials_wildcard(file: &SourceFile) -> Option<SourceRange> {
@@ -420,30 +288,5 @@ pub(super) fn path_matches_public(path: &str, public_path: &str) -> bool {
         path.starts_with(prefix)
     } else {
         path == public_path
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::secret_name_candidate;
-
-    #[test]
-    fn recognizes_secret_identifier_segments() {
-        for identifier in [
-            "JWT_SECRET",
-            "API_KEY",
-            "APIKEY",
-            "PASSWORD",
-            "ACCESS_TOKEN",
-            "REFRESH_TOKEN",
-            "TOKEN",
-        ] {
-            assert!(secret_name_candidate(identifier), "{identifier}");
-        }
-    }
-
-    #[test]
-    fn ignores_plural_token_namespace_segments() {
-        assert!(!secret_name_candidate("JWT_REDIS_REVOKED_TOKENS_KEY"));
     }
 }

@@ -15,6 +15,9 @@ mod pipeline;
 mod report;
 mod rule;
 
+#[cfg(feature = "rust-rules")]
+pub mod rust_rules;
+
 pub use baseline::{Baseline, BaselineItem};
 pub use config::{RuleConfig, RuleSeverity, SuppressionConfig};
 pub use diagnostic::{

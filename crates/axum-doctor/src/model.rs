@@ -144,6 +144,27 @@ pub struct SourceFile {
 }
 
 impl SourceFile {
+    pub(crate) fn rust_function<'a>(
+        &'a self,
+        function: &'a FunctionInfo,
+    ) -> web_doctor_core::rust_rules::Function<'a> {
+        web_doctor_core::rust_rules::Function {
+            package: &self.package,
+            path: &self.relative_path,
+            name: &function.name,
+            start_line: function.start_line,
+            body: &function.body,
+        }
+    }
+
+    pub(crate) fn rust_source(&self) -> web_doctor_core::rust_rules::Source<'_> {
+        web_doctor_core::rust_rules::Source {
+            package: &self.package,
+            path: &self.relative_path,
+            text: &self.text,
+        }
+    }
+
     #[cfg(feature = "unstable-api")]
     #[must_use]
     pub fn line_text(&self, line: usize) -> Option<&str> {

@@ -1,11 +1,12 @@
 use camino::Utf8Path;
+use web_doctor_core::rust_rules::unused_suppression;
 
 use crate::config::DoctorConfig;
 use crate::model::{
-    Baseline, Category, Confidence, Diagnostic, DoctorReport, Evidence, ProjectSnapshot, RouteInfo,
-    Severity, SourceFile, SourceSpan, Suppression,
+    Baseline, Diagnostic, DoctorReport, Evidence, ProjectSnapshot, RouteInfo, SourceFile,
+    SourceSpan, Suppression,
 };
-use crate::rule::{built_in_metadata, RuleExecutionMode, RuleMetadata, RuleMetadataSpec};
+use crate::rule::{built_in_metadata, RuleExecutionMode, RuleMetadata};
 use web_doctor_core::{DiagnosticPolicy, IntroducedOnlyComparison, ProcessedDiagnostics};
 
 struct ScanContext<'a> {
@@ -58,37 +59,12 @@ fn diagnostic_has_route_identity(diagnostic: &Diagnostic) -> bool {
 }
 
 fn unused_suppression_diagnostic(suppression: &Suppression) -> Diagnostic {
-    unused_suppression_metadata()
-        .diagnostic_builder()
-        .span(SourceSpan::new(
-            suppression.file.clone(),
-            suppression.start_line,
-            1,
-        ))
-        .message(format!(
-            "Suppression for {} did not match any diagnostic.",
-            suppression.rule_id
-        ))
-        .evidence(
-            "suppression",
-            format!("unused ignore {}", suppression.rule_id),
-        )
-        .help("Remove stale suppressions so future findings are not hidden accidentally.")
-        .build()
+    unused_suppression::check(&unused_suppression_metadata(), suppression)
 }
 
 fn unused_suppression_metadata() -> RuleMetadata {
     built_in_metadata(
-        RuleMetadataSpec {
-            id: "AXD0007",
-            title: "Unused suppression",
-            category: Category::Project,
-            severity: Severity::Warn,
-            confidence: Confidence::High,
-            tags: &["project", "suppressions"],
-            explanation: "Reports inline suppression directives that did not match any diagnostic in the current run.",
-            remediation: "Remove stale suppressions or update them to match a current diagnostic intentionally.",
-        },
+        unused_suppression::spec("AXD0007"),
         RuleExecutionMode::DiagnosticPipeline,
     )
 }
@@ -310,7 +286,7 @@ fn trim_separator_runs(value: &str, separator: char) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{FailOn, Profile, SourceRange};
+    use crate::model::{Category, FailOn, Profile, Severity, SourceRange};
     use camino::Utf8PathBuf;
     use std::collections::BTreeSet;
     use web_doctor_core::ReportMode;

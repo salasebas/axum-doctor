@@ -8,6 +8,27 @@ The workspace builds two Cargo commands and a shared library.
   `cargo axum-doctor` command. Both commands share the parser and rule catalog.
 - `web-doctor-core` defines the rule registry, filtering, and output formats.
 
+## Shared Rust checks
+
+`web-doctor-core` works on its own for rule registration, diagnostics,
+severity overrides, suppression matching, baselines and reports. Enable
+its `rust-rules` feature to reuse 18 checks without linking an analyzer.
+
+- Twelve checks consume Cargo facts, Dockerfile text, source files, functions
+  or suppression directives. They cover the lockfile, resolver, duplicate
+  runtime dependencies, floating image tags, debug builds, debug prints,
+  tracing initialization, hardcoded binds and secrets, HTTP timeouts, missing
+  suppression reasons and unused suppressions.
+- Six checks consume functions that an analyzer has classified as handlers.
+  They detect pool or HTTP client construction, environment reads, unwraps,
+  placeholders and panics. The analyzer supplies guidance for its framework.
+
+The caller reads files and supplies in-memory text, including editor overlays.
+It assigns IDs and documentation URLs, selects packages and dependencies,
+and decides which checks to register. For example, the Axum adapter assigns
+`AXD6002` to the shared client timeout check and runs it on every indexed
+function. It runs `AXD6001` only on handlers.
+
 ## Adding a framework
 
 Depend on `web-doctor-core` directly. The [example framework test](https://github.com/salasebas/web-doctor/blob/main/crates/web-doctor-core/tests/framework/main.rs)
@@ -24,7 +45,7 @@ runs a rule and renders reports without linking the Axum scanner.
   and catalog to the shared renderers. The CLI controls file I/O and exit codes.
 
 Axum owns package selection, source indexing, route and handler detection,
-`AXD` checks, configuration discovery, and inline directive syntax. It also
+the `AXD` catalog, router and middleware checks, configuration discovery, and inline directive syntax. It also
 decides when a new route matters outside the changed lines of a diff.
 
 ## Axum pipeline

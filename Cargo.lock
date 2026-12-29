@@ -665,8 +665,11 @@ name = "web-doctor-core"
 version = "0.0.1"
 dependencies = [
  "camino",
+ "proc-macro2",
+ "semver",
  "serde",
  "serde_json",
+ "syn",
 ]
 
 [[package]]

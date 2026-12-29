@@ -35,6 +35,12 @@ Axum is the first supported framework. Web Doctor uses Cargo metadata to
 select packages and applies the Axum analyzer's rules and configuration.
 Other frameworks are planned. The CLI and report formats are experimental.
 
+## Shared rules
+
+The [core library](crates/web-doctor-core) provides diagnostics and reports.
+Its optional `rust-rules` feature lets analyzers reuse checks for Cargo,
+Dockerfiles, HTTP clients and request handlers.
+
 ## Development
 
 ```sh

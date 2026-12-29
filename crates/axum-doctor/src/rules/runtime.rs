@@ -1,5 +1,6 @@
 use crate::model::{Category, Confidence, Diagnostic, Severity};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
+use web_doctor_core::rust_rules::hardcoded_bind;
 
 use super::helpers::{
     base, find_lines, selected_axum_packages, source_contains, source_contains_any,
@@ -35,16 +36,7 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
             check_missing_graceful_shutdown,
         ),
         source_file_scan_rule(
-            RuleSpec {
-                id: "AXD1004",
-                title: "Hardcoded bind address or port",
-                category: Category::Runtime,
-                severity: Severity::Warn,
-                confidence: Confidence::High,
-                tags: &["runtime", "config"],
-                explanation: "Reports source-level bind addresses or ports that look hardcoded.",
-                remediation: "Load bind host and port from configuration or environment instead of hardcoding deployment values.",
-            },
+            hardcoded_bind::spec("AXD1004"),
             check_hardcoded_bind,
         ),
     ]
@@ -96,25 +88,11 @@ pub(super) fn check_hardcoded_bind(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    find_lines(context, |line| {
-        line.contains("TcpListener::bind(\"0.0.0.0:")
-            || line.contains("TcpListener::bind(\"127.0.0.1:")
-            || line.contains("SocketAddr::from(([0, 0, 0, 0],")
-            || line.contains("SocketAddr::from(([127, 0, 0, 1],")
-    })
-    .into_iter()
-    .map(|(file, line, text)| {
-        base(metadata)
-            .package(file.package.clone())
-            .span(file.span_at(line, 1))
-            .message("The server bind address or port appears to be hardcoded.")
-            .evidence("source", text.trim())
-            .help("Load bind host/port from typed configuration or environment at startup.")
-            .fingerprint(format!(
-                "AXD1004:{}:{}:{line}",
-                file.package, file.relative_path
-            ))
-            .build()
-    })
-    .collect()
+    context
+        .project
+        .source_index
+        .files
+        .iter()
+        .flat_map(|file| hardcoded_bind::check(metadata, file.rust_source()))
+        .collect()
 }
