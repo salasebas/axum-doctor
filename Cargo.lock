@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "actix-doctor"
+version = "0.0.1"
+dependencies = [
+ "web-doctor-core",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -430,6 +437,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
+name = "rocket-doctor"
+version = "0.0.1"
+dependencies = [
+ "web-doctor-core",
+]
+
+[[package]]
 name = "rustix"
 version = "1.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -647,6 +661,13 @@ checksum = "29790946404f91d9c5d06f9874efddea1dc06c5efe94541a7d6863108e3a5e4b"
 dependencies = [
  "same-file",
  "winapi-util",
+]
+
+[[package]]
+name = "warp-doctor"
+version = "0.0.1"
+dependencies = [
+ "web-doctor-core",
 ]
 
 [[package]]

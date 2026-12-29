@@ -1,6 +1,13 @@
 [workspace]
 resolver = "2"
-members = ["crates/web-doctor", "crates/web-doctor-core", "crates/axum-doctor"]
+members = [
+    "crates/web-doctor",
+    "crates/web-doctor-core",
+    "crates/axum-doctor",
+    "crates/actix-doctor",
+    "crates/rocket-doctor",
+    "crates/warp-doctor",
+]
 exclude = ["crates/axum-doctor/fixtures/*"]
 
 [workspace.package]
