@@ -3,6 +3,7 @@ use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 use web_doctor_core::rust_rules::{hardcoded_secret, HandlerRule};
 
 use super::helpers::{handler_body_diagnostics, handler_body_rule, source_file_scan_rule};
+use super::production::production_files;
 
 pub(super) fn rules() -> Vec<RuleDefinition> {
     vec![
@@ -31,11 +32,7 @@ pub(super) fn check_hardcoded_secret(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    context
-        .project
-        .source_index
-        .files
-        .iter()
+    production_files(context.project)
         .flat_map(|file| hardcoded_secret::check(metadata, file.rust_source()))
         .collect()
 }
