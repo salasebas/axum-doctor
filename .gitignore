@@ -22,5 +22,6 @@ temp/
 skills-lock.json
 
 # Local planning notes.
-plans/
+**/plans/*
+!/plans/complete-web-doctor-roadmap.md
 advisor-plans/
