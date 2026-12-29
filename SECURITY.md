@@ -27,8 +27,8 @@ discovery.
 
 Rust source reads are workspace-bounded. Candidate `.rs` files are canonicalized
 before reading; files whose canonical target is outside the discovered workspace
-root are skipped. In-workspace symlink targets are scanned and reported through
-their workspace-relative source path.
+root are skipped. A file reached through a symlink is scanned once per package and
+reported under its real path, even when only the symlink is in the scanned paths.
 
 In-memory file overlays are accepted only for package/workspace-contained
 paths. Relative overlay paths are package-root relative. Absolute overlay paths

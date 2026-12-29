@@ -1,4 +1,6 @@
-use camino::Utf8PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+
+use camino::{Utf8Path, Utf8PathBuf};
 use ignore::WalkBuilder;
 
 use crate::config::{DoctorConfig, IncludeBase};
@@ -6,15 +8,15 @@ use crate::model::{PackageInfo, SourceIndex};
 use crate::path_filter::PathFilter;
 use crate::{DoctorError, DoctorResult};
 
-use super::facts::read_source_file;
-use super::overlay::{PackageOverlays, SourceBoundary};
+use super::facts::read_source_views;
+use super::overlay::{SourceBoundary, SourceOverlay};
 use super::suppressions::parse_suppressions;
 
 pub(super) fn scan_package(
     package: &PackageInfo,
     config: &DoctorConfig,
     include_base: IncludeBase,
-    mut overlays: PackageOverlays<'_>,
+    overlays: Vec<SourceOverlay<'_>>,
     boundary: &SourceBoundary<'_>,
     index: &mut SourceIndex,
 ) -> DoctorResult<()> {
@@ -28,6 +30,8 @@ pub(super) fn scan_package(
         &config.paths.include,
         &config.paths.exclude,
     )?;
+    let is_scanned = |path: &Utf8Path| path.extension() == Some("rs") && filter.should_scan(path);
+    let mut sources = BTreeMap::<Utf8PathBuf, BTreeSet<Utf8PathBuf>>::new();
     let mut builder = WalkBuilder::new(&package.package_root);
     let member_roots = boundary.member_roots.clone();
     builder
@@ -53,26 +57,33 @@ pub(super) fn scan_package(
             }
         };
 
-        if !path.is_file() || path.extension() != Some("rs") || !filter.should_scan(&path) {
+        if !path.is_file() || !is_scanned(&path) {
             continue;
         }
 
-        if !boundary.owns_source(package, &path)? {
-            continue;
+        if let Some(real_path) = boundary.real_path(package, &path)? {
+            sources.entry(real_path).or_default().insert(path);
         }
-
-        let file = read_source_file(package, &path, overlays.remove(&path))?;
-        index.suppressions.extend(parse_suppressions(&file));
-        index.files.push(file);
     }
 
-    for (path, overlay) in overlays {
-        if path.extension() != Some("rs") || !filter.should_scan(&path) {
-            continue;
+    let mut edited = BTreeMap::new();
+    for source in overlays {
+        if is_scanned(&source.path) {
+            sources
+                .entry(source.real_path.clone())
+                .or_default()
+                .insert(source.path);
         }
-        let file = read_source_file(package, &path, Some(overlay))?;
-        index.suppressions.extend(parse_suppressions(&file));
-        index.files.push(file);
+        edited.insert(source.real_path, source.overlay);
+    }
+
+    for (real_path, paths) in sources {
+        let overlay = edited.remove(&real_path);
+        let views = read_source_views(package, &real_path, paths, overlay)?;
+        index
+            .suppressions
+            .extend(views.first().into_iter().flat_map(parse_suppressions));
+        index.files.extend(views);
     }
 
     Ok(())

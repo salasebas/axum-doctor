@@ -24,7 +24,7 @@ pub(super) fn extract_topology(
     config: &DoctorConfig,
     symbols: &FunctionSymbolIndex,
 ) -> ExtractedTopology {
-    let Ok(parsed) = &file.syntax else {
+    let Some(parsed) = file.parsed() else {
         return ExtractedTopology::default();
     };
 

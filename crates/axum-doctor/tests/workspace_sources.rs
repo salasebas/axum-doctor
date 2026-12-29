@@ -168,7 +168,7 @@ fn symlinks_cannot_import_sources_or_overlays_from_other_members() -> TestResult
     options
         .overlays
         .push(FileOverlay::new("src/linked/new.rs", SOURCE, "1"));
-    assert_eq!(findings(&options)?, [ROOT, "root:src/local.rs"]);
+    assert_eq!(findings(&options)?, [ROOT]);
     Ok(())
 }
 

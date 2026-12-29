@@ -103,7 +103,9 @@ output.
 By default, the scanner reads Rust files under each selected package's `src/`
 directory. A nested workspace member owns its own files even when you select
 only the parent. The scanner resolves symlinks before reading files and skips
-targets outside the workspace or in another package.
+targets outside the workspace or in another package. It scans a file once, no
+matter how many symlinks lead to it, and reports findings under the real path.
+To skip a file, exclude its symlinks too.
 
 Workspace discovery runs `cargo metadata`. Normal `check` invocations use
 Cargo's default metadata behavior, which may consult configured registries. Pass

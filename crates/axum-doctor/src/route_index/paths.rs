@@ -261,7 +261,7 @@ pub(super) fn method_span(file: &SourceFile, method_call: &ExprMethodCall) -> So
 pub(super) fn router_id(file: &SourceFile, span: &SourceSpan) -> String {
     format!(
         "{}:{}:{}:{}",
-        file.package, file.relative_path, span.line, span.column
+        file.package, file.scanned_path, span.line, span.column
     )
 }
 
