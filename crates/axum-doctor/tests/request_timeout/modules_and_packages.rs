@@ -56,6 +56,8 @@ mod quiet { pub async fn bounded(request: Request, next: Next) -> Response { nex
 #[test]
 fn middleware_reached_through_a_module_reexport_is_inspected(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let covered: &[Severity] = &[];
+    let uncovered: &[Severity] = &[Severity::Warn];
     let unresolved: &[Severity] = &[Severity::Info];
     let reexports = [
         (
@@ -64,55 +66,55 @@ fn middleware_reached_through_a_module_reexport_is_inspected(
                 tokio::time::timeout(LIMIT, next.run(request)).await.unwrap_or_else(|_| timed_out()) \
             } } mod slow { pub async fn limit(request: Request, next: Next) -> Response { next.run(request).await } }",
             "fast::limit",
-            &[],
+            covered,
         ),
         (
             "renamed module",
             "mod http { pub use super::layers as server; }",
             "http::server::bounded",
-            &[] as &[Severity],
+            covered,
         ),
         (
             "renamed module without a timeout",
             "mod http { pub use super::layers as server; }",
             "http::server::logged",
-            &[Severity::Warn],
+            uncovered,
         ),
         (
             "module named by self in a group",
             "mod http { pub use super::layers::{self}; }",
             "http::layers::bounded",
-            &[],
+            covered,
         ),
         (
             "module renamed by self in a group",
             "mod http { pub use super::layers::{self as server}; }",
             "http::server::bounded",
-            &[],
+            covered,
         ),
         (
             "module inside a re-exported module",
             "mod http { pub use super::api as v1; } mod api { pub use super::layers as server; }",
             "http::v1::server::bounded",
-            &[],
+            covered,
         ),
         (
             "function renamed by its re-export",
             "mod http { pub use super::layers::bounded as limit; }",
             "http::limit",
-            &[],
+            covered,
         ),
         (
             "glob",
             "mod http { pub use super::layers::*; }",
             "http::bounded",
-            &[],
+            covered,
         ),
         (
             "module visible in the crate",
             "mod http { pub(crate) use super::quiet as server; }",
             "http::server::bounded",
-            &[Severity::Warn],
+            uncovered,
         ),
         (
             "another module in tests",
@@ -121,7 +123,7 @@ fn middleware_reached_through_a_module_reexport_is_inspected(
                 #[cfg(not(test))] pub use super::layers as server;
             }",
             "http::server::bounded",
-            &[],
+            covered,
         ),
         (
             "two imports in one function next to a glob",
@@ -178,7 +180,7 @@ fn middleware_reached_through_a_module_reexport_is_inspected(
             "module and function imported under one name",
             "pub use self::layers as server; pub use self::quiet::bounded as server;",
             "server::bounded",
-            &[],
+            covered,
         ),
         (
             "function that shares its name with a module imported through self",
@@ -186,7 +188,7 @@ fn middleware_reached_through_a_module_reexport_is_inspected(
             use helpers::limit::{self};
             async fn limit(request: Request, next: Next) -> Response { next.run(request).await }",
             "limit",
-            &[Severity::Warn],
+            uncovered,
         ),
     ];
     let cases = reexports.map(|(name, reexport, middleware, expected)| {
