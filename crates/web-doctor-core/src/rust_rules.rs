@@ -25,10 +25,12 @@ pub mod missing_lockfile;
 pub mod missing_tracing_subscriber;
 pub mod reqwest_client_without_timeout;
 pub mod suppression_missing_reason;
+mod test_context;
 pub mod unused_suppression;
 pub mod workspace_resolver;
 
 pub use handler::HandlerRule;
+pub use test_context::is_test_only;
 
 /// Source text and its workspace-relative path.
 #[derive(Debug, Clone, Copy)]

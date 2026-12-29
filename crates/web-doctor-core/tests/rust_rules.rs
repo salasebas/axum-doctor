@@ -80,6 +80,89 @@ fn secret_diagnostics_preserve_source_lines_and_redact_values(
 }
 
 #[test]
+fn secret_checks_skip_only_explicit_test_contexts() {
+    let rule = metadata(hardcoded_secret::spec("APP03"));
+    let file = source(
+        r#"#[cfg(test)]
+mod fixtures {
+    mod inner { const SECRET: &str = "nested"; }
+    fn setup() { let password = "local"; }
+}
+#[test] fn sync() { credentials.token = "sync"; }
+#[tokio::test(flavor = "current_thread")]
+async fn asynchronous() { let _ = Auth { api_key: "async" }; }
+#[cfg(test)] static TOKEN: &str = "static";
+#[cfg(test)] fn helper() { let password = "helper"; }
+#[cfg(test)] impl Auth { fn stub() { let token = "stub"; } }
+#[cfg(any(test, feature = "server"))] const API_KEY: &str = "mixed";
+#[cfg(not(test))] const PASSWORD: &str = "production";
+#[other::test] fn unknown() { let token = "unknown"; }
+mod tests { const TOKEN: &str = "name-only"; }
+#[cfg(all(test, feature = "server"))] mod mocks { const SECRET: &str = "test"; }
+fn configure() {
+    #[cfg(test)] { let token = "test"; }
+    #[cfg(test)] settings.password = "test";
+    let _ = Auth { #[cfg(test)] token: "test", password: "production" };
+    #[cfg(test)] configure(Auth { token: "test" });
+    match input {
+        #[cfg(test)] 1 => { let password = "test"; }
+        _ => {}
+    }
+}
+#[cfg(test,)] const SECRET: &str = "test";
+async fn setup() {
+    #[cfg(test)] configure(Auth { token: "test" }).await;
+    #[cfg(test)] configure(Auth { password: "test" })?;
+}"#,
+    );
+    let findings = hardcoded_secret::check(&rule, file);
+    assert_eq!(
+        findings.into_iter().map(|d| d.span).collect::<Vec<_>>(),
+        [12, 13, 14, 15, 20].map(|line| Some(SourceSpan::new(file.path, line, 1)))
+    );
+    assert!(hardcoded_secret::check(
+        &rule,
+        source("#![cfg(test)]\nconst SECRET: &str = \"crate\";")
+    )
+    .is_empty());
+}
+
+#[test]
+fn secret_checks_require_both_metadata_role_and_matching_value() {
+    let rule = metadata(hardcoded_secret::spec("APP03"));
+    let check = |name: &str, value: &str| {
+        let text = format!(r#"const {name}: &str = "{value}";"#);
+        hardcoded_secret::check(&rule, source(&text))
+    };
+    for (name, value) in [
+        ("AUTH_TOKEN_HEADER", "x-client-auth-token"),
+        ("TOKEN_HEADER_NAME", "X-Upload-Token"),
+        ("token_url", "https://login.invalid/v1/token"),
+        ("TOKEN_URL", "http://localhost:8080/token"),
+        ("TOKEN_PREFIX", "qrx"),
+        ("ACCESS_TOKEN_PREFIX", "dev_"),
+        ("TOKEN_ERROR", "Invalid access token format."),
+        (
+            "TOKEN_FORMAT_ERROR",
+            "The access token has an invalid format.",
+        ),
+    ] {
+        assert!(check(name, value).is_empty(), "{name}");
+        assert_eq!(check(name, "SYNTHETIC_7vL92").len(), 1, "{name}");
+        assert_eq!(check("ACCESS_TOKEN", value).len(), 1, "{name}");
+    }
+    for (name, value) in [
+        ("TOKEN_URL", "https://user:password@login.invalid/token"),
+        ("TOKEN_URL", "https://login.invalid/token?key=synthetic"),
+        ("TOKEN_HEADER", "x-A78_z-token"),
+        ("TOKEN_PREFIX", "a9k"),
+        ("TOKEN_FORMAT_ERROR", "SYNTHETIC 78"),
+    ] {
+        assert_eq!(check(name, value).len(), 1, "{name}");
+    }
+}
+
+#[test]
 fn handlers_use_the_adapters_guidance_only_when_the_pattern_matches() {
     for (rule, body) in [
         (HandlerRule::DatabasePool, "PgPool::connect(url)"),

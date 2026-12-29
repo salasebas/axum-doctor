@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "expect": [
+    { "id": "AXD7003", "severity": "error", "file_suffix": "src/lib.rs", "line": 13 },
+    { "id": "AXD7003", "severity": "error", "file_suffix": "src/shared.rs", "line": 1 },
+    { "id": "AXD7003", "severity": "error", "file_suffix": "src/shared/inner.rs", "line": 1 },
+    { "id": "AXD7003", "severity": "error", "file_suffix": "src/inner.rs", "line": 1 },
+    { "id": "AXD7003", "severity": "error", "file_suffix": "src/tests/requests.rs", "line": 1 },
+    { "id": "AXD7003", "severity": "error", "file_suffix": "src/tests/unrelated.rs", "line": 1 },
+    { "id": "AXD4003", "severity": "info", "file_suffix": "src/checks.rs", "line": 5 }
+  ],
+  "allow_extra_diagnostics": false
+}

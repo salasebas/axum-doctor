@@ -1,8 +1,9 @@
-use super::Source;
+use super::test_context::{test_only_expr, test_only_item};
+use super::{is_test_only, Source};
 use crate::{Category, Confidence, Diagnostic, RuleMetadata, RuleMetadataSpec, Severity};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{Expr, ExprAssign, ExprStruct, Lit, Member, Pat};
+use syn::{Expr, ExprAssign, FieldValue, Lit, Member, Pat};
 
 #[must_use]
 pub const fn spec(id: &'static str) -> RuleMetadataSpec {
@@ -59,6 +60,9 @@ fn hardcoded_secret_assignments(text: &str) -> Vec<SecretAssignment> {
         return Vec::new();
     };
 
+    if is_test_only(&parsed.attrs) {
+        return Vec::new();
+    }
     let mut collector = SecretAssignmentCollector::default();
     collector.visit_file(&parsed);
     collector.assignments
@@ -75,8 +79,12 @@ impl SecretAssignmentCollector {
         let Some(literal) = direct_string_literal(value) else {
             return;
         };
-        if !secret_name_candidate(&identifier)
-            || is_placeholder_secret_example(&identifier, literal)
+        if !secret_name_candidate(&identifier) {
+            return;
+        }
+        let literal_text = literal.value();
+        if is_placeholder_secret_example(&identifier, &literal_text)
+            || is_token_metadata(&identifier, &literal_text)
         {
             return;
         }
@@ -95,6 +103,24 @@ impl SecretAssignmentCollector {
 }
 
 impl<'ast> Visit<'ast> for SecretAssignmentCollector {
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        if !test_only_item(item) {
+            syn::visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, method: &'ast syn::ImplItemFn) {
+        if !is_test_only(&method.attrs) {
+            syn::visit::visit_impl_item_fn(self, method);
+        }
+    }
+
+    fn visit_trait_item_fn(&mut self, method: &'ast syn::TraitItemFn) {
+        if !is_test_only(&method.attrs) {
+            syn::visit::visit_trait_item_fn(self, method);
+        }
+    }
+
     fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
         self.collect(&item.ident, &item.expr);
         syn::visit::visit_item_const(self, item);
@@ -106,17 +132,32 @@ impl<'ast> Visit<'ast> for SecretAssignmentCollector {
     }
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
+        if is_test_only(&local.attrs) {
+            return;
+        }
         if let (Pat::Ident(identifier), Some(init)) = (&local.pat, &local.init) {
             self.collect(&identifier.ident, &init.expr);
         }
         syn::visit::visit_local(self, local);
     }
 
-    fn visit_expr_struct(&mut self, expression: &'ast ExprStruct) {
-        for field in &expression.fields {
-            self.collect_member(&field.member, &field.expr);
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if !test_only_expr(expr) {
+            syn::visit::visit_expr(self, expr);
         }
-        syn::visit::visit_expr_struct(self, expression);
+    }
+
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        if !is_test_only(&arm.attrs) {
+            syn::visit::visit_arm(self, arm);
+        }
+    }
+
+    fn visit_field_value(&mut self, field: &'ast FieldValue) {
+        if !is_test_only(&field.attrs) {
+            self.collect_member(&field.member, &field.expr);
+            syn::visit::visit_field_value(self, field);
+        }
     }
 
     fn visit_expr_assign(&mut self, assign: &'ast ExprAssign) {
@@ -143,11 +184,66 @@ fn direct_string_literal(expression: &Expr) -> Option<&syn::LitStr> {
     }
 }
 
-fn is_placeholder_secret_example(identifier: &str, literal: &syn::LitStr) -> bool {
-    [identifier, &literal.value()].iter().any(|value| {
+fn is_placeholder_secret_example(identifier: &str, literal: &str) -> bool {
+    [identifier, literal].iter().any(|value| {
         let lower = value.to_ascii_lowercase();
         lower.contains("example") || lower.contains("placeholder")
     })
+}
+
+fn is_token_metadata(identifier: &str, value: &str) -> bool {
+    let name = identifier.to_ascii_lowercase();
+    let role = name
+        .strip_prefix("token_")
+        .or_else(|| name.rsplit_once("_token_").map(|(_, role)| role));
+    match role {
+        Some("header" | "header_name") => value
+            .to_ascii_lowercase()
+            .strip_prefix("x-")
+            .and_then(|name| name.strip_suffix("-token"))
+            .is_some_and(|name| {
+                name.split('-').all(|part| {
+                    !part.is_empty()
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                })
+            }),
+        Some("url") => is_http_endpoint(value),
+        Some("prefix") => {
+            let prefix = value.strip_suffix(['_', '-']).unwrap_or(value);
+            (1..=4).contains(&prefix.len()) && prefix.bytes().all(|b| b.is_ascii_lowercase())
+        }
+        Some("format_error" | "error") => {
+            value.split_whitespace().count() >= 3
+                && value
+                    .split_whitespace()
+                    .any(|word| word.eq_ignore_ascii_case("token"))
+        }
+        _ => false,
+    }
+}
+
+fn is_http_endpoint(value: &str) -> bool {
+    let Some(rest) = value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = match authority.split_once(':') {
+        Some((host, port)) if port.parse::<u16>().is_ok() => host,
+        Some(_) => return false,
+        None => authority,
+    };
+    !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-' | b'_'))
 }
 
 fn secret_name_candidate(candidate: &str) -> bool {

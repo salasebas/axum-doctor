@@ -184,6 +184,12 @@ pub struct ModuleDeclaration {
     pub module_path: Vec<String>,
     pub kind: ModuleKind,
     pub span: SourceSpan,
+    #[serde(skip)]
+    pub(crate) path_override: Option<Utf8PathBuf>,
+    #[serde(skip)]
+    pub(crate) inline_dir: Utf8PathBuf,
+    #[serde(skip)]
+    pub(crate) test_only: bool,
 }
 
 /// Whether a module declaration is inline or resolved through Rust file layout.
