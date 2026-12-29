@@ -22,6 +22,93 @@ fn fixture_expectations_match() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn inspect_partial_utoipa_routes() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/utoipa_routes");
+    copy_dir(&fixture, temp.path())?;
+    let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+        .current_dir(temp.path())
+        .args(["inspect", "routes"])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(stdout.contains("partial"), "{stdout}");
+    assert_eq!(stdout.matches("/users/:id").count(), 1, "{stdout}");
+    assert_eq!(stdout.matches("UNRESOLVED").count(), 2, "{stdout}");
+    for line in [6, 7] {
+        assert!(
+            stdout.contains(&format!("source=src/lib.rs:{line}")),
+            "{stdout}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn endpoint_checks_use_each_packages_route_coverage() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let root = utf8_path(temp.path())?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"2\"\n",
+    )?;
+    for (name, source) in [
+        (
+            "partial",
+            r#"
+            fn app() {
+                OpenApiRouter::new()
+                    .routes(utoipa_axum::routes!(list, create))
+                    .route_layer(auth())
+                    .route("/health", get(health))
+            }
+        "#,
+        ),
+        (
+            "complete",
+            r#"
+            fn app() {
+                let _other = catalog.routes(items);
+                Router::new().route("/items", get(list))
+            }
+        "#,
+        ),
+    ] {
+        let package = root.join("crates").join(name);
+        fs::create_dir_all(package.join("src"))?;
+        fs::write(
+            package.join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n[dependencies]\naxum = \"0.8\"\n"),
+        )?;
+        fs::write(package.join("src/lib.rs"), source)?;
+    }
+
+    let report = run_check(&ScanOptions {
+        manifest_path: Some(root.join("Cargo.toml")),
+        workspace: true,
+        profile: Some(Profile::Prod),
+        ..ScanOptions::default()
+    })?;
+    let packages = |id: &str| {
+        report
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.id == id)
+            .map(|diagnostic| diagnostic.package.as_deref())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(packages("AXD2006"), [Some("complete")]);
+    assert_eq!(packages("AXD2007"), [Some("complete")]);
+    assert_eq!(packages("AXD2010"), [Some("partial")]);
+    assert!(packages("AXD2011").is_empty());
+    Ok(())
+}
+
+#[test]
 fn missing_lockfile_fixture_expectation_matches() -> Result<(), Box<dyn std::error::Error>> {
     let case = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures")
