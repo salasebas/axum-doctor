@@ -305,12 +305,215 @@ fn handlers_use_the_adapters_guidance_only_when_the_pattern_matches() {
     }
 }
 
-#[test]
-fn timeouts_are_checked_on_any_function() {
+fn untimed_client_lines(text: &str) -> Vec<usize> {
     let meta = metadata(reqwest_client_without_timeout::spec("CLIENT"));
-    let check = |body: &str| reqwest_client_without_timeout::check(&meta, function(body));
-    assert!(check("Client::builder().build()").is_some());
-    assert!(check("Client::builder().timeout(limit).build()").is_none());
+    reqwest_client_without_timeout::check(&meta, source(text))
+        .into_iter()
+        .filter_map(|finding| finding.span.map(|span| span.line))
+        .collect()
+}
+
+fn untimed_clients_in(items: &str, body: &str) -> usize {
+    let body = body.replace("NEW", "reqwest::Client::builder()");
+    untimed_client_lines(&format!("{items}\nfn run() {{ {body} }}")).len()
+}
+
+#[test]
+fn client_timeouts_resolve_reqwest_names() {
+    let build = "Client::builder().build();";
+    for (items, body) in [
+        ("", "reqwest::Client::builder().build();"),
+        ("", "::reqwest::ClientBuilder::default().build();"),
+        ("use reqwest::Client;", build),
+        ("use reqwest::*;", "ClientBuilder::new().build();"),
+        (
+            "use reqwest::{self as http};",
+            "http::Client::builder().build();",
+        ),
+        (
+            "use reqwest as http; use http::Client as Web;",
+            "Web::builder().build();",
+        ),
+        ("type Web = reqwest::Client;", "Web::builder().build();"),
+        (
+            "use reqwest::Client; type Web = Client;",
+            "use local::Client; Web::builder().build();",
+        ),
+        (
+            "struct Client;",
+            "use reqwest::Client; Client::builder().build();",
+        ),
+        (
+            "use reqwest::Client;",
+            "{ struct Client; } Client::builder().build();",
+        ),
+        (
+            "#[cfg(test)] use fake::Client; #[cfg(not(test))] use reqwest::Client;",
+            build,
+        ),
+        (
+            "mod inner { use reqwest::Client; fn run() { Client::builder().build(); } }",
+            "",
+        ),
+    ] {
+        assert_eq!(untimed_clients_in(items, body), 1, "{items} {body}");
+    }
+    for (items, body) in [
+        ("struct OtherClient;", "OtherClient::builder().build();"),
+        ("struct Client;", build),
+        ("mod reqwest {}", "reqwest::Client::builder().build();"),
+        ("use reqwest::*; struct Client;", build),
+        ("use reqwest::*; enum Client {}", build),
+        ("use reqwest::*; union Client { a: u8 }", build),
+        ("use reqwest::*; trait Client {}", build),
+        (
+            "use reqwest::Client;",
+            "struct Client; Client::builder().build();",
+        ),
+        (
+            "use reqwest::Client; fn f<Client: Widget>() { Client::builder().build(); }",
+            "",
+        ),
+        (
+            "use reqwest::Client; impl<Client: Widget> App<Client> { fn f() { Client::builder().build(); } }",
+            "",
+        ),
+        (
+            "use reqwest::Client; impl App { fn f<Client: Widget>() { Client::builder().build(); } }",
+            "",
+        ),
+        (
+            "use reqwest::Client; trait Connect<Client: Widget> { fn f() { Client::builder().build(); } }",
+            "",
+        ),
+        (
+            "use reqwest::Client; trait Connect { fn f<Client: Widget>() { Client::builder().build(); } }",
+            "",
+        ),
+        (
+            "type Web = local::Client;",
+            "use reqwest as local; Web::builder().build();",
+        ),
+        (
+            "use reqwest_middleware::ClientBuilder;",
+            "ClientBuilder::new(client).build();",
+        ),
+        (
+            "#[cfg(a)] use reqwest::Client; #[cfg(not(a))] use fake::Client;",
+            build,
+        ),
+        (
+            "use reqwest::Client; mod inner { fn run() { Client::builder().build(); } }",
+            "",
+        ),
+        ("", "reqwest::blocking::Client::builder().build();"),
+        ("use reqwest::blocking::Client;", build),
+    ] {
+        assert_eq!(untimed_clients_in(items, body), 0, "{items} {body}");
+    }
+}
+
+#[test]
+fn client_timeouts_follow_each_builder() {
+    for body in [
+        "NEW.connect_timeout(limit).read_timeout(limit).build();",
+        "NEW.build()?.get(url).timeout(limit);",
+        "let _ = Some(NEW.build());",
+        "dbg!(NEW.build());",
+        "let slow = NEW; let fast = NEW.timeout(limit); fast.build(); slow.build();",
+        "let b = NEW; if let Ok(b) = b.build() {}",
+        "let b = NEW; if let Some(b) = existing { b } else { b.build() }",
+        "let b = NEW; let b = match proxy { Some(p) => b.proxy(p), None => b }; b.build();",
+        "let mut b = NEW; for cert in certs { b = b.add_root_certificate(cert); } b.build();",
+        "let b = NEW; let f = |b: Url| b.host(); b.build();",
+        "let b = NEW; stringify!(b.timeout(limit)); b.build();",
+        "let b; if fast { b = NEW.timeout(limit); } else { b = NEW; } b.build();",
+        "let b = if fast { NEW.timeout(limit) } else { NEW }; b.build();",
+        "let mut b = NEW; b = NEW.no_proxy(); b.build();",
+        "let mut b; if fast { b = NEW; } else { b = NEW; b = b.timeout(limit); } b.build();",
+        "let mut b = NEW.timeout(limit); if fast { b = NEW; } else { b = b.timeout(limit); } b.build();",
+        "let mut b = NEW; match mode { A => b = NEW, B => b = b.timeout(limit) } b.build();",
+        "let mut b = NEW; if fast { b = NEW.timeout(limit); } b.build();",
+        "let b = NEW; { let mut b = other; b = NEW.timeout(limit); b.build(); } b.build();",
+        "let b = NEW; eprintln!(\"{:?}\", b); log(&b); b.build();",
+        "(if fast { NEW.timeout(limit) } else { NEW }).build();",
+        "let b; #[cfg(unix)] { b = NEW; } #[cfg(not(unix))] { b = NEW.timeout(limit); } b.build();",
+        "let b; #[cfg(unix)] b = NEW; #[cfg(not(unix))] b = NEW.timeout(limit); b.build();",
+        "#[cfg(unix)] let b = NEW; #[cfg(not(unix))] let b = NEW.timeout(limit); b.build();",
+        "let mut b = NEW; let Some(p) = proxy else { b = NEW.timeout(limit); return b.build(); }; b.proxy(p).build();",
+        "let mut b = NEW.timeout(limit); for e in all { let Some(p) = e else { b = NEW; break; }; b = b.proxy(p); } b.build();",
+        "let mut b = NEW.timeout(limit); for e in all { let Some(p) = e else { b = NEW; continue; }; b = b.proxy(p); } b.build();",
+        "let b = NEW; b.build(); #[cfg(extra)] let b = NEW; #[cfg(extra)] let c = b.timeout(limit).build();",
+        "let mut b = NEW; b.build(); #[cfg(extra)] { b = NEW; } #[cfg(extra)] let c = b.timeout(limit).build();",
+        "#[cfg(a)] let b = NEW; #[cfg(a)] let c = b.build(); #[cfg(not(a))] let b = NEW; #[cfg(not(a))] let c = b.timeout(limit).build();",
+    ] {
+        assert_eq!(untimed_clients_in("", body), 1, "{body}");
+    }
+    for body in [
+        "NEW;",
+        "NEW.timeout(limit).build();",
+        "configure(NEW).build();",
+        "let mut b = NEW; b = configure(b); b.build();",
+        "let mut b = NEW; if slow { b = configure(b); } b.build();",
+        "let b = NEW; let b = match limit { Some(t) => configure(b, t), None => b }; b.build();",
+        "let mut b = NEW; for hook in hooks { b = hook.apply(b); } b.build();",
+        "let mut b = NEW; if slow { b = b.timeout(limit); } b.build();",
+        "let b = NEW; let b = match limit { Some(t) => b.timeout(t), None => b }; b.build();",
+        "let mut b = NEW; if fast { b = NEW.timeout(a); } else { b = NEW.timeout(c); } b.build();",
+        "let mut b = NEW; configure(&mut b); b.build();",
+        "let b = NEW; #[cfg(unix)] let b = b.timeout(limit); b.build();",
+        "let b = NEW; match limit { Some(t) => b.timeout(t).build(), None => b.build() };",
+        "let b = NEW; match limit { None => b.build(), Some(t) => b.timeout(t).build() };",
+        "let b = NEW; #[cfg(a)] let c = b.build(); #[cfg(not(a))] let c = b.timeout(limit).build();",
+        "let b = NEW; #[cfg(a)] let c = b.timeout(limit).build(); #[cfg(not(a))] let c = b.build();",
+        "let b = NEW; let f = |b: Widget| b.build();",
+        "stringify!(NEW.build());",
+        "std::stringify!(NEW.build());",
+        "// NEW.build()\n",
+        "let text = \"NEW.build()\";",
+    ] {
+        assert_eq!(untimed_clients_in("", body), 0, "{body}");
+    }
+}
+
+#[test]
+fn client_timeouts_cover_production_items_only() {
+    let build = "{ reqwest::Client::builder().build(); }";
+    let text = format!(
+        "static CLIENT: LazyLock<Client> = LazyLock::new(|| {build});
+        impl App {{
+            fn new() {build}
+            const NEW: fn() = || {build};
+            #[cfg(test)] fn fake() {build}
+            #[cfg(test)] const FAKE: fn() = || {build};
+        }}
+        trait Connect {{
+            fn connect() {build}
+            const CONNECT: fn() = || {build};
+            #[cfg(test)] fn fake() {build}
+            #[cfg(test)] const FAKE: fn() = || {build};
+        }}
+        fn run() {{
+            #[cfg(test)] let client = {build};
+            #[cfg(test)] assert!({build});
+            App {{ #[cfg(test)] client: {build} }};
+            App {{ client: {build} }};
+            match mode {{ #[cfg(test)] Mode::Test => {build} }}
+        }}
+        #[test] fn case() {build}
+        #[cfg(test)] mod tests {{ fn helper() {build} }}"
+    );
+    assert_eq!(untimed_client_lines(&text), [1, 3, 4, 9, 10, 18]);
+    assert!(untimed_client_lines(&format!("#![cfg(test)]\nfn run() {build}")).is_empty());
+
+    let meta = metadata(reqwest_client_without_timeout::spec("CLIENT"));
+    let text = "fn run() { reqwest::Client::builder().build(); }";
+    let findings = reqwest_client_without_timeout::check(&meta, source(text));
+    assert_eq!(findings.len(), 1);
+    assert_eq!(
+        findings[0].span,
+        Some(SourceSpan::new("src/main.rs", 1, 12))
+    );
 }
 
 #[test]

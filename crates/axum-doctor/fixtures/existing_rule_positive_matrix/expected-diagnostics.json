@@ -75,7 +75,7 @@
       "id": "AXD6002",
       "severity": "warn",
       "file_suffix": "src/main.rs",
-      "message_contains": "without a visible timeout"
+      "message_contains": "without a visible total timeout"
     },
     {
       "id": "AXD8002",

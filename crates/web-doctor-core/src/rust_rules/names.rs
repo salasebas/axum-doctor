@@ -1,0 +1,164 @@
+use std::collections::BTreeMap;
+
+use syn::{Generics, Item, Path, Type, UseTree};
+
+use super::is_test_only;
+
+#[derive(Default)]
+pub(super) struct Names {
+    scopes: Vec<Scope>,
+}
+
+#[derive(Default)]
+struct Scope {
+    names: BTreeMap<String, Target>,
+    globs: Vec<Vec<String>>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Target {
+    Path(Vec<String>),
+    LocalOrAmbiguous,
+}
+
+impl Names {
+    pub(super) fn module<'a>(items: impl IntoIterator<Item = &'a Item>) -> Self {
+        let mut names = Self::default();
+        names.enter_block(items);
+        names
+    }
+
+    pub(super) fn enter_block<'a>(&mut self, items: impl IntoIterator<Item = &'a Item>) {
+        let mut scope = Scope::default();
+        for item in items {
+            scope.declare(item);
+        }
+        self.scopes.push(scope);
+    }
+
+    pub(super) fn enter_generics(&mut self, generics: &Generics) {
+        let mut scope = Scope::default();
+        for parameter in generics.type_params() {
+            scope.insert(parameter.ident.to_string(), Target::LocalOrAmbiguous);
+        }
+        self.scopes.push(scope);
+    }
+
+    pub(super) fn leave(&mut self) {
+        self.scopes.pop();
+    }
+
+    pub(super) fn resolve(&self, path: &Path) -> Option<Vec<String>> {
+        let mut segments = path_segments(path);
+        if path.leading_colon.is_some() {
+            return Some(segments);
+        }
+        let mut visible = self.scopes.len();
+        for _ in 0..8 {
+            let first = segments.first()?.clone();
+            let Some((depth, target)) = self.lookup(&first, visible) else {
+                return Some(segments);
+            };
+            let Target::Path(mut target) = target else {
+                return None;
+            };
+            visible = depth + 1;
+            let names_external_crate = target.first() == Some(&first);
+            target.extend(segments.drain(1..));
+            segments = target;
+            if names_external_crate {
+                return Some(segments);
+            }
+        }
+        None
+    }
+
+    fn lookup(&self, name: &str, visible: usize) -> Option<(usize, Target)> {
+        let mut scopes = self.scopes[..visible].iter().enumerate().rev();
+        scopes.find_map(|(depth, scope)| {
+            let target = scope.names.get(name).cloned().or_else(|| {
+                let from_glob = matches!(name, "Client" | "ClientBuilder")
+                    && scope.globs.iter().any(|glob| glob == &["reqwest"]);
+                from_glob.then(|| Target::Path(vec!["reqwest".into(), name.into()]))
+            })?;
+            Some((depth, target))
+        })
+    }
+}
+
+impl Scope {
+    fn declare(&mut self, item: &Item) {
+        let (attrs, name, target) = match item {
+            Item::Use(item) => {
+                if !is_test_only(&item.attrs) {
+                    self.import(&item.tree, &mut Vec::new());
+                }
+                return;
+            }
+            Item::Type(item) => {
+                let target = match item.ty.as_ref() {
+                    Type::Path(ty) if ty.qself.is_none() => Target::Path(path_segments(&ty.path)),
+                    _ => Target::LocalOrAmbiguous,
+                };
+                (&item.attrs, &item.ident, target)
+            }
+            Item::Struct(item) => (&item.attrs, &item.ident, Target::LocalOrAmbiguous),
+            Item::Enum(item) => (&item.attrs, &item.ident, Target::LocalOrAmbiguous),
+            Item::Union(item) => (&item.attrs, &item.ident, Target::LocalOrAmbiguous),
+            Item::Trait(item) => (&item.attrs, &item.ident, Target::LocalOrAmbiguous),
+            Item::Mod(item) => (&item.attrs, &item.ident, Target::LocalOrAmbiguous),
+            _ => return,
+        };
+        if !is_test_only(attrs) {
+            self.insert(name.to_string(), target);
+        }
+    }
+
+    fn import(&mut self, tree: &UseTree, prefix: &mut Vec<String>) {
+        let (ident, alias) = match tree {
+            UseTree::Path(path) => {
+                prefix.push(path.ident.to_string());
+                self.import(&path.tree, prefix);
+                prefix.pop();
+                return;
+            }
+            UseTree::Group(group) => {
+                for tree in &group.items {
+                    self.import(tree, prefix);
+                }
+                return;
+            }
+            UseTree::Glob(_) => {
+                self.globs.push(prefix.clone());
+                return;
+            }
+            UseTree::Name(name) => (&name.ident, None),
+            UseTree::Rename(rename) => (&rename.ident, Some(&rename.rename)),
+        };
+        let mut target = prefix.clone();
+        if ident != "self" {
+            target.push(ident.to_string());
+        }
+        if let Some(name) = alias.map(ToString::to_string).or(target.last().cloned()) {
+            self.insert(name, Target::Path(target));
+        }
+    }
+
+    fn insert(&mut self, name: String, target: Target) {
+        self.names
+            .entry(name)
+            .and_modify(|current| {
+                if *current != target {
+                    *current = Target::LocalOrAmbiguous;
+                }
+            })
+            .or_insert(target);
+    }
+}
+
+fn path_segments(path: &Path) -> Vec<String> {
+    path.segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect()
+}
