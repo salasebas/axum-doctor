@@ -206,12 +206,12 @@ impl<'p> FunctionIndex<'p> {
         if !self.names.contains(name) {
             return None;
         }
-        if let Some(name) = path.get_ident() {
+        if let [name] = segments(path).as_slice() {
             let functions = self
                 .local_items(caller.file)
                 .map(|local| local.functions.as_slice());
-            let nested = innermost(functions.unwrap_or_default(), name.span().start(), |item| {
-                name == &item.0
+            let nested = innermost(functions.unwrap_or_default(), path.span().start(), |item| {
+                *name == item.0
             });
             if let Some((_, id)) = nested {
                 return Some(*id);
@@ -248,11 +248,14 @@ impl<'p> FunctionIndex<'p> {
         let Some((name, owner)) = path.split_last() else {
             return path;
         };
+        let package = caller.file.package.as_str();
         let alias = candidate_paths(&caller.module, owner)
             .into_iter()
-            .find_map(|owner| {
-                self.type_aliases
-                    .get(&(caller.file.package.as_str(), owner))
+            .find_map(|owner| self.type_aliases.get(&(package, owner)))
+            .or_else(|| {
+                let (name, owner) = owner.split_first()?;
+                let package = self.symbols.package_of_crate(name)?;
+                self.type_aliases.get(&(package, owner.to_vec()))
             });
         match alias.map(Vec::as_slice) {
             Some([target]) => target.iter().chain([name]).cloned().collect(),

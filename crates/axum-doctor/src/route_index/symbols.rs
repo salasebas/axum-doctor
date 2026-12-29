@@ -62,6 +62,10 @@ impl FunctionSymbolIndex {
         self
     }
 
+    pub(crate) fn package_of_crate(&self, name: &str) -> Option<&str> {
+        self.packages_by_crate.get(name).map(String::as_str)
+    }
+
     pub(super) fn resolve(
         &self,
         package: &str,
