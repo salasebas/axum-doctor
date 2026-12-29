@@ -61,8 +61,10 @@ The mode keeps these semantics:
   `diff`,
 - a current diagnostic is introduced when its fingerprint is absent from the
   base report,
-- optional changed files and changed line ranges are secondary filters applied
-  only after the fingerprint comparison,
+- optional changed files and changed line ranges filter the findings left after
+  the fingerprint comparison,
+- among identical findings, those outside the changed line ranges match the base
+  report first. Ranges use line numbers from the scanned source,
 - if no changed files or ranges are supplied, every fingerprint-introduced
   diagnostic is reported,
 - changed-file/range filters must not hide a route diagnostic whose stable

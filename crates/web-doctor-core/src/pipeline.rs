@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
 
-use crate::{Baseline, Confidence, Diagnostic, RuleConfig, Summary, SuppressionConfig};
+use crate::diff::diagnostic_matches_changed_range;
+use crate::{
+    Baseline, Confidence, Diagnostic, RuleConfig, SourceRange, Summary, SuppressionConfig,
+};
 
 /// Inline suppression.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +36,10 @@ pub struct DiagnosticPolicy<'a> {
     pub include_low_confidence: bool,
     pub suppression: &'a SuppressionConfig,
     pub baseline: Option<&'a Baseline>,
+    /// Edited lines of the scanned source. Leave empty when the change is unknown.
+    pub changed_ranges: &'a [SourceRange],
+    /// Directory that relative paths in `changed_ranges` start from.
+    pub workspace_root: &'a Utf8Path,
 }
 
 #[derive(Debug)]
@@ -44,15 +51,20 @@ pub struct ProcessedDiagnostics {
 impl DiagnosticPolicy<'_> {
     /// Apply overrides before computing identity, then suppress, filter, and sort findings.
     /// The framework decides whether an unused directive should produce a diagnostic.
+    ///
+    /// `fingerprint` may return the same value for identical findings at different locations.
+    /// The first keeps that value and later ones get an `:occurrence-N` suffix. Findings outside
+    /// `changed_ranges` come first, then source order decides. Suppressed findings kept by
+    /// `show_suppressions` get a `:suppressed` suffix and are numbered separately.
     #[must_use]
     pub fn process(
         &self,
         raw: Vec<Diagnostic>,
         suppressions: &mut [Suppression],
-        mut fingerprint: impl FnMut(&Diagnostic) -> String,
+        fingerprint: impl Fn(&Diagnostic) -> String,
         unused: impl Fn(&Suppression) -> Option<Diagnostic>,
     ) -> ProcessedDiagnostics {
-        let mut apply_policy = |mut diagnostic: Diagnostic| {
+        let apply_policy = |mut diagnostic: Diagnostic| {
             if let Some(rule) = self.rules.get(&diagnostic.id) {
                 if !rule.is_enabled() {
                     return None;
@@ -67,9 +79,10 @@ impl DiagnosticPolicy<'_> {
             Some(diagnostic)
         };
 
-        let diagnostics = dedupe_diagnostics(raw.into_iter().filter_map(&mut apply_policy));
+        let diagnostics = dedupe_diagnostics(raw.into_iter().filter_map(apply_policy));
         let (mut diagnostics, suppressed) =
             apply_suppressions(diagnostics, suppressions, self.suppression);
+        let suppressed_count = suppressed.len();
         diagnostics.extend(
             suppressions
                 .iter()
@@ -80,6 +93,14 @@ impl DiagnosticPolicy<'_> {
                 .filter_map(unused)
                 .filter_map(apply_policy),
         );
+        if self.suppression.show_suppressions {
+            diagnostics.extend(suppressed.into_iter().map(|mut diagnostic| {
+                diagnostic.fingerprint.push_str(":suppressed");
+                diagnostic
+            }));
+        }
+        self.sort_unchanged_first(&mut diagnostics);
+        number_occurrences(&mut diagnostics);
 
         let before_baseline = diagnostics.len();
         let mut stale = 0;
@@ -89,12 +110,41 @@ impl DiagnosticPolicy<'_> {
         }
         sort_diagnostics(&mut diagnostics);
         let mut summary = Summary::from_diagnostics(&diagnostics);
-        summary.suppressed = suppressed;
+        summary.suppressed = suppressed_count;
         summary.baseline_ignored = before_baseline - diagnostics.len();
         summary.baseline_stale = stale;
         ProcessedDiagnostics {
             diagnostics,
             summary,
+        }
+    }
+
+    fn sort_unchanged_first(&self, diagnostics: &mut [Diagnostic]) {
+        diagnostics.sort_by_cached_key(|diagnostic| {
+            (
+                diagnostic_matches_changed_range(
+                    diagnostic,
+                    self.changed_ranges,
+                    self.workspace_root,
+                ),
+                diagnostic_line(diagnostic),
+                diagnostic_column(diagnostic),
+            )
+        });
+    }
+}
+
+fn number_occurrences(diagnostics: &mut [Diagnostic]) {
+    let mut occurrences = BTreeMap::<String, usize>::new();
+    for diagnostic in diagnostics {
+        let occurrence = occurrences
+            .entry(diagnostic.fingerprint.clone())
+            .and_modify(|count| *count += 1)
+            .or_insert(1);
+        if *occurrence > 1 {
+            diagnostic
+                .fingerprint
+                .push_str(&format!(":occurrence-{occurrence}"));
         }
     }
 }
@@ -167,12 +217,12 @@ fn apply_suppressions(
     diagnostics: Vec<Diagnostic>,
     suppressions: &mut [Suppression],
     config: &SuppressionConfig,
-) -> (Vec<Diagnostic>, usize) {
+) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
     for suppression in suppressions.iter_mut() {
         suppression.used = false;
     }
     let mut visible = Vec::new();
-    let mut suppressed = 0;
+    let mut suppressed = Vec::new();
 
     for diagnostic in diagnostics {
         if let Some(suppression) = suppressions.iter_mut().find(|suppression| {
@@ -180,10 +230,7 @@ fn apply_suppressions(
                 && (!config.require_reason || suppression.reason.is_some())
         }) {
             suppression.used = true;
-            suppressed += 1;
-            if config.show_suppressions {
-                visible.push(diagnostic);
-            }
+            suppressed.push(diagnostic);
         } else {
             visible.push(diagnostic);
         }

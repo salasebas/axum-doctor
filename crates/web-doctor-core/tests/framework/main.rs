@@ -74,6 +74,8 @@ fn a_framework_can_run_its_own_rule_and_render_its_own_identity(
         include_low_confidence: false,
         suppression: &SuppressionConfig::default(),
         baseline: None,
+        changed_ranges: &[],
+        workspace_root: "/app".into(),
     };
     let processed = policy.process(raw, &mut [], |d| format!("{}:routes", d.id), |_| None);
     let report = DoctorReport::<ExampleDoctor>::from_processed(

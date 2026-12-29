@@ -95,7 +95,7 @@ fn diagnostic_matches_changed_file(
         .any(|changed_file| normalized_scope_path(changed_file, workspace_root) == diagnostic_file)
 }
 
-fn diagnostic_matches_changed_range(
+pub(crate) fn diagnostic_matches_changed_range(
     diagnostic: &Diagnostic,
     changed_ranges: &[SourceRange],
     workspace_root: &Utf8Path,

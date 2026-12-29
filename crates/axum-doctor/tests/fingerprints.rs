@@ -412,15 +412,9 @@ fn changed_ranges_attribute_identical_findings_to_the_edited_lines() -> TestResu
 
 #[test]
 fn changed_ranges_keep_a_baselined_finding_matched() -> TestResult {
-    let project = Project::new("fn run() {\nlet token = \"SYNTHETIC_old\";\n}")?;
+    let mut project = Project::new("fn run() {\nlet token = \"SYNTHETIC_old\";\n}")?;
     project.write_baseline()?;
-    let project = Project {
-        options: ScanOptions {
-            baseline: Some("baseline.json".into()),
-            ..project.options
-        },
-        ..project
-    };
+    project.options.baseline = Some("baseline.json".into());
     project.write_base_report(&project.options)?;
     project.write_source(
         "fn run() {\nlet token = \"SYNTHETIC_new\";\nlet token = \"SYNTHETIC_old\";\n}",
@@ -438,5 +432,91 @@ fn changed_ranges_attribute_unused_suppressions_to_the_edited_lines() -> TestRes
     project.write_source(&format!("fn run() {{\n{directive}\n{directive}\n}}"))?;
 
     assert_eq!(lines(&introduced_in(&project, &[2, 3])?, "AXD0007"), [2]);
+    Ok(())
+}
+
+#[test]
+fn suppressed_findings_do_not_shift_visible_ones() -> TestResult {
+    const IGNORE: &str = r#"// web-doctor: ignore AXD7003 reason="accepted""#;
+    const HIDDEN: &str = r#"let api_key = "SYNTHETIC_hidden";"#;
+    const EDITED: &str = r#"let api_key = "SYNTHETIC_edited";"#;
+    const OLD: &str = r#"let api_key = "SYNTHETIC_old";"#;
+    const NEW: &str = r#"let api_key = "SYNTHETIC_new";"#;
+    for (name, before, after, changed, expected) in [
+        (
+            "insert and edit the suppressed line",
+            &[IGNORE, HIDDEN, OLD][..],
+            &[NEW, IGNORE, EDITED, OLD][..],
+            &[2, 4][..],
+            &[2][..],
+        ),
+        (
+            "edit the suppressed line",
+            &[IGNORE, HIDDEN, OLD],
+            &[IGNORE, EDITED, OLD],
+            &[3],
+            &[],
+        ),
+        (
+            "edit the visible line",
+            &[OLD, IGNORE, HIDDEN],
+            &[EDITED, IGNORE, HIDDEN],
+            &[2],
+            &[],
+        ),
+        (
+            "replace the suppressed finding",
+            &[IGNORE, HIDDEN, OLD],
+            &[OLD, NEW],
+            &[3],
+            &[3],
+        ),
+        (
+            "delete the suppressed finding without ranges",
+            &[IGNORE, HIDDEN, OLD],
+            &[OLD],
+            &[],
+            &[],
+        ),
+    ] {
+        let source = |body: &[&str]| format!("fn run() {{\n{}\n}}", body.join("\n"));
+        let mut project = Project::new(&source(before))?;
+        project.write_base_report(&project.options)?;
+        project.write_baseline()?;
+        project.write_source(&source(after))?;
+        if !changed.is_empty() {
+            project.options.changed_files = vec!["src/lib.rs".into()];
+        }
+
+        assert_eq!(
+            lines(&introduced_in(&project, changed)?, "AXD7003"),
+            expected,
+            "{name}"
+        );
+        project.options.baseline = Some("baseline.json".into());
+        let baselined = introduced_in(&project, changed)?;
+        assert_eq!(baselined.summary.baseline_stale, 0, "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn showing_suppressions_keeps_visible_findings_separate() -> TestResult {
+    let hidden = r#"fn run() {
+// web-doctor: ignore AXD7003 reason="accepted"
+let api_key = "SYNTHETIC_hidden";
+}"#;
+    let mut project = Project::new(hidden)?;
+    project.options.show_suppressions = Some(true);
+    project.write_base_report(&project.options)?;
+    project.write_source(&hidden.replace('}', "let api_key = \"SYNTHETIC_visible\";\n}"))?;
+
+    for changed in [&[][..], &[4]] {
+        assert_eq!(lines(&introduced_in(&project, changed)?, "AXD7003"), [4]);
+    }
+
+    project.write_baseline()?;
+    project.options.baseline = Some("baseline.json".into());
+    assert_eq!(lines(&run_check(&project.options)?, "AXD7003"), [3]);
     Ok(())
 }

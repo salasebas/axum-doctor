@@ -66,9 +66,11 @@ decides when a new route matters outside the changed lines of a diff.
 7. Apply rule overrides and confidence filters, compute fingerprints, and
    deduplicate findings by fingerprint and span.
 8. Match inline suppressions and report unused directives.
-9. Apply the baseline, sort findings, and compute the summary.
-10. Render output.
-11. Return a threshold-based exit code.
+9. Number findings that share a fingerprint. Start with those outside the
+   changed ranges.
+10. Apply the baseline, sort findings, and compute the summary.
+11. Render output.
+12. Return a threshold-based exit code.
 
 The default mode does not run user code, build scripts, `cargo check`, or
 `cargo clippy`.

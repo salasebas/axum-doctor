@@ -112,7 +112,18 @@ fn run_with_baseline_application(
         .as_deref()
         .map(crate::baseline::read_baseline)
         .transpose()?;
-    let processed = process_diagnostics(raw_diagnostics, &mut snapshot, &config, baseline.as_ref());
+    let changed_ranges = if options.introduced_only {
+        options.changed_ranges.as_slice()
+    } else {
+        &[]
+    };
+    let processed = process_diagnostics(
+        raw_diagnostics,
+        &mut snapshot,
+        &config,
+        baseline.as_ref(),
+        changed_ranges,
+    );
     let empty_packages = snapshot
         .workspace
         .selected_packages

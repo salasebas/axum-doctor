@@ -1,5 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
-
 use camino::Utf8Path;
 use proc_macro2::LineColumn;
 use web_doctor_core::rust_rules::{unused_suppression, CONSTRUCTOR, IDENTIFIER};
@@ -7,7 +5,7 @@ use web_doctor_core::rust_rules::{unused_suppression, CONSTRUCTOR, IDENTIFIER};
 use crate::config::DoctorConfig;
 use crate::model::{
     Baseline, Diagnostic, DoctorReport, Evidence, ProjectSnapshot, RouteInfo, SourceFile,
-    SourceSpan, Suppression,
+    SourceRange, SourceSpan, Suppression,
 };
 use crate::rule::{built_in_metadata, RuleExecutionMode, RuleMetadata};
 use web_doctor_core::{DiagnosticPolicy, IntroducedOnlyComparison, ProcessedDiagnostics};
@@ -15,7 +13,6 @@ use web_doctor_core::{DiagnosticPolicy, IntroducedOnlyComparison, ProcessedDiagn
 struct ScanContext<'a> {
     files: &'a [SourceFile],
     workspace_root: &'a Utf8Path,
-    occurrences: BTreeMap<String, BTreeSet<(usize, usize)>>,
 }
 
 pub(crate) fn pipeline_diagnostic_metadata() -> Vec<RuleMetadata> {
@@ -23,32 +20,28 @@ pub(crate) fn pipeline_diagnostic_metadata() -> Vec<RuleMetadata> {
 }
 
 pub(crate) fn process_diagnostics(
-    mut raw: Vec<Diagnostic>,
+    raw: Vec<Diagnostic>,
     project: &mut ProjectSnapshot,
     config: &DoctorConfig,
     baseline: Option<&Baseline>,
+    changed_ranges: &[SourceRange],
 ) -> ProcessedDiagnostics {
-    let mut scan = ScanContext {
+    let scan = ScanContext {
         files: &project.source_index.files,
         workspace_root: &project.workspace.root,
-        occurrences: BTreeMap::new(),
     };
     let policy = DiagnosticPolicy {
         rules: &config.rules,
         include_low_confidence: config.include_low_confidence,
         suppression: &config.suppression,
         baseline,
+        changed_ranges,
+        workspace_root: &project.workspace.root,
     };
-    raw.sort_by_key(|diagnostic| {
-        diagnostic
-            .span
-            .as_ref()
-            .map(|span| (span.line, span.column))
-    });
     policy.process(
         raw,
         &mut project.source_index.suppressions,
-        |diagnostic| stable_fingerprint(diagnostic, &mut scan),
+        |diagnostic| stable_fingerprint(diagnostic, &scan),
         |suppression| Some(unused_suppression_diagnostic(suppression)),
     )
 }
@@ -78,7 +71,7 @@ fn unused_suppression_metadata() -> RuleMetadata {
     )
 }
 
-fn stable_fingerprint(diagnostic: &Diagnostic, project: &mut ScanContext<'_>) -> String {
+fn stable_fingerprint(diagnostic: &Diagnostic, project: &ScanContext<'_>) -> String {
     let package = diagnostic_package(diagnostic, project);
     let file = diagnostic
         .span
@@ -98,23 +91,14 @@ fn stable_fingerprint(diagnostic: &Diagnostic, project: &mut ScanContext<'_>) ->
     }
     let kind = normalize_fingerprint_part(&diagnostic.title);
 
-    let fingerprint = [
+    [
         normalize_identifier_part(&diagnostic.id),
         normalize_fingerprint_part(&package),
         normalize_path_part(&file),
         anchor,
         kind,
     ]
-    .join(":");
-    let Some(span) = &diagnostic.span else {
-        return fingerprint;
-    };
-    let sites = project.occurrences.entry(fingerprint.clone()).or_default();
-    sites.insert((span.line, span.column));
-    match sites.len() {
-        1 => fingerprint,
-        n => format!("{fingerprint}:occurrence-{n}"),
-    }
+    .join(":")
 }
 
 fn diagnostic_package(diagnostic: &Diagnostic, project: &ScanContext<'_>) -> String {
@@ -301,7 +285,7 @@ fn trim_separator_runs(value: &str, separator: char) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Category, FailOn, Profile, Severity, SourceRange};
+    use crate::model::{Category, FailOn, Profile, Severity};
     use camino::Utf8PathBuf;
     use std::collections::BTreeSet;
     use web_doctor_core::ReportMode;
