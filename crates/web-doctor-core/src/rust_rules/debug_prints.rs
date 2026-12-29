@@ -1,42 +1,40 @@
-use super::Source;
+use std::ops::RangeInclusive;
+
+use super::{macro_calls, Source};
 use crate::{Category, Confidence, Diagnostic, RuleMetadata, RuleMetadataSpec, Severity};
 
 #[must_use]
 pub const fn spec(id: &'static str) -> RuleMetadataSpec {
     RuleMetadataSpec {
         id,
-        title: "println/eprintln/dbg in application code",
+        title: "println/eprintln in server code",
         category: Category::Observability,
         severity: Severity::Info,
         confidence: Confidence::High,
         tags: &["observability"],
-        explanation: "Reports println!, eprintln!, or dbg! calls in application source.",
-        remediation:
-            "Replace debug printing with structured tracing or remove the temporary output.",
+        explanation: "Reports println! or eprintln! calls in request handlers and server startup or shutdown code.",
+        remediation: "Replace the print with a structured tracing event.",
     }
 }
 
+/// Reports prints on the one-based lines that the analyzer knows run in a
+/// server. Prints elsewhere may be intentional command output.
 #[must_use]
-pub fn check<M>(metadata: &RuleMetadata<M>, file: Source<'_>) -> Vec<Diagnostic> {
-    if file.path.as_str().contains("/tests/") {
+pub fn check<M>(
+    metadata: &RuleMetadata<M>,
+    file: Source<'_>,
+    server_lines: &[RangeInclusive<usize>],
+) -> Vec<Diagnostic> {
+    if server_lines.is_empty() {
         return Vec::new();
     }
-    file.text
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| {
-            line.contains("println!(") || line.contains("eprintln!(") || line.contains("dbg!(")
-        })
-        .map(|(index, text)| {
-            let line = index + 1;
-            metadata
-                .diagnostic_builder()
-                .package(file.package)
-                .span(crate::SourceSpan::new(file.path, line, 1))
-                .message("Debug-style printing was found in application source.")
-                .evidence("source", text.trim())
+    macro_calls::production_lines(file, &["println", "eprintln"])
+        .into_iter()
+        .filter(|line| server_lines.iter().any(|lines| lines.contains(line)))
+        .map(|line| {
+            macro_calls::diagnostic(metadata, file, line)
+                .message("Server code logs with `println!` or `eprintln!`.")
                 .help("Use tracing macros so logs carry structured fields and respect runtime filters.")
-                .fingerprint(format!("{}:{}:{}:{line}", metadata.id, file.package, file.path))
                 .build()
         })
         .collect()

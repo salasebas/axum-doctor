@@ -1,0 +1,155 @@
+use std::collections::BTreeSet;
+use std::ops::RangeInclusive;
+
+use syn::spanned::Spanned;
+use syn::visit::Visit;
+use syn::{Block, Expr, ExprCall, ExprMethodCall, Ident, ItemFn, ItemMod, Stmt};
+use web_doctor_core::rust_rules::is_test_only;
+
+use crate::model::UseImport;
+
+pub(super) fn server_lines(
+    file: &syn::File,
+    module_path: &[String],
+    uses: &[UseImport],
+) -> Vec<RangeInclusive<usize>> {
+    let mut collector = ServerCode {
+        module_path: module_path.to_vec(),
+        serve_imports: uses
+            .iter()
+            .filter(|import| !import.test_only && import.target == ["axum", "serve"])
+            .collect(),
+        shutdown_functions: BTreeSet::new(),
+        functions: Vec::new(),
+        lines: Vec::new(),
+    };
+    collector.visit_file(file);
+    let ServerCode {
+        shutdown_functions,
+        functions,
+        mut lines,
+        ..
+    } = collector;
+    lines.extend(
+        functions
+            .into_iter()
+            .filter(|(symbol, _)| shutdown_functions.contains(symbol))
+            .map(|(_, function)| line_span(function)),
+    );
+    lines
+}
+
+type Symbol = (Vec<String>, String);
+
+struct ServerCode<'a> {
+    module_path: Vec<String>,
+    serve_imports: Vec<&'a UseImport>,
+    shutdown_functions: BTreeSet<Symbol>,
+    functions: Vec<(Symbol, &'a ItemFn)>,
+    lines: Vec<RangeInclusive<usize>>,
+}
+
+impl ServerCode<'_> {
+    fn symbol(&self, name: &Ident) -> Symbol {
+        (self.module_path.clone(), name.to_string())
+    }
+}
+
+impl<'ast> Visit<'ast> for ServerCode<'ast> {
+    fn visit_item_fn(&mut self, function: &'ast ItemFn) {
+        if is_test_only(&function.attrs) {
+            return;
+        }
+        let symbol = self.symbol(&function.sig.ident);
+        self.functions.push((symbol, function));
+        syn::visit::visit_item_fn(self, function);
+    }
+
+    fn visit_item_mod(&mut self, module: &'ast ItemMod) {
+        if is_test_only(&module.attrs) {
+            return;
+        }
+        self.module_path.push(module.ident.to_string());
+        syn::visit::visit_item_mod(self, module);
+        self.module_path.pop();
+    }
+
+    fn visit_block(&mut self, block: &'ast Block) {
+        let aliases = self
+            .serve_imports
+            .iter()
+            .filter(|import| import.module_path == self.module_path)
+            .map(|import| import.alias.as_str())
+            .collect::<BTreeSet<_>>();
+        let serves = |statement: &Stmt| {
+            let mut search = ServeCall {
+                aliases: &aliases,
+                found: false,
+            };
+            search.visit_stmt(statement);
+            search.found
+        };
+        if block.stmts.iter().any(serves) {
+            let lines = block
+                .stmts
+                .iter()
+                .filter(|statement| is_macro(statement) || serves(statement))
+                .map(line_span);
+            self.lines.extend(lines);
+        }
+        syn::visit::visit_block(self, block);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
+        if call.method == "with_graceful_shutdown" {
+            if let Some(Expr::Call(signal)) = call.args.first() {
+                if let Expr::Path(function) = signal.func.as_ref() {
+                    if let Some(name) = function.path.get_ident() {
+                        let symbol = self.symbol(name);
+                        self.shutdown_functions.insert(symbol);
+                    }
+                }
+            }
+        }
+        syn::visit::visit_expr_method_call(self, call);
+    }
+}
+
+struct ServeCall<'a> {
+    aliases: &'a BTreeSet<&'a str>,
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for ServeCall<'_> {
+    fn visit_expr_call(&mut self, call: &'ast ExprCall) {
+        if let Expr::Path(function) = call.func.as_ref() {
+            let segments = &function.path.segments;
+            self.found |= match function.path.get_ident() {
+                Some(name) => self.aliases.contains(name.to_string().as_str()),
+                None => {
+                    segments.len() == 2
+                        && segments[0].ident == "axum"
+                        && segments[1].ident == "serve"
+                }
+            };
+        }
+        syn::visit::visit_expr_call(self, call);
+    }
+
+    fn visit_block(&mut self, _: &'ast Block) {}
+
+    fn visit_arm(&mut self, _: &'ast syn::Arm) {}
+
+    fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+
+    fn visit_item(&mut self, _: &'ast syn::Item) {}
+}
+
+fn is_macro(statement: &Stmt) -> bool {
+    matches!(statement, Stmt::Macro(_) | Stmt::Expr(Expr::Macro(_), _))
+}
+
+fn line_span(node: &impl Spanned) -> RangeInclusive<usize> {
+    let span = node.span();
+    span.start().line..=span.end().line
+}

@@ -8,6 +8,7 @@ use syn::visit::Visit;
 use syn::{UseTree, Visibility};
 use web_doctor_core::rust_rules::is_test_only;
 
+use super::server_code::server_lines;
 use crate::cache::stable_hash;
 use crate::model::{
     FileOverlay, FunctionInfo, ModuleDeclaration, ModuleKind, PackageInfo, SourceFile, SourceSpan,
@@ -36,13 +37,18 @@ pub(super) fn read_source_file(
         .unwrap_or_else(|_| path.to_path_buf());
 
     let module_path = file_module_path(&relative_path);
-    let (parsed, parse_error, facts) = match syn::parse_file(&text) {
-        Ok(file) => (
-            true,
-            None,
-            collect_source_facts(&text, &file, &relative_path, &module_path),
+    let (parsed, parse_error, facts, server_lines) = match syn::parse_file(&text) {
+        Ok(file) => {
+            let facts = collect_source_facts(&text, &file, &relative_path, &module_path);
+            let server_lines = server_lines(&file, &module_path, &facts.uses);
+            (true, None, facts, server_lines)
+        }
+        Err(error) => (
+            false,
+            Some(error.to_string()),
+            SourceFacts::default(),
+            Vec::new(),
         ),
-        Err(error) => (false, Some(error.to_string()), SourceFacts::default()),
     };
 
     Ok(SourceFile {
@@ -56,6 +62,7 @@ pub(super) fn read_source_file(
         modules: facts.modules,
         uses: facts.uses,
         functions: facts.functions,
+        server_lines,
         overlay_version,
         content_hash,
     })
@@ -134,6 +141,7 @@ impl<'ast> Visit<'ast> for SourceCollector<'_> {
             &mut Vec::new(),
             &self.module_path,
             is_public,
+            self.test_only || is_test_only(&item.attrs),
             span,
             &mut self.facts.uses,
         );
@@ -199,13 +207,22 @@ fn collect_use_tree(
     prefix: &mut Vec<String>,
     module_path: &[String],
     is_public: bool,
+    test_only: bool,
     span: SourceSpan,
     uses: &mut Vec<UseImport>,
 ) {
     match tree {
         UseTree::Path(path) => {
             prefix.push(path.ident.to_string());
-            collect_use_tree(&path.tree, prefix, module_path, is_public, span, uses);
+            collect_use_tree(
+                &path.tree,
+                prefix,
+                module_path,
+                is_public,
+                test_only,
+                span,
+                uses,
+            );
             prefix.pop();
         }
         UseTree::Name(name) => {
@@ -217,6 +234,7 @@ fn collect_use_tree(
                 target,
                 is_public,
                 is_glob: false,
+                test_only,
                 span,
             });
         }
@@ -229,6 +247,7 @@ fn collect_use_tree(
                 target,
                 is_public,
                 is_glob: false,
+                test_only,
                 span,
             });
         }
@@ -239,12 +258,21 @@ fn collect_use_tree(
                 target: prefix.clone(),
                 is_public,
                 is_glob: true,
+                test_only,
                 span,
             });
         }
         UseTree::Group(group) => {
             for tree in &group.items {
-                collect_use_tree(tree, prefix, module_path, is_public, span.clone(), uses);
+                collect_use_tree(
+                    tree,
+                    prefix,
+                    module_path,
+                    is_public,
+                    test_only,
+                    span.clone(),
+                    uses,
+                );
             }
         }
     }

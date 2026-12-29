@@ -14,6 +14,7 @@
 
 use camino::Utf8Path;
 
+pub mod dbg_macro;
 pub mod debug_prints;
 pub mod docker_debug_build;
 pub mod docker_latest;
@@ -21,6 +22,7 @@ pub mod duplicate_runtime_crates;
 mod handler;
 pub mod hardcoded_bind;
 pub mod hardcoded_secret;
+mod macro_calls;
 pub mod missing_lockfile;
 pub mod missing_tracing_subscriber;
 pub mod reqwest_client_without_timeout;

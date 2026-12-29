@@ -1,5 +1,5 @@
-use super::test_context::{test_only_expr, test_only_item};
-use super::{is_test_only, Source};
+use super::test_context::TestCode;
+use super::Source;
 use crate::{Category, Confidence, Diagnostic, RuleMetadata, RuleMetadataSpec, Severity};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
@@ -60,16 +60,16 @@ fn hardcoded_secret_assignments(text: &str) -> Vec<SecretAssignment> {
         return Vec::new();
     };
 
-    if is_test_only(&parsed.attrs) {
-        return Vec::new();
-    }
-    let mut collector = SecretAssignmentCollector::default();
+    let mut collector = SecretAssignmentCollector {
+        test_code: TestCode::find(&parsed),
+        assignments: Vec::new(),
+    };
     collector.visit_file(&parsed);
     collector.assignments
 }
 
-#[derive(Default)]
 struct SecretAssignmentCollector {
+    test_code: TestCode,
     assignments: Vec<SecretAssignment>,
 }
 
@@ -79,7 +79,7 @@ impl SecretAssignmentCollector {
         let Some(literal) = direct_string_literal(value) else {
             return;
         };
-        if !secret_name_candidate(&identifier) {
+        if !secret_name_candidate(&identifier) || self.test_code.contains(value.span()) {
             return;
         }
         let literal_text = literal.value();
@@ -103,24 +103,6 @@ impl SecretAssignmentCollector {
 }
 
 impl<'ast> Visit<'ast> for SecretAssignmentCollector {
-    fn visit_item(&mut self, item: &'ast syn::Item) {
-        if !test_only_item(item) {
-            syn::visit::visit_item(self, item);
-        }
-    }
-
-    fn visit_impl_item_fn(&mut self, method: &'ast syn::ImplItemFn) {
-        if !is_test_only(&method.attrs) {
-            syn::visit::visit_impl_item_fn(self, method);
-        }
-    }
-
-    fn visit_trait_item_fn(&mut self, method: &'ast syn::TraitItemFn) {
-        if !is_test_only(&method.attrs) {
-            syn::visit::visit_trait_item_fn(self, method);
-        }
-    }
-
     fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
         self.collect(&item.ident, &item.expr);
         syn::visit::visit_item_const(self, item);
@@ -132,32 +114,15 @@ impl<'ast> Visit<'ast> for SecretAssignmentCollector {
     }
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
-        if is_test_only(&local.attrs) {
-            return;
-        }
         if let (Pat::Ident(identifier), Some(init)) = (&local.pat, &local.init) {
             self.collect(&identifier.ident, &init.expr);
         }
         syn::visit::visit_local(self, local);
     }
 
-    fn visit_expr(&mut self, expr: &'ast Expr) {
-        if !test_only_expr(expr) {
-            syn::visit::visit_expr(self, expr);
-        }
-    }
-
-    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
-        if !is_test_only(&arm.attrs) {
-            syn::visit::visit_arm(self, arm);
-        }
-    }
-
     fn visit_field_value(&mut self, field: &'ast FieldValue) {
-        if !is_test_only(&field.attrs) {
-            self.collect_member(&field.member, &field.expr);
-            syn::visit::visit_field_value(self, field);
-        }
+        self.collect_member(&field.member, &field.expr);
+        syn::visit::visit_field_value(self, field);
     }
 
     fn visit_expr_assign(&mut self, assign: &'ast ExprAssign) {
