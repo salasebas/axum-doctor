@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::process::{Command, Output};
 
@@ -124,7 +125,7 @@ fn editor_scans_lower_the_severity_unless_configured() -> TestResult {
 }
 
 #[test]
-fn introduced_only_reports_each_unparsed_file_once() -> TestResult {
+fn unparsed_files_bypass_changed_ranges_and_keep_their_identity() -> TestResult {
     let project = Project::new()?;
     let introduced = |base: &ScanReport| -> TestResult<_> {
         fs::write(
@@ -155,14 +156,15 @@ fn incomplete_scans_do_not_call_suppressions_or_baseline_entries_stale() -> Test
     assert_eq!(ids(&complete), ["AXD4004", "AXD0007"]);
     assert!(project.cli(&["baseline", "--write"])?.status.success());
 
+    project.break_admin()?;
     for config in ["", "[rules]\nAXD0008 = 'off'"] {
         project.configure(config)?;
-        project.break_admin()?;
+        let report = run_check(&project.options())?;
+        assert!(!ids(&report).contains(&"AXD0007"), "{config}");
         let report = run_check(&ScanOptions {
             baseline: Some("axum-doctor-baseline.json".into()),
             ..project.options()
         })?;
-        assert!(!ids(&report).contains(&"AXD0007"), "{config}");
         assert_eq!(report.summary.baseline_stale, 0, "{config}");
     }
     Ok(())
@@ -191,5 +193,34 @@ fn baseline_commands_refuse_an_incomplete_scan() -> TestResult {
     let output = project.cli(&["baseline", "--prune"])?;
     assert!(output.status.success());
     assert_ne!(fs::read_to_string(&baseline)?, before);
+    Ok(())
+}
+
+#[test]
+fn unparsed_files_with_non_ascii_names_keep_separate_identities() -> TestResult {
+    let project = Project::new()?;
+    project.write("src/α.rs", "fn broken( {")?;
+    project.write("src/β.rs", "fn broken( {")?;
+    let report = run_check(&project.options())?;
+    let fingerprints = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.id == RULE)
+        .map(|d| d.fingerprint.as_str())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(fingerprints.len(), 2, "{fingerprints:?}");
+    Ok(())
+}
+
+#[test]
+fn inspect_warns_about_unparsed_files() -> TestResult {
+    let project = Project::new()?;
+    project.break_admin()?;
+    for command in ["routes", "modules"] {
+        let output = project.cli(&["inspect", command])?;
+        let stderr = String::from_utf8(output.stderr)?;
+        assert!(output.status.success(), "{stderr}");
+        assert!(stderr.contains("src/admin.rs:2:12"), "{command}: {stderr}");
+    }
     Ok(())
 }

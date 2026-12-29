@@ -17,14 +17,32 @@ pub const fn spec(id: &'static str) -> RuleMetadataSpec {
     }
 }
 
-/// Report a file that [`syn::parse_file`] rejected, at the parser's position.
+/// Locate a [`syn::parse_file`] error in the file.
+///
+/// `syn` reports the first line when the input ends too early, so this returns
+/// the end of the code instead.
+#[must_use]
+pub fn span(file: Source<'_>, error: &syn::Error) -> SourceSpan {
+    let start = error.span().start();
+    let (line, column) = if (start.line, start.column) == (1, 0)
+        && error.to_string().starts_with("unexpected end of input")
+    {
+        let code = file.text.trim_end();
+        let last_line = code.lines().last().unwrap_or_default();
+        (code.lines().count().max(1), last_line.chars().count())
+    } else {
+        (start.line, start.column)
+    };
+    SourceSpan::new(file.path, line, column + 1)
+}
+
+/// Report a file that [`syn::parse_file`] rejected.
 #[must_use]
 pub fn check<M>(metadata: &RuleMetadata<M>, file: Source<'_>, error: &syn::Error) -> Diagnostic {
-    let start = error.span().start();
     metadata
         .diagnostic_builder()
         .package(file.package)
-        .span(SourceSpan::new(file.path, start.line, start.column + 1))
+        .span(span(file, error))
         .message(format!(
             "Checks that read syntax skipped this file because it could not be parsed: {error}."
         ))

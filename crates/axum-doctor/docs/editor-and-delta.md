@@ -68,8 +68,8 @@ The mode keeps these semantics:
   report first. Ranges use line numbers from the scanned source,
 - if no changed files or ranges are supplied, every fingerprint-introduced
   diagnostic is reported,
-- changed-file/range filters must not hide a route diagnostic whose stable
-  fingerprint contains a new route identity.
+- changed-file/range filters must not hide AXD0008, or a route diagnostic whose
+  stable fingerprint contains a new route identity.
 
 Route diagnostics continue to anchor on route identity rather than source line
 numbers. This matters when a new route produces a diagnostic in a file outside a

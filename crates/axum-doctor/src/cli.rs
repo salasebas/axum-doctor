@@ -8,13 +8,15 @@ use web_doctor_core::Tool;
 
 use crate::baseline::{read_baseline, write_baseline, write_baseline_file};
 use crate::config::{default_config_toml, DoctorConfig, IncludeBase, RuleConfig, RuleSeverity};
-use crate::model::{AxumDoctor, Confidence, FailOn, OutputFormat, Profile};
+use crate::model::{AxumDoctor, Confidence, FailOn, OutputFormat, Profile, ProjectSnapshot};
 use crate::output::{
     render_github_annotations, render_report_with_runtime_options, render_rule_catalog_sarif,
     RenderOptions, VerboseMetrics,
 };
 use crate::rules::built_in_rules;
-use crate::runner::{build_project_snapshot, run_with_config, run_without_baseline, CheckOptions};
+use crate::runner::{
+    build_project_snapshot, run_for_baseline, run_with_config, unparsed_files, CheckOptions,
+};
 use crate::workspace::{discover_workspace, DiscoverOptions};
 use crate::{DoctorError, DoctorResult};
 
@@ -495,7 +497,7 @@ fn run_baseline(args: BaselineArgs) -> DoctorResult<ExitCode> {
     match args.operation() {
         BaselineOperation::Write => {
             let check_options = check_options_from_scan_args(args.scan, None, None);
-            let report = run_without_baseline(&check_options)?;
+            let report = run_for_baseline(&check_options)?;
             let output = resolve_baseline_path(&args.output, &report.workspace_root);
             write_baseline(&output, &report.diagnostics)?;
             println!(
@@ -514,7 +516,7 @@ fn run_baseline_check(scan: ScanArgs, output: Utf8PathBuf) -> DoctorResult<ExitC
     let check_options = check_options_from_scan_args(scan, None, None);
     let output = resolve_baseline_path_from_options(&output, &check_options)?;
     let baseline = read_baseline(&output)?;
-    let report = run_without_baseline(&check_options)?;
+    let report = run_for_baseline(&check_options)?;
     let stale = baseline.stale_count(&report.diagnostics);
     if stale == 0 {
         println!(
@@ -533,7 +535,7 @@ fn run_baseline_prune(scan: ScanArgs, output: Utf8PathBuf) -> DoctorResult<ExitC
     let check_options = check_options_from_scan_args(scan, None, None);
     let output = resolve_baseline_path_from_options(&output, &check_options)?;
     let mut baseline = read_baseline(&output)?;
-    let report = run_without_baseline(&check_options)?;
+    let report = run_for_baseline(&check_options)?;
     let removed = baseline.prune(&report.diagnostics);
     if removed > 0 {
         write_baseline_file(&output, &baseline)?;
@@ -631,6 +633,7 @@ fn print_config(config: &DoctorConfig, include_base: IncludeBase) {
 fn inspect_routes(args: ScanArgs) -> DoctorResult<ExitCode> {
     let options = check_options_from_scan_args(args, None, None);
     let (snapshot, _) = build_project_snapshot(&options)?;
+    warn_about_unparsed_files(&snapshot);
     for package in snapshot.workspace.selected() {
         if snapshot
             .route_index
@@ -690,9 +693,16 @@ fn inspect_routes(args: ScanArgs) -> DoctorResult<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn warn_about_unparsed_files(snapshot: &ProjectSnapshot) {
+    for file in unparsed_files(&snapshot.source_index) {
+        eprintln!("warning: could not parse {file}");
+    }
+}
+
 fn inspect_modules(args: ScanArgs) -> DoctorResult<ExitCode> {
     let options = check_options_from_scan_args(args, None, None);
     let (snapshot, _) = build_project_snapshot(&options)?;
+    warn_about_unparsed_files(&snapshot);
     for package in snapshot.workspace.selected() {
         for target in &package.targets {
             println!(

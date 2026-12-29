@@ -223,23 +223,10 @@ fn normalize_route_path(path: &str) -> String {
 }
 
 fn normalize_path_part(path: impl AsRef<str>) -> String {
-    let normalized = path
-        .as_ref()
+    path.as_ref()
         .replace('\\', "/")
         .trim_start_matches("./")
-        .chars()
-        .map(|character| match character {
-            '/' | '.' | '_' | '-' => character,
-            character if character.is_ascii_alphanumeric() => character,
-            _ => '-',
-        })
-        .collect::<String>();
-    let normalized = trim_separator_runs(&normalized, '-');
-    if normalized.is_empty() {
-        "workspace".to_string()
-    } else {
-        normalized
-    }
+        .to_string()
 }
 
 fn normalize_fingerprint_part(value: &str) -> String {

@@ -107,7 +107,8 @@ are numbered separately.
 When an introduced-only run sets `changed_ranges`, findings outside the ranges
 are numbered first, so unchanged code keeps matching the base report. After that
 comparison, changed files and ranges only filter the result. They do not hide
-route diagnostics whose stable fingerprint contains a new route identity.
+AXD0008, or route diagnostics whose stable fingerprint contains a new route
+identity.
 
 SARIF output follows the SARIF 2.1.0 format and uses the same processed
 diagnostic stream and rule metadata as JSON output.

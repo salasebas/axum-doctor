@@ -12,7 +12,7 @@ use web_doctor_core::rust_rules::{
     hardcoded_bind, hardcoded_secret,
     missing_lockfile::{self, Lockfile},
     missing_tracing_subscriber, reqwest_client_without_timeout, suppression_missing_reason,
-    unused_suppression, workspace_resolver, Function, HandlerRule, Source,
+    unparsed_source, unused_suppression, workspace_resolver, Function, HandlerRule, Source,
 };
 use web_doctor_core::{RuleMetadata, RuleMetadataSpec, SourceSpan, Suppression, SuppressionConfig};
 
@@ -613,4 +613,29 @@ fn suppression_checks_keep_the_original_rule_id_in_the_message() {
     assert!(unused_suppression::check(&unused, &directives[0])
         .message
         .contains("CLIENT"));
+}
+
+#[test]
+fn unparsed_files_are_located_where_the_parser_stopped() -> Result<(), Box<dyn std::error::Error>> {
+    let rule = metadata(unparsed_source::spec("SYNTAX"));
+    for (text, line, column) in [
+        ("fn a() {}\nfn é() { let = 3; }\n", 2, 14),
+        ("fn a() {}\nfn b( {\n", 2, 7),
+        ("}", 1, 1),
+        ("fn a() {}\n\nfn b()\n\n", 3, 7),
+    ] {
+        let error = syn::parse_file(text)
+            .err()
+            .ok_or("the text should not parse")?;
+        let finding = unparsed_source::check(&rule, source(text), &error);
+        assert_eq!(
+            finding.span,
+            Some(SourceSpan::new("src/main.rs", line, column)),
+            "{text}"
+        );
+        assert_eq!(finding.package.as_deref(), Some("server"));
+        assert!(finding.message.contains(&error.to_string()), "{text}");
+        assert!(finding.help.iter().any(|help| help.contains("SYNTAX")));
+    }
+    Ok(())
 }

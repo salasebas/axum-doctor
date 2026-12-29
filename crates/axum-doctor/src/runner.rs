@@ -7,8 +7,9 @@ use crate::cache::{stable_hash, ROUTE_MODULE_GRAPH_VERSION};
 use crate::config::{DoctorConfig, RuleSeverity};
 use crate::diagnostic_pipeline::{apply_introduced_only, process_diagnostics};
 use crate::model::{
-    DependencyIndex, DoctorReport, FailOn, FileCacheKey, FileOverlay, OutputFormat, Profile,
-    ProjectSnapshot, ScanCacheKey, SourceIndex, SourceRange, WorkspaceInfo, OUTPUT_SCHEMA_VERSION,
+    Baseline, DependencyIndex, DoctorReport, FailOn, FileCacheKey, FileOverlay, OutputFormat,
+    Profile, ProjectSnapshot, ScanCacheKey, SourceIndex, SourceRange, WorkspaceInfo,
+    OUTPUT_SCHEMA_VERSION,
 };
 use crate::report_schema::JsonReport;
 use crate::route_index::build_route_index;
@@ -17,7 +18,7 @@ use crate::rules::{built_in_rules, UNPARSED_SOURCE};
 use crate::source_index::build_source_index_with_overlays;
 use crate::workspace::{discover_workspace, DiscoverOptions};
 use crate::{DoctorError, DoctorResult};
-use web_doctor_core::IntroducedOnlyComparison;
+use web_doctor_core::{rust_rules::unparsed_source, IntroducedOnlyComparison};
 
 /// Options for a check run.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -60,68 +61,83 @@ pub fn run(options: &CheckOptions) -> DoctorResult<DoctorReport> {
 
 /// Runs diagnostics for editor integrations using the same scanner and rules as `check`.
 pub fn run_editor(options: &CheckOptions) -> DoctorResult<DoctorReport> {
-    let mut report = run_for(options, ScanPurpose::Editor)?.report;
+    let (snapshot, mut config) = build_project_snapshot(options)?;
+    config
+        .rules
+        .entry(UNPARSED_SOURCE.to_string())
+        .or_default()
+        .severity
+        .get_or_insert(RuleSeverity::Info);
+    let baseline = configured_baseline(options, &config)?;
+    let mut report = analyze(options, snapshot, config, baseline.as_ref())?.report;
     report.mark_editor();
     Ok(report)
 }
 
-pub(crate) fn run_without_baseline(options: &CheckOptions) -> DoctorResult<DoctorReport> {
-    Ok(run_for(options, ScanPurpose::BaselineMaintenance)?.report)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScanPurpose {
-    Check,
-    Editor,
-    BaselineMaintenance,
+/// Runs diagnostics for the baseline commands, which need every finding.
+pub(crate) fn run_for_baseline(options: &CheckOptions) -> DoctorResult<DoctorReport> {
+    let (snapshot, config) = build_project_snapshot(options)?;
+    let unparsed = unparsed_files(&snapshot.source_index);
+    if !unparsed.is_empty() {
+        return Err(DoctorError::Cli {
+            message: format!(
+                "baseline commands need every source file to parse; fix or exclude these files:\n  {}",
+                unparsed.join("\n  ")
+            ),
+        });
+    }
+    Ok(analyze(options, snapshot, config, None)?.report)
 }
 
 /// Runs diagnostics and returns the resolved config used for the scan.
 pub(crate) fn run_with_config(options: &CheckOptions) -> DoctorResult<CheckRun> {
-    run_for(options, ScanPurpose::Check)
+    let (snapshot, config) = build_project_snapshot(options)?;
+    let baseline = configured_baseline(options, &config)?;
+    analyze(options, snapshot, config, baseline.as_ref())
 }
 
-fn run_for(options: &CheckOptions, purpose: ScanPurpose) -> DoctorResult<CheckRun> {
-    let (mut snapshot, mut config) = build_project_snapshot(options)?;
-    match purpose {
-        ScanPurpose::Check => {}
-        ScanPurpose::Editor => {
-            config
-                .rules
-                .entry(UNPARSED_SOURCE.to_string())
-                .or_default()
-                .severity
-                .get_or_insert(RuleSeverity::Info);
-        }
-        ScanPurpose::BaselineMaintenance => require_every_file_parsed(&snapshot.source_index)?,
-    }
+/// Lists each file that failed to parse with its position and parser message.
+pub(crate) fn unparsed_files(source_index: &SourceIndex) -> Vec<String> {
+    source_index
+        .unparsed()
+        .map(|(file, error)| {
+            let span = unparsed_source::span(file.rust_source(), error);
+            format!("{}:{}:{}: {error}", file.path, span.line, span.column)
+        })
+        .collect()
+}
+
+fn configured_baseline(
+    options: &CheckOptions,
+    config: &DoctorConfig,
+) -> DoctorResult<Option<Baseline>> {
+    let path = if let Some(path) = options.baseline.as_deref() {
+        config.resolve_cli_path(path)
+    } else if config.baseline.enabled {
+        config.resolve_config_path(config.baseline.file.as_path())
+    } else {
+        return Ok(None);
+    };
+    crate::baseline::read_baseline(&path).map(Some)
+}
+
+fn analyze(
+    options: &CheckOptions,
+    mut snapshot: ProjectSnapshot,
+    config: DoctorConfig,
+    baseline: Option<&Baseline>,
+) -> DoctorResult<CheckRun> {
     let registry = built_in_rules();
     let context = RuleContext {
         project: &snapshot,
         config: &config,
     };
     let raw_diagnostics = registry.run(&context);
-    let baseline_path = match purpose {
-        ScanPurpose::Check | ScanPurpose::Editor => {
-            if let Some(path) = options.baseline.as_deref() {
-                Some(config.resolve_cli_path(path))
-            } else if config.baseline.enabled {
-                Some(config.resolve_config_path(config.baseline.file.as_path()))
-            } else {
-                None
-            }
-        }
-        ScanPurpose::BaselineMaintenance => None,
-    };
     let stats = crate::model::RunStats {
         packages_selected: snapshot.workspace.selected_packages.len(),
         source_files_scanned: snapshot.source_index.files.len(),
         routes_detected: snapshot.route_index.routes.len(),
     };
-    let baseline = baseline_path
-        .as_deref()
-        .map(crate::baseline::read_baseline)
-        .transpose()?;
     let changed_ranges = if options.introduced_only {
         options.changed_ranges.as_slice()
     } else {
@@ -131,7 +147,7 @@ fn run_for(options: &CheckOptions, purpose: ScanPurpose) -> DoctorResult<CheckRu
         raw_diagnostics,
         &mut snapshot,
         &config,
-        baseline.as_ref(),
+        baseline,
         changed_ranges,
     );
     let empty_packages = snapshot
@@ -153,29 +169,6 @@ fn run_for(options: &CheckOptions, purpose: ScanPurpose) -> DoctorResult<CheckRu
         config,
         stats,
         empty_packages,
-    })
-}
-
-fn require_every_file_parsed(source_index: &SourceIndex) -> DoctorResult<()> {
-    let files = source_index
-        .unparsed()
-        .map(|(file, error)| {
-            let start = error.span().start();
-            format!(
-                "\n  {}:{}:{}: {error}",
-                file.path,
-                start.line,
-                start.column + 1
-            )
-        })
-        .collect::<String>();
-    if files.is_empty() {
-        return Ok(());
-    }
-    Err(DoctorError::Cli {
-        message: format!(
-            "baseline commands need every source file to parse; fix or exclude these files:{files}"
-        ),
     })
 }
 
