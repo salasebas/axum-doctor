@@ -95,9 +95,16 @@ Introduced-only JSON uses `mode = "introduced-only"` and fills `diff` with:
 - `scoped_out_diagnostic_count`: fingerprint-new non-route diagnostics removed
   by optional changed-file/range filters.
 
-The primary comparison key is each diagnostic `fingerprint`. Changed files and
-ranges are secondary filters only; they do not hide route diagnostics whose
-stable fingerprint contains a new route identity.
+The primary comparison key is each diagnostic `fingerprint`. The first of
+several identical findings keeps the plain fingerprint. Later ones end in
+`occurrence-2`, `occurrence-3` and so on, in source order. Suppressed findings
+shown by `show_suppressions` add `suppressed` before any occurrence suffix and
+are numbered separately.
+
+When an introduced-only run sets `changed_ranges`, findings outside the ranges
+are numbered first, so unchanged code keeps matching the base report. After that
+comparison, changed files and ranges only filter the result. They do not hide
+route diagnostics whose stable fingerprint contains a new route identity.
 
 SARIF output follows the SARIF 2.1.0 format and uses the same processed
 diagnostic stream and rule metadata as JSON output.

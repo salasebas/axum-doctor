@@ -4,7 +4,7 @@ use super::ExampleDoctor;
 use web_doctor_core::{
     apply_introduced_only, Baseline, BaselineItem, Category, Confidence, Diagnostic,
     DiagnosticPolicy, DoctorReport, FailOn, IntroducedOnlyComparison, Profile, RuleConfig,
-    RuleSeverity, Severity, SourceSpan, Suppression, SuppressionConfig, Tool,
+    RuleSeverity, Severity, SourceRange, SourceSpan, Suppression, SuppressionConfig, Tool,
 };
 
 fn finding(id: &str, line: usize) -> Diagnostic {
@@ -43,6 +43,8 @@ fn policy_applies_overrides_before_filtering_and_fingerprinting() {
         include_low_confidence: false,
         suppression: &SuppressionConfig::default(),
         baseline: None,
+        changed_ranges: &[],
+        workspace_root: "/app".into(),
     };
     let result = policy.process(
         vec![
@@ -75,6 +77,8 @@ fn policy_deduplicates_before_suppression_and_reports_unused_directives() {
         include_low_confidence: false,
         suppression: &SuppressionConfig::default(),
         baseline: None,
+        changed_ranges: &[],
+        workspace_root: "/app".into(),
     };
     let result = policy.process(
         vec![
@@ -96,6 +100,31 @@ fn policy_deduplicates_before_suppression_and_reports_unused_directives() {
 }
 
 #[test]
+fn policy_numbers_unchanged_findings_before_edited_ones() {
+    let changed_ranges = [SourceRange::new("/app/routes.rs", 2, 1, 2, 9, None)];
+    let policy = DiagnosticPolicy {
+        rules: &BTreeMap::new(),
+        include_low_confidence: false,
+        suppression: &SuppressionConfig::default(),
+        baseline: None,
+        changed_ranges: &changed_ranges,
+        workspace_root: "/app".into(),
+    };
+    let result = policy.process(
+        vec![
+            finding("WEB001", 2),
+            finding("WEB001", 4),
+            finding("WEB001", 3),
+        ],
+        &mut [],
+        |d| d.id.clone(),
+        |_| None,
+    );
+    let fingerprints = result.diagnostics.iter().map(|d| d.fingerprint.as_str());
+    assert!(fingerprints.eq(["WEB001:occurrence-3", "WEB001", "WEB001:occurrence-2"]));
+}
+
+#[test]
 fn baseline_filters_current_fingerprints_and_counts_stale_entries() {
     let baseline = Baseline {
         version: 1,
@@ -114,6 +143,8 @@ fn baseline_filters_current_fingerprints_and_counts_stale_entries() {
         include_low_confidence: false,
         suppression: &SuppressionConfig::default(),
         baseline: Some(&baseline),
+        changed_ranges: &[],
+        workspace_root: "/app".into(),
     };
     let result = policy.process(
         vec![finding("KNOWN", 2), finding("NEW", 3)],
