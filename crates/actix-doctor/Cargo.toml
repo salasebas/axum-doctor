@@ -1,0 +1,17 @@
+[package]
+name = "actix-doctor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Detect colon-style path parameters in Actix Web routes."
+readme = "README.md"
+keywords = ["actix", "diagnostics", "routing"]
+categories = ["development-tools", "web-programming"]
+
+[dependencies]
+web-doctor-core.workspace = true
+
+[lints]
+workspace = true

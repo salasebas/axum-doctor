@@ -1,0 +1,17 @@
+[package]
+name = "laravel-rust-doctor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Detect required segments after optional parameters in Laravel Rust routes."
+readme = "README.md"
+keywords = ["laravel", "diagnostics", "routing"]
+categories = ["development-tools", "web-programming"]
+
+[dependencies]
+web-doctor-core.workspace = true
+
+[lints]
+workspace = true

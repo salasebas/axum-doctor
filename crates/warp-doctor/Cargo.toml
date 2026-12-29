@@ -1,0 +1,17 @@
+[package]
+name = "warp-doctor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Check exact path segments before constructing Warp filters."
+readme = "README.md"
+keywords = ["warp", "diagnostics", "routing"]
+categories = ["development-tools", "web-programming"]
+
+[dependencies]
+web-doctor-core.workspace = true
+
+[lints]
+workspace = true

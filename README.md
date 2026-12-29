@@ -31,9 +31,28 @@ changes and network access during discovery.
 
 ## Framework support
 
-Axum is the first supported framework. Web Doctor uses Cargo metadata to
-select packages and applies the Axum analyzer's rules and configuration.
-Other frameworks are planned. The CLI and report formats are experimental.
+The `cargo web-doctor` command scans Axum projects. Its CLI and report
+formats are experimental.
+
+For the other frameworks, pass a pattern directly to the corresponding
+library. Each check returns an optional [diagnostic](crates/web-doctor-core).
+
+| Library | What it checks |
+| --- | --- |
+| [actix-doctor](crates/actix-doctor) | Colon-style parameters such as `/users/:id` |
+| [rocket-doctor](crates/rocket-doctor) | Braces in place of Rocket's `<id>` syntax |
+| [warp-doctor](crates/warp-doctor) | Empty or multi-segment arguments to `warp::path` |
+| [salvo-doctor](crates/salvo-doctor) | Wildcards followed by another segment |
+| [laravel-rust-doctor](crates/laravel-rust-doctor) | Required segments after optional parameters |
+
+[laravel-doctor](crates/laravel-doctor) re-exports the Laravel Rust check and
+provides a separate Cargo command. This independent tool checks Laravel Rust
+route patterns only.
+
+```sh
+cargo install laravel-doctor --locked
+cargo laravel-doctor check '/archive/{year?}/{month?}'
+```
 
 ## Shared rules
 

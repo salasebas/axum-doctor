@@ -1,12 +1,17 @@
 # Web Doctor architecture
 
-The workspace builds two Cargo commands and a shared library.
+The workspace separates project scanning from checks on individual route patterns.
 
 - `web-doctor` provides `cargo web-doctor`. It currently runs the Axum
   analyzer in process and supplies its own identity for reports.
 - `axum-doctor` provides the Axum scanner, its Rust API, and the specialized
   `cargo axum-doctor` command. Both commands share the parser and rule catalog.
 - `web-doctor-core` defines the rule registry, filtering, and output formats.
+- The Actix Web, Rocket, Salvo, Warp, and Laravel Rust libraries accept
+  route patterns or path segments and return an optional `Diagnostic`.
+  They depend directly on `web-doctor-core` and run without Axum.
+- `laravel-doctor` exposes `laravel-rust-doctor` through a Cargo command
+  and re-exports its `check_route` function.
 
 ## Shared Rust checks
 
