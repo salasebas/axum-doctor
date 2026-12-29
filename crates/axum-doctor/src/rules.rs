@@ -113,7 +113,9 @@ mod tests {
                 let docs_url = metadata.docs_url().unwrap_or_default();
                 assert!(!docs_url.is_empty(), "{} missing docs URL", metadata.id);
                 assert!(
-                    docs_url.starts_with("https://github.com/salasebas/axum-doctor/blob/main/"),
+                    docs_url.starts_with(
+                        "https://github.com/salasebas/web-doctor/blob/main/crates/axum-doctor/"
+                    ),
                     "{} docs URL is not repository-local: {}",
                     metadata.id,
                     docs_url

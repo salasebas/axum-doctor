@@ -1,11 +1,16 @@
-# Technical Design
+# Web Doctor architecture
 
-The workspace has two crates. `axum-doctor` depends on `web-doctor-core`
-and exposes the existing library API and `cargo-axum-doctor` binary.
+The workspace builds two Cargo commands and a shared library.
+
+- `web-doctor` provides `cargo web-doctor`. It currently runs the Axum
+  analyzer in process and supplies its own identity for reports.
+- `axum-doctor` provides the Axum scanner, its Rust API, and the specialized
+  `cargo axum-doctor` command. Both commands share the parser and rule catalog.
+- `web-doctor-core` defines the rule registry, filtering, and output formats.
 
 ## Adding a framework
 
-Depend on `web-doctor-core` directly. The [example framework test](https://github.com/salasebas/axum-doctor/blob/main/crates/web-doctor-core/tests/framework/main.rs)
+Depend on `web-doctor-core` directly. The [example framework test](https://github.com/salasebas/web-doctor/blob/main/crates/web-doctor-core/tests/framework/main.rs)
 runs a rule and renders reports without linking the Axum scanner.
 
 - Implement `Tool` for the analyzer's name, version, links, fingerprint key,
@@ -22,7 +27,7 @@ Axum owns package selection, source indexing, route and handler detection,
 `AXD` checks, configuration discovery, and inline directive syntax. It also
 decides when a new route matters outside the changed lines of a diff.
 
-## Pipeline
+## Axum pipeline
 
 `check` follows this static pipeline:
 

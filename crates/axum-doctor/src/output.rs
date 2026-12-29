@@ -1,8 +1,11 @@
 use crate::config::OutputConfig;
-use crate::model::{AxumDoctor, DoctorReport, OutputFormat};
+#[cfg(any(test, feature = "unstable-api"))]
+use crate::model::DoctorReport;
+use crate::model::OutputFormat;
 use crate::rule::RuleMetadata;
 use crate::rules::built_in_rules;
 use crate::{DoctorError, DoctorResult};
+use web_doctor_core::Tool;
 pub(crate) use web_doctor_core::{render_github_annotations, RenderOptions, VerboseMetrics};
 
 /// Render a report in the requested format.
@@ -24,8 +27,8 @@ pub(crate) fn render_report_with_output_config(
 }
 
 /// Render a report using resolved output configuration and runtime options.
-pub(crate) fn render_report_with_runtime_options(
-    report: &DoctorReport,
+pub(crate) fn render_report_with_runtime_options<T: Tool>(
+    report: &web_doctor_core::DoctorReport<T>,
     output: &OutputConfig,
     render_options: RenderOptions,
 ) -> DoctorResult<String> {
@@ -53,10 +56,10 @@ pub(crate) fn render_report_with_runtime_options(
     }
 }
 
-pub fn render_rule_catalog_sarif<'a>(
+pub(crate) fn render_rule_catalog_sarif<'a, T: Tool>(
     rules: impl IntoIterator<Item = &'a RuleMetadata>,
 ) -> DoctorResult<String> {
-    web_doctor_core::render_rule_catalog_sarif::<AxumDoctor, _>(rules).map_err(|source| {
+    web_doctor_core::render_rule_catalog_sarif::<T, _>(rules).map_err(|source| {
         DoctorError::Internal {
             message: "failed to serialize SARIF rule catalog".to_string(),
             source: Some(source.to_string()),

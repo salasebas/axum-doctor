@@ -3,11 +3,12 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+use web_doctor_core::Tool;
 
 use crate::baseline::{read_baseline, write_baseline, write_baseline_file};
 use crate::config::{default_config_toml, DoctorConfig, RuleConfig, RuleSeverity};
-use crate::model::{Confidence, FailOn, OutputFormat, Profile};
+use crate::model::{AxumDoctor, Confidence, FailOn, OutputFormat, Profile};
 use crate::output::{
     render_github_annotations, render_report_with_runtime_options, render_rule_catalog_sarif,
     RenderOptions, VerboseMetrics,
@@ -17,11 +18,8 @@ use crate::runner::{build_project_snapshot, run_with_config, run_without_baselin
 use crate::workspace::{discover_workspace, DiscoverOptions};
 use crate::{DoctorError, DoctorResult};
 
-/// Axum production-readiness checker.
+/// Check Rust web backends for production issues. Currently supports Axum.
 #[derive(Debug, Parser)]
-#[command(name = "cargo-axum-doctor")]
-#[command(bin_name = "cargo axum-doctor")]
-#[command(version)]
 pub struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -34,7 +32,7 @@ pub struct Cli {
 enum Command {
     /// Run production-readiness checks.
     Check(CheckArgs),
-    /// Create a minimal axum-doctor.toml.
+    /// Create a minimal configuration file.
     Init(InitArgs),
     /// Explain a rule offline.
     Explain(ExplainArgs),
@@ -42,7 +40,7 @@ enum Command {
     Rules(RulesArgs),
     /// Manage a baseline file.
     Baseline(BaselineArgs),
-    /// Inspect what axum-doctor inferred.
+    /// Inspect inferred project data.
     Inspect(InspectArgs),
     /// Run CI defaults.
     Ci(CheckArgs),
@@ -113,7 +111,7 @@ struct ScanArgs {
     /// Pass --offline to cargo metadata so Cargo cannot access the network.
     #[arg(long)]
     offline: bool,
-    /// Path to axum-doctor.toml.
+    /// Path to the configuration file.
     #[arg(long)]
     config: Option<Utf8PathBuf>,
     /// Rule profile.
@@ -129,7 +127,7 @@ struct InitArgs {
     /// Overwrite an existing config file.
     #[arg(long)]
     yes: bool,
-    /// Path to write. Defaults to axum-doctor.toml.
+    /// Path to write instead of the default configuration file.
     #[arg(long)]
     config: Option<Utf8PathBuf>,
     /// Also write a GitHub Actions workflow.
@@ -279,9 +277,23 @@ impl From<ProfileArg> for Profile {
 
 /// Run the CLI and return a process exit code.
 pub fn run_cli() -> ExitCode {
-    let args = normalized_args();
-    let cli = Cli::parse_from(args);
-    match run_command(cli) {
+    run_cli_for::<AxumDoctor>()
+}
+
+/// Run the Axum checks as the Cargo subcommand identified by `T::NAME`.
+pub fn run_cli_for<T: Tool>() -> ExitCode {
+    let subcommand = cargo_subcommand::<T>();
+    let mut args = std::env::args_os().collect::<Vec<_>>();
+    if args.get(1).is_some_and(|arg| arg == subcommand) {
+        args.remove(1);
+    }
+    let mut matches = Cli::command()
+        .name(T::NAME)
+        .bin_name(format!("cargo {subcommand}"))
+        .version(T::VERSION)
+        .get_matches_from(args);
+    let cli = Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|error| error.exit());
+    match run_command::<T>(cli) {
         Ok(code) => code,
         Err(error) => {
             eprintln!("error: {error}");
@@ -290,32 +302,28 @@ pub fn run_cli() -> ExitCode {
     }
 }
 
-fn normalized_args() -> Vec<String> {
-    let mut args = std::env::args().collect::<Vec<_>>();
-    if args.get(1).map(|arg| arg == "axum-doctor").unwrap_or(false) {
-        args.remove(1);
-    }
-    args
+fn cargo_subcommand<T: Tool>() -> &'static str {
+    T::NAME.strip_prefix("cargo-").unwrap_or(T::NAME)
 }
 
-fn run_command(cli: Cli) -> DoctorResult<ExitCode> {
+fn run_command<T: Tool>(cli: Cli) -> DoctorResult<ExitCode> {
     match cli.command {
-        Some(Command::Check(args)) => run_check(args),
-        Some(Command::Init(args)) => run_init(args),
+        Some(Command::Check(args)) => run_check::<T>(args),
+        Some(Command::Init(args)) => run_init(args, cargo_subcommand::<T>()),
         Some(Command::Explain(args)) => run_explain(args),
-        Some(Command::Rules(args)) => run_rules(args),
+        Some(Command::Rules(args)) => run_rules::<T>(args),
         Some(Command::Baseline(args)) => run_baseline(args),
         Some(Command::Inspect(args)) => run_inspect(args),
         Some(Command::Ci(mut args)) => {
             args.scan.profile = Some(ProfileArg::Ci);
             args.scan.locked = true;
-            run_check(args)
+            run_check::<T>(args)
         }
-        None => run_check(cli.default_check),
+        None => run_check::<T>(cli.default_check),
     }
 }
 
-fn run_check(args: CheckArgs) -> DoctorResult<ExitCode> {
+fn run_check<T: Tool>(args: CheckArgs) -> DoctorResult<ExitCode> {
     let started = Instant::now();
     let fail_on = args.fail_on.map(FailOn::from);
     let format = args.format.map(OutputFormat::from);
@@ -327,6 +335,7 @@ fn run_check(args: CheckArgs) -> DoctorResult<ExitCode> {
     options.introduced_only = args.introduced_only;
     options.base_report = args.base_report;
     let run = run_with_config(&options)?;
+    let report = run.report.with_tool::<T>();
     let render_options = RenderOptions {
         verbose: (args.verbose && run.config.output.format == OutputFormat::Human).then_some(
             VerboseMetrics {
@@ -335,10 +344,9 @@ fn run_check(args: CheckArgs) -> DoctorResult<ExitCode> {
             },
         ),
     };
-    let rendered =
-        render_report_with_runtime_options(&run.report, &run.config.output, render_options)?;
+    let rendered = render_report_with_runtime_options(&report, &run.config.output, render_options)?;
     if args.github_annotations {
-        let annotations = render_github_annotations(&run.report);
+        let annotations = render_github_annotations(&report);
         if !annotations.is_empty() {
             eprintln!("{annotations}");
         }
@@ -352,8 +360,8 @@ fn run_check(args: CheckArgs) -> DoctorResult<ExitCode> {
         println!("{rendered}");
     }
 
-    if run.report.has_failures(run.report.fail_on)
-        || exceeds_max_warnings(run.report.summary.warn, run.config.max_warnings)
+    if report.has_failures(report.fail_on)
+        || exceeds_max_warnings(report.summary.warn, run.config.max_warnings)
     {
         Ok(ExitCode::from(1))
     } else {
@@ -368,12 +376,14 @@ fn exceeds_max_warnings(warnings: usize, max_warnings: Option<usize>) -> bool {
     }
 }
 
-fn run_init(args: InitArgs) -> DoctorResult<ExitCode> {
+fn run_init(args: InitArgs, subcommand: &str) -> DoctorResult<ExitCode> {
     let discover_options = DiscoverOptions::default();
     let (workspace, _) = discover_workspace(&discover_options)?;
-    let path = args
-        .config
-        .unwrap_or_else(|| workspace.root.join("axum-doctor.toml"));
+    let path = match args.config {
+        Some(path) => path,
+        None => crate::config::find_config_path(&workspace.root, None)?
+            .unwrap_or_else(|| workspace.root.join(format!("{subcommand}.toml"))),
+    };
     if path.exists() && !args.yes {
         return Err(DoctorError::Cli {
             message: format!("config `{path}` already exists; pass --yes to overwrite"),
@@ -387,7 +397,9 @@ fn run_init(args: InitArgs) -> DoctorResult<ExitCode> {
     })?;
     println!("wrote {path}");
     if args.github_action {
-        let workflow = workspace.root.join(".github/workflows/axum-doctor.yml");
+        let workflow = workspace
+            .root
+            .join(format!(".github/workflows/{subcommand}.yml"));
         if workflow.exists() && !args.yes {
             return Err(DoctorError::Cli {
                 message: format!("workflow `{workflow}` already exists; pass --yes to overwrite"),
@@ -399,9 +411,11 @@ fn run_init(args: InitArgs) -> DoctorResult<ExitCode> {
                 source: source.to_string(),
             })?;
         }
-        fs::write(&workflow, github_action_template()).map_err(|source| DoctorError::Io {
-            message: format!("failed to write workflow `{workflow}`"),
-            source: source.to_string(),
+        fs::write(&workflow, github_action_template(subcommand)).map_err(|source| {
+            DoctorError::Io {
+                message: format!("failed to write workflow `{workflow}`"),
+                source: source.to_string(),
+            }
         })?;
         println!("wrote {workflow}");
     }
@@ -434,7 +448,7 @@ fn run_explain(args: ExplainArgs) -> DoctorResult<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn run_rules(args: RulesArgs) -> DoctorResult<ExitCode> {
+fn run_rules<T: Tool>(args: RulesArgs) -> DoctorResult<ExitCode> {
     let registry = built_in_rules();
     let rules = registry
         .rules()
@@ -467,7 +481,7 @@ fn run_rules(args: RulesArgs) -> DoctorResult<ExitCode> {
             println!("{text}");
         }
         OutputFormat::Sarif => {
-            let text = render_rule_catalog_sarif(rules)?;
+            let text = render_rule_catalog_sarif::<T>(rules)?;
             println!("{text}");
         }
     }
@@ -865,14 +879,9 @@ fn format_fail_on(value: FailOn) -> &'static str {
     }
 }
 
-/// Load config for tests and future subcommands.
-#[allow(dead_code)]
-pub fn load_config_for_workspace(root: &camino::Utf8Path) -> DoctorResult<DoctorConfig> {
-    DoctorConfig::load(root, None, None, None)
-}
-
-fn github_action_template() -> &'static str {
-    r#"name: axum-doctor
+fn github_action_template(subcommand: &str) -> String {
+    format!(
+        r#"name: {subcommand}
 
 on:
   pull_request:
@@ -888,21 +897,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install axum-doctor
-        run: cargo install axum-doctor --locked
-      - name: Run axum-doctor
-        id: axum-doctor
+      - name: Install {subcommand}
+        run: cargo install {subcommand} --locked
+      - name: Run {subcommand}
+        id: {subcommand}
         continue-on-error: true
-        run: cargo axum-doctor check --profile ci --format sarif --output axum-doctor.sarif --github-annotations
+        run: cargo {subcommand} check --profile ci --format sarif --output {subcommand}.sarif --github-annotations
       - name: Upload SARIF
-        if: always() && hashFiles('axum-doctor.sarif') != ''
+        if: always() && hashFiles('{subcommand}.sarif') != ''
         uses: github/codeql-action/upload-sarif@v3
         with:
-          sarif_file: axum-doctor.sarif
-      - name: Fail on axum-doctor findings
-        if: steps.axum-doctor.outcome == 'failure'
+          sarif_file: {subcommand}.sarif
+      - name: Fail on {subcommand} findings
+        if: steps.{subcommand}.outcome == 'failure'
         run: exit 1
 "#
+    )
 }
 
 #[cfg(test)]
@@ -911,7 +921,7 @@ mod tests {
 
     #[test]
     fn github_action_uploads_sarif_even_when_findings_fail_gate() {
-        let workflow = github_action_template();
+        let workflow = github_action_template("axum-doctor");
         assert!(workflow.contains("security-events: write"));
         assert!(workflow.contains("continue-on-error: true"));
         assert!(workflow.contains("if: always() && hashFiles('axum-doctor.sarif') != ''"));

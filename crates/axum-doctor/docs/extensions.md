@@ -1,6 +1,6 @@
 # Extensions
 
-Axum checks compile into `axum-doctor`. The [shared core](design.md#adding-a-framework)
+Axum checks compile into `axum-doctor`. The [shared core](https://github.com/salasebas/web-doctor/blob/main/docs/design.md#adding-a-framework)
 provides the rule registry, filtering, and report formats. Other analyzers can
 use `web-doctor-core` with their own project facts, configuration, and checks.
 

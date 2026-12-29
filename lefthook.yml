@@ -6,6 +6,6 @@ pre-commit:
   parallel: false
   commands:
     fmt:
-      glob: "{src/**/*.rs,tests/**/*.rs,examples/**/*.rs}"
+      glob: "crates/**/*.rs"
       run: cargo fmt --all
       stage_fixed: true

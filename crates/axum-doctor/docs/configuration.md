@@ -1,10 +1,21 @@
 # Configuration
 
-`axum-doctor` looks for config in this order:
+Both CLIs and the Rust API use the first matching config file.
 
 1. `--config <path>`
-2. `<workspace_root>/axum-doctor.toml`
-3. `<workspace_root>/.axum-doctor.toml`
+2. `<workspace_root>/web-doctor.toml`
+3. `<workspace_root>/.web-doctor.toml`
+4. `<workspace_root>/axum-doctor.toml`
+5. `<workspace_root>/.axum-doctor.toml`
+
+`cargo web-doctor init` creates `web-doctor.toml` in a new workspace.
+`cargo axum-doctor init` creates `axum-doctor.toml`. If a config already exists,
+both commands require `--yes` to overwrite it.
+
+`WEB_DOCTOR_PROFILE`, `WEB_DOCTOR_FAIL_ON`, `WEB_DOCTOR_FORMAT`, and
+`WEB_DOCTOR_INCLUDE_LOW_CONFIDENCE` override file values. For each setting,
+the corresponding `AXUM_DOCTOR_*` variable remains a fallback. Explicit CLI
+flags take precedence.
 
 No global user config is loaded in the MVP, so CI is reproducible.
 

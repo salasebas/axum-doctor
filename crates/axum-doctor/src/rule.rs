@@ -12,7 +12,10 @@ pub(crate) type RuleDefinition =
 pub(crate) type RuleRegistry =
     web_doctor_core::RuleRegistry<ProjectSnapshot, DoctorConfig, RuleExecutionMode>;
 
-const DOCS_REPOSITORY_ROOT: &str = "https://github.com/salasebas/axum-doctor/blob/main";
+const DOCS_REPOSITORY_ROOT: &str = concat!(
+    env!("CARGO_PKG_REPOSITORY"),
+    "/blob/main/crates/axum-doctor"
+);
 
 pub(crate) const fn built_in_metadata(
     spec: RuleMetadataSpec,

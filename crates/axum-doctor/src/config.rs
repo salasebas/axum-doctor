@@ -54,6 +54,12 @@ impl Default for DoctorConfig {
     }
 }
 
+fn config_env(key: &str) -> Option<String> {
+    ["WEB_DOCTOR", "AXUM_DOCTOR"]
+        .into_iter()
+        .find_map(|prefix| std::env::var(format!("{prefix}_{key}")).ok())
+}
+
 impl DoctorConfig {
     /// Loads config from defaults plus the first matching config file.
     pub fn load(
@@ -116,26 +122,17 @@ impl DoctorConfig {
     }
 
     fn apply_env_overrides(&mut self, fail_on_explicit: &mut bool) {
-        if let Some(profile) = std::env::var("AXUM_DOCTOR_PROFILE")
-            .ok()
-            .and_then(|value| parse_profile(&value))
-        {
+        if let Some(profile) = config_env("PROFILE").and_then(|value| parse_profile(&value)) {
             self.profile = profile;
         }
-        if let Some(fail_on) = std::env::var("AXUM_DOCTOR_FAIL_ON")
-            .ok()
-            .and_then(|value| parse_fail_on(&value))
-        {
+        if let Some(fail_on) = config_env("FAIL_ON").and_then(|value| parse_fail_on(&value)) {
             self.fail_on = fail_on;
             *fail_on_explicit = true;
         }
-        if let Some(format) = std::env::var("AXUM_DOCTOR_FORMAT")
-            .ok()
-            .and_then(|value| parse_format(&value))
-        {
+        if let Some(format) = config_env("FORMAT").and_then(|value| parse_format(&value)) {
             self.output.format = format;
         }
-        if let Ok(value) = std::env::var("AXUM_DOCTOR_INCLUDE_LOW_CONFIDENCE") {
+        if let Some(value) = config_env("INCLUDE_LOW_CONFIDENCE") {
             self.include_low_confidence = matches!(value.as_str(), "1" | "true" | "yes" | "on");
         }
     }
@@ -375,7 +372,7 @@ struct ConfigFile {
     raw: toml::Table,
 }
 
-fn find_config_path(
+pub(crate) fn find_config_path(
     workspace_root: &Utf8Path,
     explicit_config: Option<&Utf8Path>,
 ) -> DoctorResult<Option<Utf8PathBuf>> {
@@ -383,10 +380,15 @@ fn find_config_path(
         return absolute_path(path, "config path").map(Some);
     }
 
-    Ok(["axum-doctor.toml", ".axum-doctor.toml"]
-        .iter()
-        .map(|candidate| workspace_root.join(candidate))
-        .find(|path| path.exists()))
+    Ok([
+        "web-doctor.toml",
+        ".web-doctor.toml",
+        "axum-doctor.toml",
+        ".axum-doctor.toml",
+    ]
+    .iter()
+    .map(|candidate| workspace_root.join(candidate))
+    .find(|path| path.exists()))
 }
 
 fn read_config_file(path: &Utf8Path) -> DoctorResult<ConfigFile> {
@@ -572,7 +574,7 @@ fn validate_rule_id(path: &Utf8Path, rule_id: &str, registry: &RuleRegistry) -> 
         return Ok(());
     }
     Err(config_error(format!(
-        "unknown rule id `{rule_id}` in config `{path}`; run `cargo axum-doctor rules` to list supported rules"
+        "unknown rule id `{rule_id}` in config `{path}`. Use the `rules` subcommand to list supported rules"
     )))
 }
 

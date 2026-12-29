@@ -107,10 +107,7 @@ impl<T: Tool> DoctorReport<T> {
         Self {
             marker: PhantomData,
             version: OUTPUT_SCHEMA_VERSION.to_string(),
-            tool: ToolInfo {
-                name: T::NAME.to_string(),
-                version: T::VERSION.to_string(),
-            },
+            tool: ToolInfo::for_tool::<T>(),
             workspace_root: workspace_root.into(),
             profile,
             fail_on,
@@ -118,6 +115,23 @@ impl<T: Tool> DoctorReport<T> {
             diagnostics,
             mode: ReportMode::Check,
             diff: None,
+        }
+    }
+
+    /// Change the reporting tool while retaining the scan mode, diff and filter counts.
+    #[must_use]
+    pub fn with_tool<U: Tool>(self) -> DoctorReport<U> {
+        DoctorReport {
+            marker: PhantomData,
+            version: self.version,
+            tool: ToolInfo::for_tool::<U>(),
+            workspace_root: self.workspace_root,
+            profile: self.profile,
+            fail_on: self.fail_on,
+            summary: self.summary,
+            diagnostics: self.diagnostics,
+            mode: self.mode,
+            diff: self.diff,
         }
     }
 
@@ -161,6 +175,15 @@ impl<T: Tool> DoctorReport<T> {
 pub struct ToolInfo {
     pub name: String,
     pub version: String,
+}
+
+impl ToolInfo {
+    fn for_tool<T: Tool>() -> Self {
+        Self {
+            name: T::NAME.to_string(),
+            version: T::VERSION.to_string(),
+        }
+    }
 }
 
 /// Public JSON report contract for `--format json`.

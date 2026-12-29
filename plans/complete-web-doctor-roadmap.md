@@ -1,4 +1,4 @@
-# Complete axum-doctor Roadmap
+# Web Doctor roadmap
 
 This document reconciles the broad roadmap after plans 001-012 plus plan 014.
 It is backlog context, not the execution queue. The numbered plan index in
@@ -54,7 +54,7 @@ validation.
 
 Future config-file validation diagnostics should allocate from unassigned
 config-range IDs, with `AXD7004+` reserved as the current direction. Before any
-implementation, check `src/rules/registry.rs` and `docs/rules/` in the target
+implementation, check `crates/axum-doctor/src/rules/registry.rs` and `crates/axum-doctor/docs/rules/` in the target
 branch and update docs with the selected ID.
 
 ## Backlog Themes
@@ -69,9 +69,8 @@ branch and update docs with the selected ID.
   stable and tested.
 - Continue release-readiness work around JSON schema compatibility, public API
   facade review, docs, examples, and CI guidance.
-- Preserve the single-crate package by default. Split into workspace crates only
-  when maintainership, compile times, or downstream API stability justify the
-  extra package surface.
+- Keep shared diagnostics in `web-doctor-core`, the general CLI in `web-doctor`,
+  and framework checks in the relevant analyzer crate.
 
 ## Next Execution Slices
 

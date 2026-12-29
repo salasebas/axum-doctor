@@ -9,6 +9,7 @@ use crate::model::{RouteIndex, SourceIndex};
 
 use self::extract::extract_topology;
 use self::model::ExtractedTopology;
+#[cfg(feature = "unstable-api")]
 pub use self::paths::canonicalize_route;
 use self::symbols::FunctionSymbolIndex;
 

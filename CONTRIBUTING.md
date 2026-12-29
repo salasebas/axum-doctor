@@ -1,6 +1,8 @@
 # Contributing
 
-`axum-doctor` is an experimental Rust diagnostic tool for Axum applications.
+Web Doctor checks Rust web backends. The workspace contains the Cargo CLI,
+shared diagnostics, and the Axum analyzer. See [the design](docs/design.md)
+for package boundaries.
 
 ## Setup
 

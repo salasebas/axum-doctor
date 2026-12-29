@@ -5,10 +5,14 @@ pub(super) fn parse_suppressions(file: &SourceFile) -> Vec<Suppression> {
     let mut open_blocks: Vec<(String, usize, Option<String>)> = Vec::new();
 
     for comment in comment_lines(&file.text) {
-        let Some(comment_index) = comment.text.find("axum-doctor:") else {
+        let Some((_, directive)) = ["web-doctor:", "axum-doctor:"]
+            .into_iter()
+            .filter_map(|marker| comment.text.split_once(marker))
+            .min_by_key(|(prefix, _)| prefix.len())
+        else {
             continue;
         };
-        let directive = comment.text[comment_index + "axum-doctor:".len()..].trim();
+        let directive = directive.trim();
 
         if let Some(rest) = directive.strip_prefix("ignore ") {
             if let Some((rule_id, reason)) = parse_rule_and_reason(rest) {
@@ -292,7 +296,7 @@ mod tests {
     fn parses_line_and_block_comment_suppressions() {
         let suppressions = parse_suppressions(&source_file(
             r#"
-// axum-doctor: ignore AXD7003 reason="accepted line"
+// web-doctor: ignore AXD7003 reason="accepted line"
 const JWT_SECRET: &str = "AXUM_DOCTOR_TEST_SENTINEL_DO_NOT_USE";
 
 /* axum-doctor: begin-ignore AXD7002 reason="accepted block" */
@@ -314,6 +318,17 @@ fn handler() {}
                 && suppression.end_line == 7
                 && suppression.reason.as_deref() == Some("accepted block")
         }));
+    }
+
+    #[test]
+    fn the_first_marker_wins_when_the_reason_mentions_another_tool() {
+        for (tool, other) in [("axum-doctor", "web-doctor"), ("web-doctor", "axum-doctor")] {
+            let reason = format!("see {other}: tracking issue");
+            let file = source_file(&format!(r#"// {tool}: ignore AXD7003 reason="{reason}""#));
+            let suppressions = parse_suppressions(&file);
+            assert_eq!(suppressions.len(), 1);
+            assert_eq!(suppressions[0].reason.as_deref(), Some(reason.as_str()));
+        }
     }
 
     #[test]

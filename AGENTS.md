@@ -1,15 +1,12 @@
-# axum-doctor Agent Guide
-
-This is a Rust workspace for `axum-doctor`, a diagnostic tool for Axum
-applications. Keep this file operational: it should tell agents how to work in
-the repo without restating the README.
+# Web Doctor Agent Guide
 
 ## Repo Shape
 
 - Keep framework-independent rules, filtering, and rendering in
   `crates/web-doctor-core`. Test them without Axum in that crate's `tests/`.
-- Keep the Axum scanner, built-in checks, CLI, and public facade in `src/`.
-  Test public Axum behavior in `tests/`.
+- Keep the universal Cargo command in `crates/web-doctor`.
+- Keep the Axum analyzer, its CLI and Rust API in `crates/axum-doctor`.
+  Its tests, fixtures and rule docs live alongside that package.
 - The workspace forbids unsafe code.
 
 ## Working Rules
@@ -26,14 +23,15 @@ the repo without restating the README.
 
 ## Checks
 
-Run the narrowest checks that cover touched code plus plausible side effects:
+Run the narrowest checks that cover touched code plus plausible side effects. Set `package` to the affected crate name.
 
 ```bash
 cargo fmt --all --check
-cargo clippy -p axum-doctor --all-targets --all-features -- -D warnings
-cargo test -p axum-doctor --all-features
-cargo test -p axum-doctor --doc --all-features
+cargo clippy -p "$package" --all-targets --all-features -- -D warnings
+cargo test -p "$package" --all-features
 ```
+
+For library crates, also run `cargo test -p "$package" --doc --all-features`.
 
 Use workspace-wide checks when touching shared configuration, features,
 release metadata, or multiple crates:
@@ -46,7 +44,7 @@ cargo test --workspace --all-targets --all-features
 For feature boundaries, also check:
 
 ```bash
-cargo check -p axum-doctor --no-default-features
+cargo check -p "$package" --no-default-features
 ```
 
 If `cargo-nextest` is available, prefer:

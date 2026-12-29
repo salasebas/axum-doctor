@@ -75,6 +75,7 @@ jobs:
       fail-fast: true
       matrix:
         package:
+          - web-doctor
           - axum-doctor
           - web-doctor-core
     steps:
@@ -85,7 +86,8 @@ jobs:
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - uses: taiki-e/install-action@cfdc41eb4dcb5a6d098e06c87a1e91076b799307 # nextest
       - run: cargo nextest run -p ${{ matrix.package }} --all-features --locked
-      - run: cargo test -p ${{ matrix.package }} --doc --all-features --locked
+      - if: matrix.package != 'web-doctor'
+        run: cargo test -p ${{ matrix.package }} --doc --all-features --locked
       - run: cargo test -p ${{ matrix.package }} --examples --all-features --locked
       - run: cargo doc -p ${{ matrix.package }} --all-features --no-deps --locked
 

@@ -1,10 +1,6 @@
 # Roadmap
 
-This roadmap is backlog context. The reviewer-maintained numbered plan index in
-`plans/README.md` is the execution source of truth for approved implementation
-slices. This reconciliation treats plans 001-012 plus 014 as done and preserves
-the current single-crate package stance unless later API pressure justifies a
-workspace split.
+This roadmap covers the Axum analyzer. Shared infrastructure belongs in `web-doctor-core`.
 
 ## Current State
 
@@ -60,13 +56,5 @@ reusing a project-pipeline ID.
   SARIF and GitHub Code Scanning are the current CI annotation path.
 - Consider a thin LSP adapter after the report-oriented editor API and range
   contract stay small and tested.
-- Keep the package single-crate. Split internals into workspace crates only when
-  maintainership, compile times, or downstream API stability justify it.
-
-## Next Execution Slices
-
-Select next work from the numbered plan index in `plans/README.md`. This broad
-roadmap should summarize current state and backlog direction only; do not copy
-full plan bodies here. Each slice should reconcile against shipped behavior,
-preserve the single-crate stance by default, and check existing rule IDs before
-assigning new diagnostics.
+- Keep Axum-specific rules and project facts in this crate. Check existing
+  rule IDs before assigning new diagnostics.

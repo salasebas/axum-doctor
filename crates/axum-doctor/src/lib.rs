@@ -21,6 +21,9 @@ mod runner;
 
 use std::fmt::{self, Display, Formatter};
 
+#[doc(hidden)]
+pub use cli::run_cli_for;
+
 pub use api::{
     public_api_symbols, run_check, run_cli, run_editor_check, AppType, BaselineConfig, Category,
     ColorChoice, Confidence, ConfigOrigin, DetectConfig, Diagnostic, DiagnosticBuilder,

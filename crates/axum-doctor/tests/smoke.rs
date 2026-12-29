@@ -19,7 +19,7 @@ const HARD_CODED_SECRET_SENTINEL: &str = "AXUM_DOCTOR_TEST_SENTINEL_DO_NOT_USE";
 
 #[test]
 fn exposes_package_version() {
-    assert_eq!(version(), "0.0.1");
+    assert_eq!(version(), env!("CARGO_PKG_VERSION"));
 }
 
 #[test]
@@ -847,7 +847,7 @@ fn rules_sarif_outputs_rule_catalog() -> Result<(), Box<dyn std::error::Error>> 
         .ok_or("AXD3005 SARIF rule missing")?;
     assert_eq!(
         cors_rule["helpUri"].as_str(),
-        Some("https://github.com/salasebas/axum-doctor/blob/main/docs/rules/AXD3005.md")
+        Some("https://github.com/salasebas/web-doctor/blob/main/crates/axum-doctor/docs/rules/AXD3005.md")
     );
     Ok(())
 }
@@ -1102,6 +1102,7 @@ fn scanner_accepts_in_memory_file_overlays() -> Result<(), Box<dyn std::error::E
     Ok(())
 }
 
+#[cfg(feature = "unstable-api")]
 #[test]
 fn scanner_ignores_absolute_overlays_outside_package_root() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -1130,7 +1131,7 @@ fn scanner_ignores_absolute_overlays_outside_package_root() -> Result<(), Box<dy
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "unstable-api"))]
 #[test]
 fn scanner_skips_rust_symlink_targets_outside_workspace() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -1164,7 +1165,7 @@ fn scanner_skips_rust_symlink_targets_outside_workspace() -> Result<(), Box<dyn 
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "unstable-api"))]
 #[test]
 fn scanner_reads_symlink_targets_inside_workspace() -> Result<(), Box<dyn std::error::Error>> {
     let workspace = tempfile::tempdir()?;
@@ -1261,7 +1262,7 @@ fn cors_credentials_diagnostic_has_token_range() -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "unstable-api"))]
 #[test]
 fn scanner_ignores_overlay_for_symlink_escape() -> Result<(), Box<dyn std::error::Error>> {
     let workspace = tempfile::tempdir()?;
@@ -2071,6 +2072,7 @@ fn copy_dir(source: &Path, destination: &Path) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
+#[cfg(feature = "unstable-api")]
 fn write_basic_workspace(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     fs::write(
         root.join("Cargo.toml"),

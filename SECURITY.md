@@ -1,6 +1,6 @@
 # Security Policy
 
-This project is experimental. Do not treat `axum-doctor` as a production
+This project is experimental. Do not treat Web Doctor as a production
 security scanner until the relevant diagnostics are explicitly documented as
 stable.
 
@@ -34,6 +34,6 @@ In-memory file overlays are accepted only for package/workspace-contained
 paths. Relative overlay paths are package-root relative. Absolute overlay paths
 must remain inside the package root and workspace root.
 
-`axum-doctor` does not collect or send telemetry. Source text, diagnostics, and
+Web Doctor does not collect or send telemetry. Source text, diagnostics, and
 rendered reports stay local unless the user redirects, uploads, or otherwise
 shares the output.
