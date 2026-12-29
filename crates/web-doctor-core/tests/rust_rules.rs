@@ -81,6 +81,7 @@ fn debug_macros_are_reported_only_where_production_code_invokes_them(
         ("::std::dbg!(value);", 1),
         ("dbg!(dbg!(value));", 2),
         ("dbg!(\n    dbg!(value)\n);", 2),
+        ("dbg!({ #[cfg(test)] dbg!(1); 2 });", 1),
         ("tokio::select! { v = next() => { std::dbg!(v); } }", 1),
         (r#"json!({ "id": dbg!(id) })"#, 1),
         ("// dbg!(value)", 0),
@@ -203,6 +204,10 @@ fn secret_diagnostics_preserve_source_lines_and_redact_values(
     let json = serde_json::to_string(&findings)?;
     assert!(json.contains("APP03 hardcoded secret-like value"));
     assert!(!json.contains("sentinel-value"));
+    let file = source(r#"fn main() { let password = "first"; let password = "second"; }"#);
+    let findings = hardcoded_secret::check(&rule, file, &syn::parse_file(file.text)?);
+    assert_eq!(findings.len(), 2);
+    assert_ne!(findings[0].fingerprint, findings[1].fingerprint);
     Ok(())
 }
 

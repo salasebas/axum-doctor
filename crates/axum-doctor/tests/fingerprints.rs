@@ -198,6 +198,7 @@ fn adding_a_debug_call_on_an_accepted_line_reports_the_extra_call() -> TestResul
     for changed in [
         "fn run() { dbg!(1); dbg!(2); }",
         "fn run() { dbg!(dbg!(1)); }",
+        "fn run() { dbg!(f(dbg!(1))); }",
     ] {
         assert_new_findings("AXD4004", original, changed, &[1])?;
     }
