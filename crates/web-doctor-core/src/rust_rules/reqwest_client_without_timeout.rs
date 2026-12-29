@@ -44,12 +44,16 @@ pub fn check<M>(
         .map(|client| {
             let start = client.span.start();
             let (line, column) = (start.line.max(1), start.column + 1);
-            metadata
+            let mut diagnostic = metadata
                 .diagnostic_builder()
                 .package(file.package)
                 .span(SourceSpan::new(file.path, line, column))
                 .message("This reqwest client is built without a visible total timeout.")
-                .evidence("constructor", client.constructor)
+                .evidence(super::CONSTRUCTOR, client.constructor);
+            if let Some(identifier) = client.identifier {
+                diagnostic = diagnostic.evidence(super::IDENTIFIER, identifier);
+            }
+            diagnostic
                 .help("Set ClientBuilder::timeout, or set RequestBuilder::timeout on every request. Connect and read timeouts do not limit the whole request.")
                 .fingerprint(format!(
                     "{}:{}:{}:{line}:{column}",
@@ -76,9 +80,34 @@ fn clients_without_timeout(file: &syn::File) -> Vec<ClientBuilder> {
 
 struct ClientBuilder {
     constructor: &'static str,
+    identifier: Option<String>,
     span: Span,
     may_have_timeout: bool,
     built: bool,
+}
+
+fn initializes_binding(expr: &Expr, constructor: Span) -> bool {
+    match expr {
+        Expr::Paren(node) => initializes_binding(&node.expr, constructor),
+        Expr::MethodCall(node) => initializes_binding(&node.receiver, constructor),
+        Expr::Try(node) => initializes_binding(&node.expr, constructor),
+        Expr::Array(node) => node
+            .elems
+            .iter()
+            .any(|elem| initializes_binding(elem, constructor)),
+        Expr::Tuple(node) => node
+            .elems
+            .iter()
+            .any(|elem| initializes_binding(elem, constructor)),
+        Expr::Call(node) => {
+            node.span().start() == constructor.start()
+                || node
+                    .args
+                    .iter()
+                    .any(|arg| initializes_binding(arg, constructor))
+        }
+        _ => false,
+    }
 }
 
 type BuilderIndexes = BTreeSet<usize>;
@@ -196,6 +225,7 @@ impl ClientVisitor {
                 if let Some(constructor) = self.constructor(node) {
                     self.builders.push(ClientBuilder {
                         constructor,
+                        identifier: None,
                         span: node.span(),
                         may_have_timeout: false,
                         built: false,
@@ -386,6 +416,7 @@ impl<'ast> Visit<'ast> for ClientVisitor {
         if is_test_only(&local.attrs) {
             return;
         }
+        let first_builder = self.builders.len();
         let mut value = BuilderIndexes::new();
         if let Some(init) = &local.init {
             value = if is_conditional(&local.attrs) {
@@ -405,6 +436,13 @@ impl<'ast> Visit<'ast> for ClientVisitor {
             return self.visit_pat(pattern);
         };
         let name = name.ident.to_string();
+        if let Some(init) = &local.init {
+            for (index, builder) in self.builders.iter_mut().enumerate().skip(first_builder) {
+                if value.contains(&index) || initializes_binding(&init.expr, builder.span) {
+                    builder.identifier.get_or_insert_with(|| name.clone());
+                }
+            }
+        }
         if is_conditional(&local.attrs) {
             let previous = self.bindings.get(&name).into_iter().flatten();
             value.extend(previous.filter(|&&index| !self.builders[index].built));

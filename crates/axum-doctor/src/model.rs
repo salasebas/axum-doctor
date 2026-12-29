@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 
 use camino::Utf8PathBuf;
+use proc_macro2::LineColumn;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
@@ -138,9 +139,16 @@ pub struct SourceFile {
     pub modules: Vec<ModuleDeclaration>,
     pub uses: Vec<UseImport>,
     pub functions: Vec<FunctionInfo>,
+    pub(crate) diagnostic_scopes: Vec<DiagnosticScope>,
     pub(crate) server_lines: Vec<RangeInclusive<usize>>,
     pub overlay_version: Option<String>,
     pub content_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DiagnosticScope {
+    pub range: Range<LineColumn>,
+    pub symbol: String,
 }
 
 impl SourceFile {
@@ -240,6 +248,7 @@ pub struct FunctionInfo {
     pub is_handler: bool,
 }
 
+#[cfg(feature = "unstable-api")]
 impl FunctionInfo {
     #[must_use]
     pub const fn contains_line(&self, line: usize) -> bool {

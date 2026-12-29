@@ -2,6 +2,7 @@ use semver::Version;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::RuntimeKind;
+use crate::diagnostic_pipeline::route_anchor;
 use crate::model::{Category, Confidence, Diagnostic, HttpMethod, RouteInfo, Severity};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
@@ -210,13 +211,7 @@ pub(super) fn check_duplicate_routes(
                             .join(", "),
                     )
                     .help("Capture names do not make routes distinct. Keep one handler or change the static path/method.")
-                    .fingerprint(format!(
-                        "AXD2003:{}:{}:{}:{}",
-                        route.package,
-                        route.router_id,
-                        route.method.as_str(),
-                        route.canonical_path
-                    ))
+                    .fingerprint(route_anchor(route))
                     .build(),
             )
         })
@@ -301,12 +296,7 @@ pub(super) fn check_legacy_route_syntax(
                 ))
                 .evidence("route", route.path.clone())
                 .help("Use `{id}` and `{*path}` capture syntax or call `.without_v07_checks()` intentionally.")
-                .fingerprint(format!(
-                    "AXD2009:{}:{}:{}",
-                    route.package,
-                    route.method.as_str(),
-                    route.path
-                ))
+                .fingerprint(route_anchor(route))
                 .build()
         })
         .collect()
@@ -454,12 +444,7 @@ pub(super) fn check_mutating_route_without_auth(
                 ))
                 .evidence("route", format!("{} {}", route.method.as_str(), route.path))
                 .help("Add an auth extractor/layer or configure detect.auth_extractors/auth_middleware for your project.")
-                .fingerprint(format!(
-                    "AXD9001:{}:{}:{}",
-                    route.package,
-                    route.method.as_str(),
-                    route.canonical_path
-                ))
+                .fingerprint(route_anchor(route))
                 .build()
         })
         .collect()

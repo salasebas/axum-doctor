@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use syn::parse::{Parse, ParseStream, Parser};
@@ -18,13 +18,13 @@ const QUOTING_MACROS: [&str; 6] = [
     "parse_quote_spanned",
 ];
 
-pub(super) fn production_lines(
+pub(super) fn production_calls(
     file: Source<'_>,
     syntax: &syn::File,
     names: &[&str],
-) -> BTreeSet<usize> {
+) -> BTreeMap<usize, usize> {
     if !names.iter().any(|name| file.text.contains(name)) {
-        return BTreeSet::new();
+        return BTreeMap::new();
     }
     let mut calls = MacroCalls {
         names,
@@ -32,24 +32,28 @@ pub(super) fn production_lines(
     };
     calls.visit_file(syntax);
     let test_code = TestCode::find(syntax);
-    calls
+    let mut positions = BTreeMap::new();
+    for start in calls
         .spans
         .into_iter()
         .filter(|span| !test_code.contains(*span))
-        .map(|span| span.start().line)
-        .collect()
+        .map(|span| span.start())
+    {
+        positions.entry(start.line).or_insert(start.column + 1);
+    }
+    positions
 }
 
 pub(super) fn diagnostic<M>(
     metadata: &RuleMetadata<M>,
     file: Source<'_>,
-    line: usize,
+    (line, column): (usize, usize),
 ) -> DiagnosticBuilder {
     let text = file.text.lines().nth(line - 1).unwrap_or_default();
     metadata
         .diagnostic_builder()
         .package(file.package)
-        .span(crate::SourceSpan::new(file.path, line, 1))
+        .span(crate::SourceSpan::new(file.path, line, column))
         .evidence("source", text.trim())
         .fingerprint(format!(
             "{}:{}:{}:{line}",

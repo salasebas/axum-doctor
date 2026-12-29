@@ -61,6 +61,7 @@ pub(super) fn read_source_file(
         modules: facts.modules,
         uses: facts.uses,
         functions: facts.functions,
+        diagnostic_scopes: facts.diagnostic_scopes,
         server_lines,
         overlay_version,
         content_hash,
@@ -82,6 +83,7 @@ fn collect_source_facts(
         facts: SourceFacts::default(),
     };
     collector.visit_file(file);
+    collector.facts.diagnostic_scopes = super::scopes::collect(file, module_path);
     collector.facts
 }
 
@@ -90,6 +92,7 @@ struct SourceFacts {
     modules: Vec<ModuleDeclaration>,
     uses: Vec<UseImport>,
     functions: Vec<FunctionInfo>,
+    diagnostic_scopes: Vec<crate::model::DiagnosticScope>,
 }
 
 struct SourceCollector<'a> {

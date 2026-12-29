@@ -29,11 +29,11 @@ pub fn check<M>(
     if server_lines.is_empty() {
         return Vec::new();
     }
-    macro_calls::production_lines(file, syntax, &["println", "eprintln"])
+    macro_calls::production_calls(file, syntax, &["println", "eprintln"])
         .into_iter()
-        .filter(|line| server_lines.iter().any(|lines| lines.contains(line)))
-        .map(|line| {
-            macro_calls::diagnostic(metadata, file, line)
+        .filter(|(line, _)| server_lines.iter().any(|lines| lines.contains(line)))
+        .map(|position| {
+            macro_calls::diagnostic(metadata, file, position)
                 .message("Server code logs with `println!` or `eprintln!`.")
                 .help("Use tracing macros so logs carry structured fields and respect runtime filters.")
                 .build()
