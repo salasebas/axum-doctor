@@ -212,6 +212,42 @@ fn endpoint_checks_use_each_packages_route_coverage() -> Result<(), Box<dyn std:
 }
 
 #[test]
+fn dbg_severity_is_independent_from_server_prints() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/print_contexts");
+    copy_dir(&fixture, temp.path())?;
+    let exit_code = |profile: &str,
+                     prints: &str,
+                     dbg: &str|
+     -> Result<_, Box<dyn std::error::Error>> {
+        fs::write(
+                temp.path().join("axum-doctor.toml"),
+                format!("version = 1\n[rules]\nAXD0003 = \"off\"\nAXD4003 = \"{prints}\"\nAXD4004 = \"{dbg}\"\n"),
+            )?;
+        let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+            .current_dir(temp.path())
+            .args(["check", "--profile", profile])
+            .output()?;
+        Ok(output.status.code())
+    };
+    for (profile, prints, dbg, expected) in [
+        ("ci", "info", "warn", 1),
+        ("ci", "off", "warn", 1),
+        ("ci", "info", "off", 0),
+        ("ci", "warn", "off", 1),
+        ("prod", "info", "warn", 0),
+        ("prod", "info", "error", 1),
+    ] {
+        assert_eq!(
+            exit_code(profile, prints, dbg)?,
+            Some(expected),
+            "{profile}: AXD4003={prints}, AXD4004={dbg}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn missing_lockfile_fixture_expectation_matches() -> Result<(), Box<dyn std::error::Error>> {
     let case = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures")

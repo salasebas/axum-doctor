@@ -1,0 +1,4 @@
+version = 1
+
+[rules]
+AXD0003 = "off"
