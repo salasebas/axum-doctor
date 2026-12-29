@@ -8,7 +8,7 @@ use syn::visit::Visit;
 use syn::{Block, Expr, ExprCall, ExprIf, ExprMatch, Item, Pat, Stmt, Token};
 
 use super::names::Names;
-use super::test_context::{conditional_expr, is_conditional, test_only_expr, TestCode};
+use super::test_context::{conditional_expr, is_conditional, is_test_only_expr, TestCode};
 use super::{is_test_only, Source};
 use crate::{
     Category, Confidence, Diagnostic, RuleMetadata, RuleMetadataSpec, Severity, SourceSpan,
@@ -160,7 +160,7 @@ struct ClientVisitor {
 
 impl ClientVisitor {
     fn builders_from(&mut self, expr: &Expr) -> BuilderIndexes {
-        if test_only_expr(expr) {
+        if is_test_only_expr(expr) {
             return BuilderIndexes::new();
         }
         if conditional_expr(expr) {

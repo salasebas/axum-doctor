@@ -8,7 +8,6 @@ pub fn app() -> Router {
     let _middleware = (
         TraceLayer::new_for_http(),
         SetRequestIdLayer::new(),
-        TimeoutLayer::new(),
         DefaultBodyLimit::max(1),
     );
     Router::new()
@@ -17,6 +16,7 @@ pub fn app() -> Router {
         .route("/health", get(health))
         .route("/ready", get(ready))
         .fallback(not_found)
+        .layer(TimeoutLayer::new())
 }
 
 async fn health() -> &'static str {

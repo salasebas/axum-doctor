@@ -8,6 +8,7 @@ mod observability;
 mod production;
 mod project;
 mod registry;
+mod request_timeout;
 mod routing;
 mod runtime;
 
@@ -457,8 +458,8 @@ mod tests {
                 mode: RuleExecutionMode::SourceFileScan,
                 tags: &["middleware", "timeout"],
                 docs_url_present: true,
-                explanation: "Reports applications that do not appear to install request timeout middleware.",
-                remediation: "Install request timeout middleware with a production-appropriate duration.",
+                explanation: "Reports services with routes outside any recognized request timeout middleware.",
+                remediation: "Apply request timeout middleware to the service after its last route is registered.",
             },
             ExpectedRule {
                 id: "AXD3004",

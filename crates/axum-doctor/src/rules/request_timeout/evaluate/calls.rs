@@ -1,0 +1,328 @@
+use proc_macro2::Span;
+use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
+use syn::visit::Visit;
+use syn::{Expr, ExprCall, ExprMethodCall, Token};
+
+use crate::model::SourceSpan;
+use crate::route_index::route_path_literal;
+
+use super::super::deadline::{closure_coverage, function_coverage};
+use super::super::known_calls::{
+    describe, keeps_receiver, known_call, last_segment, registers_method, segments, KnownCall,
+};
+use super::super::value::{
+    cover_routes, handed_over, join_routes, wrap, Coverage, Route, Service, Value,
+};
+use super::Evaluator;
+
+impl Evaluator<'_> {
+    pub(super) fn call(&mut self, call: &ExprCall) -> Value {
+        let Expr::Path(function) = call.func.as_ref() else {
+            self.visit_expr(&call.func);
+            return handed_over(self.arguments(&call.args), "a call");
+        };
+        let caller = self.function();
+        let known = known_call(&self.index.canonical_path(caller, &function.path));
+        if let Some(id) = self.index.resolve(caller, &function.path) {
+            let mut args = self.arguments(&call.args);
+            if self.index.functions[id].signature.receiver().is_some() && !args.is_empty() {
+                args.remove(0);
+            }
+            return match self.invoke(id, args) {
+                Value::Opaque if known == Some(KnownCall::Constructor) => {
+                    Value::Component(Coverage::Missing)
+                }
+                value => value,
+            };
+        }
+
+        if known == Some(KnownCall::MiddlewareFn) {
+            return self.middleware(call.args.last());
+        }
+        let mut args = self.arguments(&call.args);
+        match known {
+            Some(KnownCall::Router) => Value::Service(Service {
+                package: caller.file.package.clone(),
+                span: self.span(function.span()),
+                routes: Vec::new(),
+            }),
+            Some(KnownCall::Serve) => {
+                for arg in args {
+                    self.expose(arg);
+                }
+                Value::Opaque
+            }
+            Some(KnownCall::Wrapper) if args.len() == 1 => args.remove(0),
+            Some(KnownCall::OptionalLayer) => {
+                Value::Component(self.argument_coverage(&args, &call.args))
+            }
+            Some(KnownCall::TimeoutLayer) => Value::Component(Coverage::Covered),
+            Some(KnownCall::TimeoutService) => {
+                if args.is_empty() {
+                    return Value::Opaque;
+                }
+                wrap(args.remove(0), &Coverage::Covered)
+            }
+            Some(KnownCall::ServiceBuilder) => Value::Builder(Coverage::Missing),
+            Some(KnownCall::EmptyMethodRouter) => Value::MethodRouter(Vec::new()),
+            Some(KnownCall::MethodRouter) => Value::MethodRouter(vec![Route {
+                label: last_segment(&function.path),
+                span: self.span(function.span()),
+                coverage: self.handler_coverage(&args, &call.args),
+            }]),
+            Some(KnownCall::Constructor) if !args.iter().any(Value::holds_service) => {
+                Value::Component(Coverage::Missing)
+            }
+            Some(KnownCall::Constructor | KnownCall::Wrapper | KnownCall::MiddlewareFn) | None => {
+                self.unresolved_paths.insert(last_segment(&function.path));
+                handed_over(args, &format!("`{}`", segments(&function.path).join("::")))
+            }
+        }
+    }
+
+    fn arguments(&mut self, args: &Punctuated<Expr, Token![,]>) -> Vec<Value> {
+        args.iter().map(|arg| self.eval(arg)).collect()
+    }
+
+    fn middleware(&self, function: Option<&Expr>) -> Value {
+        let coverage = match function {
+            Some(Expr::Closure(closure)) => closure_coverage(self.index, self.function(), closure),
+            Some(Expr::Path(path)) => match self.index.resolve(self.function(), &path.path) {
+                Some(id) => function_coverage(self.index, id),
+                None => Coverage::Unresolved(format!("`{}`", segments(&path.path).join("::"))),
+            },
+            _ => Coverage::Unresolved("a middleware function".to_owned()),
+        };
+        Value::Component(coverage)
+    }
+
+    pub(super) fn method_chain(&mut self, expr: &Expr) -> Value {
+        let mut calls = Vec::new();
+        let mut receiver = expr;
+        while let Expr::MethodCall(call) = receiver {
+            calls.push(call);
+            receiver = &call.receiver;
+        }
+        let cloned = calls
+            .last()
+            .is_some_and(|call| call.method == "clone" || call.method == "as_ref");
+        let mut value = match self.peek(receiver) {
+            Some(value) if cloned => value,
+            _ if is_self(receiver) => match calls.pop().map(|call| self.own_method(call)) {
+                Some(value) => value,
+                None => Value::Opaque,
+            },
+            _ => self.eval(receiver),
+        };
+        for call in calls.into_iter().rev() {
+            value = self.method(value, call);
+        }
+        value
+    }
+
+    fn own_method(&mut self, call: &ExprMethodCall) -> Value {
+        let caller = self.function();
+        let name = call.method.to_string();
+        let target = caller
+            .owner
+            .as_deref()
+            .and_then(|owner| self.index.method(caller, owner, &name));
+        match target {
+            Some(id) => {
+                let args = self.arguments(&call.args);
+                self.invoke(id, args)
+            }
+            None => self.method(Value::Opaque, call),
+        }
+    }
+
+    fn method(&mut self, receiver: Value, call: &ExprMethodCall) -> Value {
+        let name = call.method.to_string();
+        if keeps_receiver(&name) {
+            for arg in &call.args {
+                self.visit_expr(arg);
+            }
+            return receiver;
+        }
+        if name == "split_for_parts" {
+            return Value::Tuple(vec![receiver, Value::Opaque]);
+        }
+        match receiver {
+            Value::Service(service) => self.service_method(service, &name, call),
+            Value::Builder(coverage) => match name.as_str() {
+                "timeout" => Value::Builder(Coverage::Covered),
+                "layer" | "option_layer" | "layer_fn" => {
+                    Value::Builder(coverage.max(self.layer_argument(call)))
+                }
+                "service" => match self.arguments(&call.args).pop() {
+                    Some(inner) if inner.holds_service() => wrap(inner, &coverage),
+                    inner => Value::Component(
+                        coverage.max(self.argument_coverage(inner.as_slice(), &call.args)),
+                    ),
+                },
+                _ => Value::Builder(coverage),
+            },
+            Value::MethodRouter(methods) => self.method_router_method(methods, name, call),
+            Value::Component(coverage) => {
+                let mut args = self.arguments(&call.args);
+                if name == "layer" && args.iter().any(Value::holds_service) {
+                    return wrap(args.remove(0), &coverage);
+                }
+                if name == "layer" || name == "route_layer" {
+                    let layer = self.argument_coverage(&args, &call.args);
+                    return Value::Component(coverage.max(layer));
+                }
+                if args.iter().any(Value::holds_service) {
+                    return handed_over(args, &format!("`.{name}(..)`"));
+                }
+                Value::Component(coverage)
+            }
+            Value::Opaque | Value::Moved | Value::Tuple(_) => {
+                self.opaque_method(receiver, &name, call)
+            }
+        }
+    }
+
+    fn method_router_method(
+        &mut self,
+        mut methods: Vec<Route>,
+        name: String,
+        call: &ExprMethodCall,
+    ) -> Value {
+        let mut args = self.arguments(&call.args);
+        match name.as_str() {
+            "layer" | "route_layer" => {
+                let layer = self.argument_coverage(&args, &call.args);
+                cover_routes(&mut methods, &layer);
+            }
+            "merge" => match args.pop() {
+                Some(Value::MethodRouter(other)) => {
+                    join_routes(&mut methods, other, Coverage::min);
+                }
+                other => methods.push(Route {
+                    label: name,
+                    span: self.span(call.method.span()),
+                    coverage: self.argument_coverage(other.as_slice(), &call.args),
+                }),
+            },
+            _ if registers_method(&name) => methods.push(Route {
+                label: name,
+                span: self.span(call.method.span()),
+                coverage: self.handler_coverage(&args, &call.args),
+            }),
+            _ => {}
+        }
+        Value::MethodRouter(methods)
+    }
+
+    fn opaque_method(&mut self, receiver: Value, name: &str, call: &ExprMethodCall) -> Value {
+        self.unresolved_methods.insert(name.to_owned());
+        if matches!(name, "map" | "then" | "and_then") {
+            if let Some(Expr::Closure(closure)) = call.args.first() {
+                self.expose(receiver);
+                return self.closure(closure);
+            }
+        }
+        let mut args = self.arguments(&call.args);
+        match name {
+            "serve" => {
+                for arg in args {
+                    self.expose(arg);
+                }
+                Value::Opaque
+            }
+            "then_some" if args.len() == 1 => args.remove(0),
+            "layer" if args.first().and_then(Value::coverage) == Some(Coverage::Covered) => {
+                Value::Component(Coverage::Covered)
+            }
+            _ => {
+                args.push(receiver);
+                handed_over(args, &format!("`.{name}(..)`"))
+            }
+        }
+    }
+
+    fn service_method(&mut self, mut service: Service, name: &str, call: &ExprMethodCall) -> Value {
+        match name {
+            "layer" | "route_layer" => {
+                let layer = self.layer_argument(call);
+                cover_routes(&mut service.routes, &layer);
+            }
+            "route" | "route_service" | "nest" | "nest_service" | "merge" | "routes" => {
+                let label = call
+                    .args
+                    .first()
+                    .and_then(route_path_literal)
+                    .unwrap_or_else(|| format!(".{name}(..)"));
+                let arg = self.arguments(&call.args).pop().unwrap_or(Value::Opaque);
+                if let Value::Service(child) = arg {
+                    join_routes(&mut service.routes, child.routes, Coverage::min);
+                } else {
+                    let coverage = self.argument_coverage(&[arg], &call.args);
+                    service.routes.push(Route {
+                        label,
+                        span: self.span(call.method.span()),
+                        coverage,
+                    });
+                }
+            }
+            _ if name.starts_with("typed_") => {
+                let handlers = self.arguments(&call.args);
+                service.routes.push(Route {
+                    label: format!(".{name}(..)"),
+                    span: self.span(call.method.span()),
+                    coverage: self.handler_coverage(&handlers, &call.args),
+                });
+            }
+            _ => {
+                let mut values = self.arguments(&call.args);
+                values.push(Value::Service(service));
+                return handed_over(values, &format!("`.{name}(..)`"));
+            }
+        }
+        Value::Service(service)
+    }
+
+    fn layer_argument(&mut self, call: &ExprMethodCall) -> Coverage {
+        let args = self.arguments(&call.args);
+        self.argument_coverage(&args, &call.args)
+    }
+
+    fn argument_coverage(&self, values: &[Value], args: &Punctuated<Expr, Token![,]>) -> Coverage {
+        values
+            .last()
+            .and_then(Value::coverage)
+            .unwrap_or_else(|| self.unknown_argument(args))
+    }
+
+    fn handler_coverage(&self, values: &[Value], args: &Punctuated<Expr, Token![,]>) -> Coverage {
+        match (values.last().and_then(Value::coverage), args.last()) {
+            (Some(coverage), _) => coverage,
+            (None, Some(Expr::Call(_))) => self.unknown_argument(args),
+            (None, _) => Coverage::Missing,
+        }
+    }
+
+    fn unknown_argument(&self, args: &Punctuated<Expr, Token![,]>) -> Coverage {
+        let Some(arg) = args.last() else {
+            return Coverage::Unresolved("a missing argument".to_owned());
+        };
+        let start = self.span(arg.span());
+        Coverage::Unresolved(match describe(arg) {
+            Some(name) => format!("`{name}`"),
+            None => format!("the value at {}:{}", start.file, start.line),
+        })
+    }
+
+    fn span(&self, span: Span) -> SourceSpan {
+        let start = span.start();
+        self.function()
+            .file
+            .span_at(start.line.max(1), start.column + 1)
+    }
+}
+
+fn is_self(expr: &Expr) -> bool {
+    matches!(expr, Expr::Path(path) if path.path.is_ident("self"))
+}

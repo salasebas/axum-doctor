@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::model::{Category, Confidence, Diagnostic, Severity};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
@@ -5,6 +7,7 @@ use super::helpers::{
     active_cors_credentials_wildcard, base, find_lines, missing_package_pattern,
     source_file_scan_rule, RuleSpec,
 };
+use super::request_timeout::{inbound_services, Coverage, Service};
 
 pub(super) fn rules() -> Vec<RuleDefinition> {
     vec![
@@ -42,8 +45,8 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 severity: Severity::Warn,
                 confidence: Confidence::Medium,
                 tags: &["middleware", "timeout"],
-                explanation: "Reports applications that do not appear to install request timeout middleware.",
-                remediation: "Install request timeout middleware with a production-appropriate duration.",
+                explanation: "Reports services with routes outside any recognized request timeout middleware.",
+                remediation: "Apply request timeout middleware to the service after its last route is registered.",
             },
             check_missing_timeout,
         ),
@@ -123,15 +126,81 @@ pub(super) fn check_missing_timeout(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    missing_package_pattern(
-        context,
-        metadata,
-        &["TimeoutLayer", ".timeout(", "HandleErrorLayer"],
-        "No request timeout middleware was detected.",
-        "Add a TimeoutLayer or equivalent timeout policy around inbound requests.",
-        "AXD3003",
-        "missing-timeout",
+    inbound_services(context.project)
+        .into_iter()
+        .filter_map(|service| timeout_diagnostic(metadata, &service))
+        .collect()
+}
+
+fn timeout_diagnostic(metadata: &RuleMetadata, service: &Service) -> Option<Diagnostic> {
+    let total = service.routes.len();
+    let missing = service
+        .routes
+        .iter()
+        .filter(|route| route.coverage == Coverage::Missing)
+        .collect::<Vec<_>>();
+    let unresolved = service
+        .routes
+        .iter()
+        .filter(|route| matches!(route.coverage, Coverage::Unresolved(_)))
+        .collect::<Vec<_>>();
+    let (severity, message, routes) = if !missing.is_empty() {
+        let message = format!(
+            "No request timeout middleware covers {} of {total} routes in this service.",
+            missing.len()
+        );
+        (metadata.default_severity, message, missing)
+    } else if !unresolved.is_empty() {
+        let message = format!(
+            "Request timeout coverage could not be confirmed for {} of {total} routes in this service.",
+            unresolved.len()
+        );
+        (Severity::Info, message, unresolved.clone())
+    } else {
+        return None;
+    };
+
+    let mut diagnostic =
+        base(metadata)
+            .severity(severity)
+            .package(service.package.clone())
+            .span(service.span.clone())
+            .message(message)
+            .evidence(
+                "routes",
+                listed(routes.iter().map(|route| {
+                    format!("{} ({}:{})", route.label, route.span.file, route.span.line)
+                })),
+            );
+    let reasons = unresolved
+        .iter()
+        .filter_map(|route| match &route.coverage {
+            Coverage::Unresolved(reason) => Some(reason.clone()),
+            Coverage::Missing | Coverage::Covered => None,
+        })
+        .collect::<BTreeSet<_>>();
+    if !reasons.is_empty() {
+        diagnostic = diagnostic.evidence("unresolved", listed(reasons.into_iter()));
+    }
+    Some(
+        diagnostic
+            .help("Apply `tower_http::timeout::TimeoutLayer` to this router after its last route. Layers skip routes added later.")
+            .fingerprint(format!(
+                "AXD3003:{}:{}:{}",
+                service.package, service.span.file, service.span.line
+            ))
+            .build(),
     )
+}
+
+fn listed(items: impl ExactSizeIterator<Item = String>) -> String {
+    const SHOWN: usize = 5;
+    let hidden = items.len().saturating_sub(SHOWN);
+    let mut items = items.take(SHOWN).collect::<Vec<_>>();
+    if hidden > 0 {
+        items.push(format!("{hidden} more"));
+    }
+    items.join(", ")
 }
 
 pub(super) fn check_missing_body_limit(

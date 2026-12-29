@@ -73,7 +73,7 @@ impl<'ast> Visit<'ast> for TestCode {
     }
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
-        self.skip_or(test_only_expr(expr), expr, |code| {
+        self.skip_or(is_test_only_expr(expr), expr, |code| {
             syn::visit::visit_expr(code, expr);
         });
     }
@@ -105,7 +105,9 @@ fn test_only_item(item: &Item) -> bool {
     is_test_only(attrs)
 }
 
-pub(super) fn test_only_expr(expr: &Expr) -> bool {
+/// Returns whether attributes on this expression restrict it to tests.
+#[must_use]
+pub fn is_test_only_expr(expr: &Expr) -> bool {
     expr_attrs_match(expr, is_test_only)
 }
 
