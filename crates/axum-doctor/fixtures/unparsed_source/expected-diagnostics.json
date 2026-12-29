@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD0008",
+      "severity": "error",
+      "file_suffix": "src/admin.rs",
+      "line": 4,
+      "message_contains": "expected one of: identifier"
+    }
+  ],
+  "allow_extra_diagnostics": false
+}

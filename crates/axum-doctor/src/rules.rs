@@ -12,6 +12,7 @@ mod request_timeout;
 mod routing;
 mod runtime;
 
+pub(crate) use project::UNPARSED_SOURCE;
 pub use registry::built_in_rules;
 
 #[cfg(test)]
@@ -148,6 +149,7 @@ mod tests {
             ("AXD0005", RuleExecutionMode::Workspace),
             ("AXD0006", RuleExecutionMode::Workspace),
             ("AXD0007", RuleExecutionMode::DiagnosticPipeline),
+            ("AXD0008", RuleExecutionMode::SourceFileScan),
             ("AXD1001", RuleExecutionMode::SourceFileScan),
             ("AXD1003", RuleExecutionMode::SourceFileScan),
             ("AXD1004", RuleExecutionMode::SourceFileScan),
@@ -292,6 +294,18 @@ mod tests {
                 docs_url_present: true,
                 explanation: "Reports inline suppression directives that omit the configured reason field.",
                 remediation: "Add reason=\"...\" to each suppression directive that is meant to remain.",
+            },
+            ExpectedRule {
+                id: "AXD0008",
+                title: "Unparsed source file",
+                category: Category::Project,
+                severity: Severity::Error,
+                confidence: Confidence::High,
+                mode: RuleExecutionMode::SourceFileScan,
+                tags: &["project", "syntax"],
+                docs_url_present: true,
+                explanation: "Reports source files that could not be parsed, so checks that read their syntax had to skip them.",
+                remediation: "Fix the syntax error. If the file is valid Rust that the parser does not support, exclude it or lower this rule's severity.",
             },
             ExpectedRule {
                 id: "AXD0007",

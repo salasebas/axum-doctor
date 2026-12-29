@@ -1,10 +1,14 @@
 use crate::model::{Category, Confidence, Diagnostic, Severity};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 use web_doctor_core::rust_rules::{
-    missing_lockfile, suppression_missing_reason, workspace_resolver,
+    missing_lockfile, suppression_missing_reason, unparsed_source, workspace_resolver,
 };
 
-use super::helpers::{base, selected_axum_packages, workspace_rule, RuleSpec};
+use super::helpers::{
+    base, selected_axum_packages, source_file_scan_rule, workspace_rule, RuleSpec,
+};
+
+pub(crate) const UNPARSED_SOURCE: &str = "AXD0008";
 
 pub(super) fn rules() -> Vec<RuleDefinition> {
     vec![
@@ -45,6 +49,10 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
         workspace_rule(
             suppression_missing_reason::spec("AXD0006"),
             check_suppression_missing_reason,
+        ),
+        source_file_scan_rule(
+            unparsed_source::spec(UNPARSED_SOURCE),
+            check_unparsed_source,
         ),
     ]
 }
@@ -120,4 +128,16 @@ pub(super) fn check_suppression_missing_reason(
         &context.config.suppression,
         &context.project.source_index.suppressions,
     )
+}
+
+pub(super) fn check_unparsed_source(
+    context: &RuleContext<'_>,
+    metadata: &RuleMetadata,
+) -> Vec<Diagnostic> {
+    context
+        .project
+        .source_index
+        .unparsed()
+        .map(|(file, error)| unparsed_source::check(metadata, file.rust_source(), error))
+        .collect()
 }

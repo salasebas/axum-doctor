@@ -31,6 +31,7 @@ mod names;
 pub mod reqwest_client_without_timeout;
 pub mod suppression_missing_reason;
 mod test_context;
+pub mod unparsed_source;
 pub mod unused_suppression;
 pub mod workspace_resolver;
 

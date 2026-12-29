@@ -30,6 +30,9 @@ For each selected package with zero eligible Rust files, `check` and `ci` print
 the package name and file count to stderr. This warning leaves diagnostic
 counts, exit thresholds, and JSON and SARIF output unchanged.
 
+A file that cannot be parsed is an [`AXD0008`](rules/AXD0008.md) finding in
+every format. It counts toward the summary and the exit threshold.
+
 `--github-annotations` emits GitHub Actions workflow commands to stderr as an
 additional side channel. It does not replace normal human, JSON, or SARIF output;
 use `--quiet` to suppress normal stdout output when only annotations are needed.
@@ -104,7 +107,8 @@ are numbered separately.
 When an introduced-only run sets `changed_ranges`, findings outside the ranges
 are numbered first, so unchanged code keeps matching the base report. After that
 comparison, changed files and ranges only filter the result. They do not hide
-route diagnostics whose stable fingerprint contains a new route identity.
+AXD0008, or route diagnostics whose stable fingerprint contains a new route
+identity.
 
 SARIF output follows the SARIF 2.1.0 format and uses the same processed
 diagnostic stream and rule metadata as JSON output.
