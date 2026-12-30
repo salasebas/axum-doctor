@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import subprocess
 import tempfile
 from collections import Counter
@@ -35,7 +36,14 @@ CHECK = [
     "json",
 ]
 BUILD = ["--release", "--locked"]
-METHOD = {"build": BUILD, "check": CHECK, "warmups": WARMUPS, "samples": SAMPLES}
+METHOD = {
+    "analysis_start": "source-index",
+    "order": "round-robin",
+    "build": BUILD,
+    "check": CHECK,
+    "warmups": WARMUPS,
+    "samples": SAMPLES,
+}
 ENV = {
     key: value
     for key, value in os.environ.items()
@@ -155,43 +163,48 @@ def scan(command: list[str | Path], report: Path) -> tuple[float, float, dict[st
     )
 
 
-def benchmark(project: Project, doctor: Path, manifest: Path, reports: Path) -> dict[str, Any]:
-    reports.mkdir()
-    command = [
-        doctor,
-        *CHECK,
-        "--manifest-path",
-        manifest,
-        "--profile",
-        project.profile,
-        "--config",
-        HERE / "paths.toml",
-    ]
-    load_before = os.getloadavg()
-    names = [f"warmup-{number}" for number in range(1, WARMUPS + 1)]
-    names += [f"run-{number}" for number in range(1, SAMPLES + 1)]
-    times: dict[str, list[float]] = {"cli": [], "analysis": []}
-    reference = None
-    for name in names:
-        wall, analysis, work = scan(command, reports / f"{name}.json")
-        if reference is None:
-            reference = work
-        elif reference != work:
-            raise ValueError(f"{project.name} {name}: files or diagnostics differ from warmup 1")
-        times["cli"].append(wall)
-        times["analysis"].append(analysis)
+def measure(projects: dict[Project, Path], doctor: Path, output: Path) -> list[dict[str, Any]]:
+    commands = {}
+    for project, manifest in projects.items():
+        (output / project.name).mkdir()
+        commands[project] = [
+            doctor,
+            *CHECK,
+            "--manifest-path",
+            manifest,
+            "--profile",
+            project.profile,
+            "--config",
+            HERE / "paths.toml",
+        ]
 
-    result = {
-        "work": asdict(project) | work,
-        "load_before": load_before,
-        "load_after": os.getloadavg(),
+    samples: dict[Project, dict[str, list[float]]] = {
+        p: {"cli": [], "analysis": []} for p in projects
     }
-    for metric, values in times.items():
-        samples = values[WARMUPS:]
-        data = stats(samples)
-        result[metric] = {"warmups_ms": values[:WARMUPS], "timings_ms": samples, **data}
-        print(f"{project.name} {metric}: {data['median_ms']:.2f} ms (MAD {data['mad_ms']:.2f} ms)")
-    return result
+    references = {}
+    for label, count in (("warmup", WARMUPS), ("run", SAMPLES)):
+        for number in range(1, count + 1):
+            print(f"{label} {number}/{count}", flush=True)
+            for project, command in commands.items():
+                report = output / project.name / f"{label}-{number}.json"
+                wall, analysis, work = scan(command, report)
+                if work != references.setdefault(project, work):
+                    raise ValueError(f"{report}: files or diagnostics differ from warmup 1")
+                samples[project]["cli"].append(wall)
+                samples[project]["analysis"].append(analysis)
+
+    results = []
+    for project, metrics in samples.items():
+        result = {"work": asdict(project) | references[project]}
+        for metric, times in metrics.items():
+            measured = times[WARMUPS:]
+            data = stats(measured)
+            result[metric] = {"warmups_ms": times[:WARMUPS], "timings_ms": measured, **data}
+            print(
+                f"{project.name} {metric}: {data['median_ms']:.2f} ms (MAD {data['mad_ms']:.2f} ms)"
+            )
+        results.append(result)
+    return results
 
 
 def cpu_model() -> str:
@@ -212,7 +225,9 @@ def environment() -> dict[str, Any]:
         "python": platform.python_version(),
         "cpu": cpu_model(),
         "cpus": os.cpu_count(),
-        "memory_bytes": os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"),
+        "memory_bytes": os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+        if "SC_PHYS_PAGES" in getattr(os, "sysconf_names", {})
+        else None,
         "cargo": run("cargo", "-vV").decode().strip(),
         "rustc": run("rustc", "-vV").decode().strip(),
         "build_env": {
@@ -251,13 +266,17 @@ def validate(summary: dict[str, Any]) -> None:
                 raise ValueError(f"Inconsistent {metric} statistics for {name}")
 
 
-def judge(base: list[float], new: list[float], floor: float) -> str:
-    a, b = stats(base), stats(new)
-    delta = b["median_ms"] - a["median_ms"]
-    threshold = max(floor * max(a["median_ms"], b["median_ms"]), 3 * max(a["mad_ms"], b["mad_ms"]))
-    if abs(delta) <= threshold:
-        return "noise"
-    return "improvement" if delta < 0 else "regression"
+def spread(values: list[float]) -> float:
+    drift = abs(median(values[:3]) - median(values[-3:]))
+    return max(stats(values)["mad_ms"], drift)
+
+
+def judge(base: list[float], new: list[float], floor: float) -> tuple[str, float]:
+    old, current = median(base), median(new)
+    threshold = max(floor * max(old, current), 3 * spread(base), 3 * spread(new))
+    if abs(current - old) <= threshold:
+        return "noise", threshold
+    return ("improvement" if current < old else "regression"), threshold
 
 
 def compare(base: dict[str, Any], new: dict[str, Any]) -> list[str]:
@@ -273,10 +292,10 @@ def compare(base: dict[str, Any], new: dict[str, Any]) -> list[str]:
             raise ValueError(f"{name}: project, files or diagnostics differ")
         for metric, floor in FLOORS.items():
             a, b = before[metric], after[metric]
-            verdict = judge(a["timings_ms"], b["timings_ms"], floor)
+            verdict, threshold = judge(a["timings_ms"], b["timings_ms"], floor)
             old, current = a["median_ms"], b["median_ms"]
             lines.append(
-                f"{name} {metric}: {old:.2f} to {current:.2f} ms ({current / old - 1:+.1%}) {verdict}"
+                f"{name} {metric}: {old:.2f} to {current:.2f} ms ({current / old - 1:+.1%}) {verdict} (threshold {threshold:.2f} ms)"
             )
     return lines
 
@@ -293,10 +312,12 @@ def run_benchmarks() -> None:
     ):
         raise ValueError("Expected five distinct projects in projects.json")
 
-    doctor = build_doctor()
+    binary = build_doctor()
     scratch = ROOT / ".tmp"
     scratch.mkdir(exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix="benchmark-", dir=scratch))
+    doctor = output / binary.name
+    shutil.copy2(binary, doctor)
     print(f"Results in {output}", flush=True)
     summary: dict[str, Any] = {
         "version": VERSION,
@@ -308,16 +329,14 @@ def run_benchmarks() -> None:
         "config_sha256": sha256((HERE / "paths.toml").read_bytes()).hexdigest(),
         "environment": environment(),
     }
-    results = []
     with tempfile.TemporaryDirectory(prefix="web-doctor-") as tmp:
-        manifests = []
+        manifests = {}
         for project in projects:
             print(f"Preparing {project.name} at {project.sha}", flush=True)
-            manifests.append(fetch(project, Path(tmp).resolve() / project.name))
-        for project, manifest in zip(projects, manifests, strict=True):
-            print(f"Scanning {project.name}", flush=True)
-            results.append(benchmark(project, doctor, manifest, output / project.name))
-    summary["projects"] = results
+            manifests[project] = fetch(project, Path(tmp).resolve() / project.name)
+        summary["load_before"] = os.getloadavg() if hasattr(os, "getloadavg") else None
+        summary["projects"] = measure(manifests, doctor, output)
+        summary["load_after"] = os.getloadavg() if hasattr(os, "getloadavg") else None
     summary["elapsed_ms"] = (perf_counter_ns() - start) / 1_000_000
     validate(summary)
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")

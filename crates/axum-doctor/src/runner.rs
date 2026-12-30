@@ -129,7 +129,6 @@ fn analyze_for_baseline(
     analyze(options, snapshot, config, None)
 }
 
-/// Measures analysis after Cargo workspace discovery, before CLI rendering.
 pub(crate) fn run_with_config(
     options: &CheckOptions,
     on_retired_rule: fn(&str),

@@ -1,4 +1,5 @@
 /target/
+/benchmarks/__pycache__/
 /.lefthook-local.yml
 .DS_Store
 
