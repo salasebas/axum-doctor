@@ -4,15 +4,21 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{ImplItem, Item, TraitItem};
 
-use crate::model::DiagnosticScope;
+use crate::model::{DiagnosticScope, SourceFile};
 
-pub(super) fn collect(file: &syn::File, module_path: &[String]) -> Vec<DiagnosticScope> {
-    let mut collector = Collector {
-        path: module_path.to_vec(),
-        scopes: Vec::new(),
-    };
-    collector.visit_file(file);
-    collector.scopes
+impl SourceFile {
+    pub(crate) fn diagnostic_scopes(&self) -> &[DiagnosticScope] {
+        self.diagnostic_scopes.get_or_init(|| {
+            let mut collector = Collector {
+                path: self.real_module_path.clone(),
+                scopes: Vec::new(),
+            };
+            if let Some(file) = self.parsed() {
+                collector.visit_file(file);
+            }
+            collector.scopes
+        })
+    }
 }
 
 struct Collector {

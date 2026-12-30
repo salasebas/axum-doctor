@@ -10,7 +10,7 @@ use crate::identifiers::identifiers;
 use crate::model::{Diagnostic, ProjectSnapshot, Severity, SourceSpan};
 
 use super::covered_handlers::covered_handlers;
-use super::functions::{Function, FunctionIndex};
+use super::functions::{block_range, Function, FunctionIndex};
 
 pub(in crate::rules) fn classify_clients(project: &ProjectSnapshot, findings: &mut [Diagnostic]) {
     let index = FunctionIndex::new(project);
@@ -28,7 +28,7 @@ pub(in crate::rules) fn classify_clients(project: &ProjectSnapshot, findings: &m
                 && function.file.relative_path == span.file
                 && function.signature.asyncness.is_some()
                 && function.owner.is_none()
-                && (function.block.span().start()..function.block.span().end()).contains(&position)
+                && block_range(function.block).contains(&position)
         });
         let (Some((id, function)), None) = (candidates.next(), candidates.next()) else {
             continue;

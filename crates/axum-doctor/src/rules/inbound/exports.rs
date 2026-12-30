@@ -112,7 +112,7 @@ pub(super) fn module_imports<'a, 'file: 'a>(
     path: &'a [String],
 ) -> impl Iterator<Item = &'file UseImport> + 'a {
     file.uses.iter().filter(move |import| {
-        if import.test_only || import.module_path != module || !import.binds(path) {
+        if import.test_only || !import.binds(path) || import.module_path != module {
             return false;
         }
         path.len() == 1

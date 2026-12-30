@@ -64,7 +64,9 @@ pub(super) fn scan_package(
             }
         };
 
-        if !is_scanned(&path) || !path.is_file() {
+        if !is_scanned(&path)
+            || !(entry.file_type().is_some_and(|ty| ty.is_file()) || path.is_file())
+        {
             continue;
         }
 
@@ -84,6 +86,7 @@ pub(super) fn scan_package(
         edited.insert(source.real_path, source.overlay);
     }
 
+    let collect_identifiers = cfg!(feature = "unstable-api") || config.rule_enabled("AXD9001");
     for (real_path, paths) in sources {
         let overlay = edited.remove(&real_path);
         let views = read_source_views(
@@ -92,6 +95,7 @@ pub(super) fn scan_package(
             &real_path,
             paths,
             overlay,
+            collect_identifiers,
         )?;
         if let Some(file) = views.first() {
             index

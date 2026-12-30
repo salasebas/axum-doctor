@@ -17,7 +17,7 @@ use crate::route_index::{
     candidate_paths, rooted_segments, rooted_target, Caller, FunctionSymbolIndex,
     FunctionSymbolKey, ABSOLUTE,
 };
-use crate::source_index::imports_of;
+use crate::source_index::{function_start, imports_of};
 
 use super::exports::{module_imports, qualified, Exports};
 use super::known_calls::segments;
@@ -146,7 +146,7 @@ impl<'p> FunctionIndex<'p> {
                     let key = FunctionSymbolKey {
                         package: file.package.clone(),
                         file: file.scanned_path.clone(),
-                        start: function.span().start(),
+                        start: function_start(function).start(),
                     };
                     let id = self.push(file, module, None, &function.sig, &function.block);
                     self.functions[id].exported = public.function(module, function);
@@ -252,7 +252,7 @@ impl<'p> FunctionIndex<'p> {
             modules: Vec::new(),
             functions: Vec::new(),
         };
-        local.visit_block(block);
+        syn::visit::visit_block(&mut local, block);
         self.functions.push(Function {
             file,
             module: module.to_vec(),
@@ -294,7 +294,7 @@ impl<'p> FunctionIndex<'p> {
             return CallTarget::Ambiguous;
         };
         let name = first.ident.unraw();
-        let position = path.span().start();
+        let position = path_start(path);
         let relative = path.leading_colon.is_none()
             && !matches!(
                 name.to_string().as_str(),
@@ -385,10 +385,14 @@ impl<'p> FunctionIndex<'p> {
     }
 
     pub(super) fn resolve(&self, caller: &Function<'p>, path: &Path) -> Option<usize> {
+        self.target(caller, path).local()
+    }
+
+    pub(super) fn target(&self, caller: &Function<'p>, path: &Path) -> CallTarget {
         if self.nested(caller, path).is_some() {
-            return None;
+            return CallTarget::Ambiguous;
         }
-        self.module_target(caller, path).local()
+        self.module_target(caller, path)
     }
 
     fn module_target(&self, caller: &Function<'p>, path: &Path) -> CallTarget {
@@ -434,13 +438,14 @@ impl<'p> FunctionIndex<'p> {
     }
 
     fn imports_conflicting_modules(&self, caller: &Function<'p>, path: &[String]) -> bool {
-        let [_, rest @ ..] = path else {
+        if path.len() < 2 {
             return false;
-        };
+        }
+        let rest = &path[1..];
         let targets = module_imports(caller.file, &caller.module, path)
             .map(rooted_target)
             .collect::<BTreeSet<_>>();
-        if rest.is_empty() || targets.len() < 2 {
+        if targets.len() < 2 {
             return false;
         }
         let is_function = |path: &[String]| {
@@ -487,24 +492,27 @@ impl<'p> FunctionIndex<'p> {
 
     fn rooted_path(&self, caller: &Function<'p>, path: &Path) -> Vec<String> {
         let names = rooted_segments(path);
-        let mut imports = self
-            .imports_at(caller, path.span().start())
+        let mut binding: Option<&UseImport> = None;
+        for import in self
+            .imports_at(caller, path_start(path))
             .filter(|import| import.binds(&names))
-            .collect::<Vec<_>>();
-        imports.extend(module_imports(caller.file, &caller.module, &names).next());
-        let is_ambiguous = imports
-            .windows(2)
-            .any(|imports| imports[0].target != imports[1].target);
-        if is_ambiguous {
-            return Vec::new();
+            .chain(module_imports(caller.file, &caller.module, &names).take(1))
+        {
+            if binding.is_some_and(|other| other.target != import.target) {
+                return Vec::new();
+            }
+            binding.get_or_insert(import);
         }
-        let path = match imports.first() {
+        let path = match binding {
             Some(import) => imported_path(import, &names),
             None => names,
         };
         let Some((name, owner)) = path.split_last() else {
             return path;
         };
+        if owner.is_empty() || self.type_aliases.is_empty() {
+            return path;
+        }
         let package = caller.file.package.as_str();
         let alias = candidate_paths(&caller.module, owner)
             .into_iter()
@@ -575,8 +583,18 @@ fn imported_path(import: &UseImport, path: &[String]) -> Vec<String> {
     target
 }
 
-fn block_range(block: &Block) -> Range<LineColumn> {
-    let span = block.span();
+pub(super) fn path_start(path: &Path) -> LineColumn {
+    if let Some(colon) = path.leading_colon {
+        return colon.spans[0].start();
+    }
+    path.segments
+        .first()
+        .map_or_else(|| path.span(), |segment| segment.ident.span())
+        .start()
+}
+
+pub(super) fn block_range(block: &Block) -> Range<LineColumn> {
+    let span = block.brace_token.span.join();
     span.start()..span.end()
 }
 

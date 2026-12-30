@@ -5,9 +5,8 @@ use std::rc::Rc;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use proc_macro2::Span;
-use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::UseTree;
+use syn::{AttrStyle, Attribute, ItemFn, UseTree};
 use web_doctor_core::rust_rules::{is_test_only, TestCode};
 
 use super::server_code::server_ranges;
@@ -25,6 +24,7 @@ pub(super) fn read_source_views(
     real_path: &Utf8Path,
     paths: BTreeSet<Utf8PathBuf>,
     overlay: Option<&FileOverlay>,
+    collect_identifiers: bool,
 ) -> DoctorResult<Vec<SourceFile>> {
     let text = if let Some(overlay) = overlay {
         overlay.text.clone()
@@ -47,13 +47,10 @@ pub(super) fn read_source_views(
         reason = "the source index owns the only parse of each file"
     )]
     let syntax = Rc::new(syn::parse_file(&text));
-    let (diagnostic_scopes, test_only, test_code) = match syntax.as_ref() {
-        Ok(file) => (
-            super::scopes::collect(file, &file_module_path(&relative_to_package(real_path))),
-            is_test_only(&file.attrs),
-            TestCode::find(file),
-        ),
-        Err(_) => (Vec::new(), false, TestCode::default()),
+    let real_module_path = file_module_path(&relative_to_package(real_path));
+    let (test_only, test_code) = match syntax.as_ref() {
+        Ok(file) => (is_test_only(&file.attrs), TestCode::find(file)),
+        Err(_) => (false, TestCode::default()),
     };
     let test_code = Rc::new(test_code);
     let masked_text = match test_code.mask(&text) {
@@ -69,6 +66,7 @@ pub(super) fn read_source_views(
             let (facts, server_ranges) = match syntax.as_ref() {
                 Ok(file) => {
                     let mut collector = SourceCollector {
+                        collect_identifiers,
                         test_code: &test_code,
                         relative_path: relative_path.to_owned(),
                         module_path: module_path.clone(),
@@ -76,7 +74,7 @@ pub(super) fn read_source_views(
                     };
                     collector.visit_file(file);
                     let ranges =
-                        server_ranges(file, &module_path, &collector.facts.uses, &test_code);
+                        server_ranges(file, &text, &module_path, &collector.facts.uses, &test_code);
                     (collector.facts, ranges)
                 }
                 Err(_) => (SourceFacts::default(), Vec::new()),
@@ -100,7 +98,8 @@ pub(super) fn read_source_views(
                 uses: facts.uses,
                 functions: facts.functions,
                 constants: facts.constants,
-                diagnostic_scopes: diagnostic_scopes.clone(),
+                real_module_path: real_module_path.clone(),
+                diagnostic_scopes: Default::default(),
                 server_ranges,
                 overlay_version: overlay_version.clone(),
                 content_hash: content_hash.clone(),
@@ -118,6 +117,7 @@ struct SourceFacts {
 }
 
 struct SourceCollector<'a> {
+    collect_identifiers: bool,
     test_code: &'a TestCode,
     relative_path: Utf8PathBuf,
     module_path: Vec<String>,
@@ -136,23 +136,26 @@ impl SourceCollector<'_> {
 }
 
 impl<'ast> Visit<'ast> for SourceCollector<'_> {
-    fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
-        let span = function.span();
-        let mut identifiers = production_identifiers(&function.sig, self.test_code);
-        identifiers.extend(production_identifiers(&function.block, self.test_code));
-        for attribute in &function.attrs {
-            identifiers.extend(production_identifiers(attribute.path(), self.test_code));
+    fn visit_item_fn(&mut self, function: &'ast ItemFn) {
+        let start = function_start(function);
+        let mut identifiers = BTreeSet::new();
+        if self.collect_identifiers {
+            identifiers = production_identifiers(&function.sig, self.test_code);
+            identifiers.extend(production_identifiers(&function.block, self.test_code));
+            for attribute in &function.attrs {
+                identifiers.extend(production_identifiers(attribute.path(), self.test_code));
+            }
         }
 
         self.facts.functions.push(FunctionInfo {
             name: function.sig.ident.to_string(),
             module_path: self.module_path.clone(),
             is_async: function.sig.asyncness.is_some(),
-            range: span.start()..span.end(),
+            range: start.start()..function.block.brace_token.span.close().end(),
             identifiers,
             is_handler: false,
             visibility: Visibility::new(&function.vis, &self.module_path),
-            test_only: self.test_code.contains(span),
+            test_only: self.test_code.contains(start),
         });
     }
 
@@ -167,7 +170,9 @@ impl<'ast> Visit<'ast> for SourceCollector<'_> {
     }
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-        let start = span_start(item.span());
+        let start = item_prefix(&item.attrs, &item.vis)
+            .unwrap_or(item.use_token.span)
+            .start();
         let span = SourceSpan::new(
             self.relative_path.clone(),
             start.line.max(1),
@@ -181,7 +186,10 @@ impl<'ast> Visit<'ast> for SourceCollector<'_> {
     fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
         let mut module_path = self.module_path.clone();
         module_path.push(module.ident.to_string());
-        let start = span_start(module.span());
+        let start = item_prefix(&module.attrs, &module.vis)
+            .or_else(|| module.unsafety.map(|token| token.span))
+            .unwrap_or(module.mod_token.span)
+            .start();
         self.facts.modules.push(ModuleDeclaration {
             visibility: Visibility::new(&module.vis, &self.module_path),
             test_only: self.test_code.contains(module.ident.span()),
@@ -355,6 +363,26 @@ fn file_module_path(relative_path: &Utf8Path) -> Vec<String> {
         .collect()
 }
 
-fn span_start(span: Span) -> proc_macro2::LineColumn {
-    span.start()
+fn item_prefix(attrs: &[Attribute], vis: &syn::Visibility) -> Option<Span> {
+    if let Some(attr) = attrs
+        .iter()
+        .find(|attr| matches!(attr.style, AttrStyle::Outer))
+    {
+        return Some(attr.pound_token.span);
+    }
+    match vis {
+        syn::Visibility::Public(token) => Some(token.span),
+        syn::Visibility::Restricted(vis) => Some(vis.pub_token.span),
+        syn::Visibility::Inherited => None,
+    }
+}
+
+pub(crate) fn function_start(function: &ItemFn) -> Span {
+    let sig = &function.sig;
+    item_prefix(&function.attrs, &function.vis)
+        .or_else(|| sig.constness.map(|token| token.span))
+        .or_else(|| sig.asyncness.map(|token| token.span))
+        .or_else(|| sig.unsafety.map(|token| token.span))
+        .or_else(|| sig.abi.as_ref().map(|abi| abi.extern_token.span))
+        .unwrap_or(sig.fn_token.span)
 }

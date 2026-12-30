@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -182,7 +183,8 @@ pub struct SourceFile {
     pub uses: Vec<UseImport>,
     pub functions: Vec<FunctionInfo>,
     pub(crate) constants: Vec<ConstantInfo>,
-    pub(crate) diagnostic_scopes: Vec<DiagnosticScope>,
+    pub(crate) real_module_path: Vec<String>,
+    pub(crate) diagnostic_scopes: OnceCell<Vec<DiagnosticScope>>,
     pub(crate) server_ranges: Vec<Range<LineColumn>>,
     pub overlay_version: Option<String>,
     pub content_hash: String,
