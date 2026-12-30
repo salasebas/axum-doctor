@@ -18,7 +18,7 @@ use crate::route_index::{
 };
 use crate::source_index::imports_of;
 
-use super::exports::{qualified, Exports};
+use super::exports::{module_imports, qualified, Exports};
 use super::known_calls::segments;
 use super::production_code::visit_production_code;
 
@@ -262,7 +262,10 @@ impl<'p> FunctionIndex<'p> {
     }
 
     pub(super) fn nested(&self, caller: &Function<'p>, path: &Path) -> Option<usize> {
-        let name = path.get_ident()?.to_string();
+        if path.leading_colon.is_some() || path.segments.len() != 1 {
+            return None;
+        }
+        let name = path.segments.first()?.ident.to_string();
         self.enclosing_scopes(caller)
             .find_map(|scope| scope.nested.get(&name).copied())
     }
@@ -341,11 +344,9 @@ impl<'p> FunctionIndex<'p> {
         let [prefix @ .., owner, name] = canonical.as_slice() else {
             return Vec::new();
         };
-        let package = prefix
-            .iter()
-            .find(|segment| !segment.is_empty())
-            .and_then(|root| self.symbols.package_of_crate(root))
-            .unwrap_or(&caller.file.package);
+        let Some(package) = self.symbols.module_package(caller.position(), prefix) else {
+            return Vec::new();
+        };
         let owner = if owner == "Self" {
             let Some(owner) = caller.owner.as_ref() else {
                 return Vec::new();
@@ -430,8 +431,11 @@ impl<'p> FunctionIndex<'p> {
             .find_map(|owner| self.type_aliases.get(&(package, owner)))
             .or_else(|| {
                 let is_absolute = owner.first().is_some_and(|name| name == ABSOLUTE);
-                let (name, owner) = owner[usize::from(is_absolute)..].split_first()?;
-                let package = self.symbols.package_of_crate(name)?;
+                let (root, owner) = owner.split_at_checked(1 + usize::from(is_absolute))?;
+                let package = self.symbols.package_of_crate(root.last()?)?;
+                if self.symbols.module_package(caller.position(), root)? != package {
+                    return None;
+                }
                 self.type_aliases.get(&(package, owner.to_vec()))
             });
         match alias.map(Vec::as_slice) {
@@ -483,16 +487,6 @@ fn module_path(file: &SourceFile, module: &[String], path: &Path) -> Vec<String>
         Some(import) => imported_path(import, &path),
         None => path,
     }
-}
-
-fn module_imports<'a>(
-    file: &'a SourceFile,
-    module: &'a [String],
-    path: &'a [String],
-) -> impl Iterator<Item = &'a UseImport> {
-    file.uses.iter().filter(move |import| {
-        !import.test_only && import.module_path == module && import.binds(path)
-    })
 }
 
 fn imported_path(import: &UseImport, path: &[String]) -> Vec<String> {

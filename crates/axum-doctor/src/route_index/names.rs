@@ -92,6 +92,13 @@ impl<'a> NameResolver<'a> {
         }
     }
 
+    pub(super) fn module(&mut self, from: Module<'a>, path: &'a [String]) -> Option<Module<'a>> {
+        match self.resolve(from, path, Namespace::Module) {
+            Binding::Item(Item::Module(module), _) => Some(module),
+            _ => None,
+        }
+    }
+
     pub(super) fn functions_from_globs(
         &mut self,
         module: Module<'a>,
