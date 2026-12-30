@@ -594,17 +594,25 @@ fn macro_references(input: ParseStream<'_>) -> syn::Result<Vec<MacroReference>> 
 
     let mut references = Vec::new();
     while !input.is_empty() {
-        if input.peek(Token![.]) && input.peek2(syn::Ident) && input.peek3(syn::token::Paren) {
-            input.parse::<Token![.]>()?;
-            references.push(MacroReference::Method(
-                input.parse::<syn::Ident>()?.to_string(),
-            ));
-            continue;
-        }
         let fork = input.fork();
-        if let Ok(path) = syn::Path::parse_mod_style(&fork) {
+        let member = fork.parse::<Option<Token![.]>>()?.is_some();
+        if let Ok(expr) = fork.parse::<syn::ExprPath>() {
             input.advance_to(&fork);
-            references.push(MacroReference::Path(path));
+            if member {
+                if input.peek(syn::token::Paren) {
+                    references.push(MacroReference::Method(last_segment(&expr.path)));
+                }
+            } else if let Some(qualified) = expr.qself {
+                if let syn::Type::Path(mut owner) = *qualified.ty {
+                    owner
+                        .path
+                        .segments
+                        .extend(expr.path.segments.into_iter().skip(qualified.position));
+                    references.push(MacroReference::Path(owner.path));
+                }
+            } else {
+                references.push(MacroReference::Path(expr.path));
+            }
         } else if let TokenTree::Group(group) = input.parse()? {
             references.extend(macro_references.parse2(group.stream())?);
         }

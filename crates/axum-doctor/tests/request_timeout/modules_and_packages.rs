@@ -443,3 +443,121 @@ async fn handler() { db().await; }"#;
     assert_eq!(severities, [(Severity::Info, 4), (Severity::Info, 9)]);
     Ok(())
 }
+
+#[test]
+fn associated_calls_use_the_module_in_scope_before_a_workspace_crate(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    fs::write(
+        temp.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"users\", \"gateway\"]\nresolver = \"2\"\n",
+    )?;
+    write_package(
+        &temp.path().join("users"),
+        "users",
+        "",
+        &[(
+            "src/lib.rs",
+            "pub struct Users; impl Users { pub async fn list() {} }",
+        )],
+    )?;
+    let local = r#"pub struct Users;
+impl Users {
+    pub async fn list() { load().await; }
+    pub fn router() -> Router { Router::new().route("/", get(Self::list)) }
+}"#;
+    let gateway = temp.path().join("gateway");
+    write_package(
+        &gateway,
+        "gateway",
+        "",
+        &[
+            ("src/users.rs", local),
+            (
+                "src/lib.rs",
+                r#"pub mod users;
+use users::Users;
+pub fn app() -> Router {
+    Router::new().nest("/u", Users::router()).layer(TimeoutLayer::new(LIMIT))
+}"#,
+            ),
+        ],
+    )?;
+    assert_eq!(scan(temp.path())?, []);
+    fs::write(gateway.join("src/lib.rs"), "")?;
+    fs::write(
+        gateway.join("src/main.rs"),
+        r#"mod users;
+use users::Users;
+async fn main() {
+    axum::serve(l, Users::router()).await;
+    axum::serve(l, Router::new().route("/", get(Users::list))).await;
+}"#,
+    )?;
+    let mut actual = scan(temp.path())?;
+    actual.sort();
+    assert_eq!(
+        actual,
+        [
+            (Severity::Warn, "gateway/src/main.rs".to_owned(), 5),
+            (Severity::Warn, "gateway/src/users.rs".to_owned(), 4),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn absolute_and_relative_handler_paths_can_target_different_packages(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    fs::write(
+        temp.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"users\", \"gateway\"]\nresolver = \"2\"\n",
+    )?;
+    write_package(
+        &temp.path().join("users"),
+        "users",
+        "",
+        &[(
+            "src/lib.rs",
+            "pub struct Users; impl Users { pub async fn list() {} }",
+        )],
+    )?;
+    write_package(
+        &temp.path().join("gateway"),
+        "gateway",
+        "users = { path = \"../users\" }",
+        &[(
+            "src/main.rs",
+            r#"mod users {
+    pub struct Users;
+    impl Users { pub async fn list() { load().await; } }
+}
+async fn main() {
+    axum::serve(l, Router::new().route("/local", get(users::Users::list))).await;
+    axum::serve(l, Router::new().route("/external", get(::users::Users::list))).await;
+}"#,
+        )],
+    )?;
+    assert_eq!(
+        scan(temp.path())?,
+        [(Severity::Warn, "gateway/src/main.rs".to_owned(), 6)]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_function_import_cannot_hide_the_module_of_a_reexport() -> Result<(), Box<dyn std::error::Error>>
+{
+    let source = r#"mod handlers { pub fn users() {} }
+use handlers::users;
+mod users {
+    pub fn app() -> Router { Router::new().route("/", get(|| async { load().await })) }
+}
+pub use users::app;"#;
+    assert_eq!(
+        findings(&[("src/lib.rs", source)])?,
+        [(Severity::Warn, "src/lib.rs".to_owned(), 4)]
+    );
+    Ok(())
+}

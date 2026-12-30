@@ -107,6 +107,20 @@ impl FunctionSymbolIndex {
         self.packages_by_crate.get(name).map(String::as_str)
     }
 
+    pub(crate) fn module_package<'a>(
+        &'a self,
+        caller: Caller<'a>,
+        path: &'a [String],
+    ) -> Option<&'a str> {
+        let from = Module {
+            package: caller.package,
+            path: caller.module,
+        };
+        NameResolver::new(self)
+            .module(from, path)
+            .map(|module| module.package)
+    }
+
     pub(super) fn resolve(
         &self,
         caller: Caller<'_>,

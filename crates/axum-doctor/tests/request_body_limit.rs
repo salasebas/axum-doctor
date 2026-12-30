@@ -359,3 +359,25 @@ pub fn router() -> Router {
     assert!(!unresolved.value.contains("/me"), "{unresolved:?}");
     Ok(())
 }
+
+#[test]
+fn select_keeps_the_body_policy_of_a_generic_factory_uncertain() -> Result<()> {
+    let findings = scan_files([(
+        "main.rs",
+        r#"
+use axum::{Json, Router, routing::post};
+
+fn app<T>() -> Router { Router::new().route("/items", post(save)) }
+async fn save(_: Json<String>) {}
+async fn main() {
+    tokio::select! {
+        _ = axum::serve(l, app::<Pg>()) => (),
+        _ = stop() => (),
+    }
+}
+"#,
+    )])?;
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].severity, Severity::Info);
+    Ok(())
+}

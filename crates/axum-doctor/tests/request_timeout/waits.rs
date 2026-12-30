@@ -466,3 +466,34 @@ fn imports_preserve_public_factories_and_uncertain_mounts() -> Result<(), Box<dy
         ),
     ])
 }
+
+#[test]
+fn select_keeps_generic_and_qualified_router_calls() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"pub fn app<T>() -> Router { Router::new().route("/app", get(handler)) }
+pub struct Server<T>(T);
+impl<T> Server<T> {
+    pub fn routes() -> Router { Router::new().route("/routes", get(handler)) }
+    pub fn build<U>(&self) -> Router { Router::new().route("/build", get(handler)) }
+    pub fn qualified() -> Router { Router::new().route("/qualified", get(handler)) }
+}
+async fn handler() { db().await; }
+async fn main() {
+    let s = Server(Pg);
+    tokio::select! {
+        _ = axum::serve(a, app::<Pg>().layer(TimeoutLayer::new(LIMIT))) => (),
+        _ = axum::serve(b, Server::<Pg>::routes()) => (),
+        _ = axum::serve(c, s.build::<Pg>()) => (),
+        _ = axum::serve(d, <Server<Pg>>::qualified()) => (),
+    }
+}"#;
+    for file in ["src/main.rs", "src/lib.rs"] {
+        let mut actual = findings(&[(file, source)])?;
+        actual.sort_by_key(|finding| finding.2);
+        assert_eq!(
+            actual,
+            [1, 4, 5, 6].map(|line| (Severity::Info, file.to_owned(), line)),
+            "{file}"
+        );
+    }
+    Ok(())
+}
