@@ -8,6 +8,7 @@ use crate::model::{Confidence, HttpMethod, SourceFile, SourceSpan, UseImport};
 use crate::source_index::production_args;
 
 use super::model::{HandlerReference, MethodRouterCall, Scope};
+use super::symbols::FunctionSymbolIndex;
 
 pub(super) fn router_binding(pat: &Pat, value: &Expr) -> Option<String> {
     match pat {
@@ -38,7 +39,12 @@ pub(super) fn expr_path_ident(expr: &Expr) -> Option<String> {
     }
 }
 
-pub(super) fn is_router_constructor(call: &ExprCall, file: &SourceFile) -> bool {
+pub(super) fn is_router_constructor(
+    call: &ExprCall,
+    file: &SourceFile,
+    scope: &Scope,
+    symbols: &FunctionSymbolIndex,
+) -> bool {
     let Expr::Path(function) = call.func.as_ref() else {
         return false;
     };
@@ -56,7 +62,16 @@ pub(super) fn is_router_constructor(call: &ExprCall, file: &SourceFile) -> bool 
         return (arity == 0 && (method == "new" || method == "default"))
             || (arity == 1 && method == "with_openapi");
     }
-    router == "Router" && method == "new" && arity == 0
+    if arity != 0 || (method != "new" && method != "default") {
+        return false;
+    }
+    if segments.next().is_some()
+        || function.path.leading_colon.is_some()
+        || function.qself.is_some()
+    {
+        return router == "Router";
+    }
+    scope.is_axum_router(&router.to_string(), file, symbols)
 }
 
 pub(super) fn registers_routes_macro(call: &ExprMethodCall, file: &SourceFile) -> bool {

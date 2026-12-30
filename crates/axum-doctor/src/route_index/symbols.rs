@@ -5,7 +5,7 @@ use camino::Utf8PathBuf;
 use proc_macro2::LineColumn;
 
 use crate::model::{
-    Confidence, ConstantInfo, ModuleDeclaration, SourceIndex, UseImport, Visibility,
+    Confidence, ConstantInfo, ModuleDeclaration, SourceFile, SourceIndex, UseImport, Visibility,
 };
 
 use super::model::{FunctionSymbolKey, HandlerReference};
@@ -157,6 +157,21 @@ impl FunctionSymbolIndex {
 
     pub(super) fn scope(&self, module: Module) -> Option<&ModuleScope> {
         self.modules[module.0].scope.as_ref()
+    }
+
+    pub(super) fn import_target(
+        &self,
+        file: &SourceFile,
+        module_path: &[String],
+        name: &str,
+    ) -> Option<&[String]> {
+        let module = self.find(&file.package, module_path)?;
+        self.scope(module)?
+            .imports
+            .get(name)?
+            .iter()
+            .find(|(path, _)| *path == file.scanned_path)
+            .map(|(_, import)| import.target.as_slice())
     }
 
     pub(super) fn child(&self, parent: Module, name: &str) -> Option<Module> {

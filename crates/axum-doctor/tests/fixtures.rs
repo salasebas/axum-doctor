@@ -60,6 +60,110 @@ fn fixture_expectations_match() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(feature = "unstable-api")]
 #[test]
+fn router_constructors_preserve_routes_and_layer_order() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/router_constructors");
+    copy_dir(&fixture, temp.path())?;
+    let (snapshot, _) = axum_doctor::unstable::build_project_snapshot(&ScanOptions {
+        manifest_path: Some(utf8_path(temp.path())?.join("Cargo.toml")),
+        ..ScanOptions::default()
+    })?;
+    let routes = &snapshot.route_index.routes;
+    assert_eq!(routes.len(), 6, "{routes:?}");
+    for [a, b] in routes.as_chunks::<2>().0 {
+        assert_eq!((a.method.as_str(), a.path.as_str()), ("GET", "/a"));
+        assert_eq!(a.router_layers, ["axum::Extension(42)"]);
+        assert_eq!((b.method.as_str(), b.path.as_str()), ("GET", "/b"));
+        assert!(b.router_layers.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn router_constructors_respect_block_imports() -> Result<(), Box<dyn std::error::Error>> {
+    let stdout = inspect_router_source(
+        r#"
+        use axum::{Router, Router as App, routing::get};
+        mod child {
+            use super::Router;
+            fn app() -> Router { Router::new().route("/existing", get(show)) }
+        }
+        fn unrelated<App: Other>() -> App {
+            App::default().route("/generic", get(show))
+        }
+        fn local() -> axum::Router {
+            type Router = axum::Router;
+            Router::new().route("/local", get(show))
+        }
+        fn app() {
+            #[cfg(test)]
+            use other::App;
+            let a = { use other::App; App::new().route("/shadow", get(show)) };
+            let b = { use axum::Router as Nested; Nested::new().route("/nested", get(show)) };
+            let c = App::new().route("/outer", get(show));
+            let d = Nested::new().route("/leaked", get(show));
+            let e = other::App::new().route("/qualified", get(show));
+            let f = App::default(1).route("/argument", get(show));
+            let g = { use ::axum::routing::Router; Router::new().route("/routing", get(show)) };
+            let h = { struct App; App::new().route("/local-type", get(show)) };
+        }
+        "#,
+    )?;
+    let paths = stdout
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(1))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paths,
+        ["/existing", "/local", "/nested", "/outer", "/routing"],
+        "{stdout}"
+    );
+    Ok(())
+}
+
+#[test]
+fn router_constructors_inside_returned_ok() -> Result<(), Box<dyn std::error::Error>> {
+    let stdout = inspect_router_source(
+        r#"
+        use axum::{Router as AxumRouter, routing::get};
+        async fn health() {}
+        fn app() -> Result<AxumRouter, Error> {
+            Ok(AxumRouter::new().route("/-/health", get(health)))
+        }
+        fn explicit() -> Result<axum::Router, Error> {
+            return Ok(axum::Router::default().route("/explicit", get(health)));
+        }
+        fn caller() {
+            let result = Ok(axum::Router::new().route("/local", get(health)));
+            axum::Router::new().nest("/prefix", app())
+        }
+        fn wrapped() { wrap(axum::Router::new().route("/wrapped", get(health))) }
+        fn qualified() { other::Ok(axum::Router::new().route("/qualified", get(health))) }
+        fn multiple() { Ok(axum::Router::new().route("/multiple", get(health)), 1) }
+        "#,
+    )?;
+    let paths = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("GET")?.split_whitespace().next())
+        .collect::<Vec<_>>();
+    assert_eq!(paths, ["/-/health", "/explicit"], "{stdout}");
+    assert!(
+        stdout.contains("UNRESOLVED") && stdout.contains("app()"),
+        "{stdout}"
+    );
+    Ok(())
+}
+
+fn inspect_router_source(source: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/router_constructors");
+    copy_dir(&fixture, temp.path())?;
+    fs::write(temp.path().join("src/lib.rs"), source)?;
+    inspect_routes(temp.path())
+}
+
+#[cfg(feature = "unstable-api")]
+#[test]
 fn services_count_once_per_layer() -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/route_registrations");
