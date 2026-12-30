@@ -1,3 +1,5 @@
+use std::cell::LazyCell;
+
 use proc_macro2::{Delimiter, LineColumn, Span, TokenStream, TokenTree};
 use syn::parse::discouraged::Speculative;
 use syn::parse::{Parse, ParseStream, Parser};
@@ -68,23 +70,26 @@ pub(super) fn production_calls(
         .collect()
 }
 
-pub(super) fn diagnostic<M>(
-    metadata: &RuleMetadata<M>,
-    file: Source<'_>,
-    position: LineColumn,
-) -> DiagnosticBuilder {
-    let line = position.line;
-    let column = position.column + 1;
-    let text = file.text.lines().nth(line - 1).unwrap_or_default();
-    metadata
-        .diagnostic_builder()
-        .package(file.package)
-        .span(crate::SourceSpan::new(file.path, line, column))
-        .evidence("source", text.trim())
-        .fingerprint(format!(
-            "{}:{}:{}:{line}:{column}",
-            metadata.id, file.package, file.path
-        ))
+pub(super) fn diagnostics<'a, M>(
+    metadata: &'a RuleMetadata<M>,
+    file: Source<'a>,
+    positions: impl IntoIterator<Item = LineColumn> + 'a,
+) -> impl Iterator<Item = DiagnosticBuilder> + 'a {
+    let lines = LazyCell::new(move || file.text.lines().collect::<Vec<_>>());
+    positions.into_iter().map(move |position| {
+        let line = position.line;
+        let column = position.column + 1;
+        let text = lines.get(line - 1).copied().unwrap_or_default();
+        metadata
+            .diagnostic_builder()
+            .package(file.package)
+            .span(crate::SourceSpan::new(file.path, line, column))
+            .evidence("source", text.trim())
+            .fingerprint(format!(
+                "{}:{}:{}:{line}:{column}",
+                metadata.id, file.package, file.path
+            ))
+    })
 }
 
 struct MacroCalls<'a> {

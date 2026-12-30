@@ -22,10 +22,10 @@ pub fn check<M>(
     file: Source<'_>,
     syntax: &syn::File,
 ) -> Vec<Diagnostic> {
-    macro_calls::production_calls(file, syntax, &["dbg"])
-        .into_iter()
-        .map(|position| {
-            macro_calls::diagnostic(metadata, file, position)
+    let calls = macro_calls::production_calls(file, syntax, &["dbg"]);
+    macro_calls::diagnostics(metadata, file, calls)
+        .map(|diagnostic| {
+            diagnostic
                 .message("`dbg!` was found in production code.")
                 .help("Remove temporary debugging, or use a tracing event for data you need in production.")
                 .build()
