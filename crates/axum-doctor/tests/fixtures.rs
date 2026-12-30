@@ -192,6 +192,140 @@ fn services_count_once_per_layer() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn router_ext_project(source: &str) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/route_registrations");
+    copy_dir(&fixture, temp.path())?;
+    fs::write(temp.path().join("src/lib.rs"), source)?;
+    Ok(temp)
+}
+
+#[test]
+fn router_ext_registers_routes_only_after_the_call() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = router_ext_project(
+        r#"fn early() { Router::new().route_layer(auth()).typed_get(show) }
+fn unrelated() { Router::new().typed_custom(show).route_layer(auth()) }
+fn other_trait() { Router::new().route_with_tsr("/x", "b", "c").route_layer(auth()) }
+mod local {
+    trait Toggle { fn typed_get(self, enabled: bool) -> Self; }
+    impl Toggle for Router { fn typed_get(self, _: bool) -> Self { self } }
+    fn empty() { Router::new().typed_get(true).route_layer(auth()) }
+}
+fn typed() { Router::new().typed_get(show).route_layer(auth()) }
+fn redirect() { Router::new().route_with_tsr("/items", get(show)).route_layer(auth()) }
+fn service() { Router::new().route_service_with_tsr("/files", svc).route_layer(auth()) }
+fn nested() { Router::new().nest("/api", Router::new().typed_post(create)).route_layer(auth()) }
+fn merged() { Router::new().merge(Router::new().route_with_tsr("/docs", get(show))).route_layer(auth()) }
+"#,
+    )?;
+    let report = run_check(&ScanOptions {
+        manifest_path: Some(utf8_path(temp.path())?.join("Cargo.toml")),
+        profile: Some(Profile::Prod),
+        ..ScanOptions::default()
+    })?;
+    let lines = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.id == "AXD2011")
+        .map(|d| d.span.as_ref().map(|s| s.line))
+        .collect::<Vec<_>>();
+    assert_eq!(lines, [Some(1), Some(2), Some(3), Some(7)]);
+    Ok(())
+}
+
+#[cfg(feature = "unstable-api")]
+#[test]
+fn router_ext_counts_registrations_across_layers() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = router_ext_project(
+        r#"fn app() {
+            let typed = Router::new()
+                .typed_get(show).typed_post(create).typed_put(replace)
+                .typed_patch(edit).typed_delete(remove).typed_head(head)
+                .typed_options(options).typed_trace(trace).typed_connect(connect);
+            Router::new()
+                .route_layer(first())
+                .nest("/api", typed)
+                .route_layer(second())
+                .merge(Router::new().route_service_with_tsr("/assets", svc))
+                .layer(third())
+                .route_with_tsr(path(), get(show))
+                .route_layer(fourth())
+                .route_service_with_tsr(files(), svc)
+        }"#,
+    )?;
+    let (snapshot, _) = axum_doctor::unstable::build_project_snapshot(&ScanOptions {
+        manifest_path: Some(utf8_path(temp.path())?.join("Cargo.toml")),
+        ..ScanOptions::default()
+    })?;
+    let index = snapshot.route_index;
+    let app = index
+        .routers
+        .iter()
+        .find(|r| !r.router_layers.is_empty())
+        .ok_or("missing app")?;
+    let counts = app
+        .route_layers
+        .iter()
+        .map(|l| (l.routes_before, l.routes_after))
+        .collect::<Vec<_>>();
+    assert_eq!(counts, [(0, 15), (9, 6), (13, 2)]);
+    let layer = &app.router_layers[0];
+    assert_eq!((layer.routes_before, layer.routes_after), (11, 4));
+    assert_eq!(index.routes.len(), 1);
+    let references = app
+        .unresolved_references
+        .iter()
+        .map(|u| u.reference.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(references, ["path()", "files()"]);
+    Ok(())
+}
+
+#[test]
+fn inspect_router_ext_routes() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = router_ext_project(
+        r#"fn app() {
+            Router::new()
+                .typed_get(items)
+                .nest("/api", Router::new().route_with_tsr("/items", get(list).post(create)))
+                .route_with_tsr("/docs//", get(docs))
+                .route_with_tsr("/", get(root))
+                .route_service_with_tsr("/health", svc)
+                .route_with_tsr("/mapped", routes.get("items").cloned().unwrap())
+        }"#,
+    )?;
+    let stdout = inspect_routes(temp.path())?;
+    let mut lines = stdout.lines();
+    assert!(
+        lines.next().is_some_and(|line| line.contains("partial")),
+        "{stdout}"
+    );
+    let routes = lines
+        .map(|line| line.split_whitespace().take(3).collect::<Vec<_>>())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        routes,
+        [
+            ["GET", "/api/items", "list"],
+            ["POST", "/api/items", "create"],
+            ["ANY", "/api/items/", "-"],
+            ["GET", "/docs//", "docs"],
+            ["ANY", "/docs/", "-"],
+            ["ANY", "/health/", "-"],
+            ["ANY", "/mapped/", "-"],
+            ["UNRESOLVED", "Route", "typed_get(items)"],
+            ["UNRESOLVED", "Route", r#""/health""#],
+            [
+                "UNRESOLVED",
+                "Route",
+                r#"routes.get("items").cloned().unwrap()"#
+            ],
+        ],
+        "{stdout}"
+    );
+    Ok(())
+}
+
 #[test]
 fn factory_and_local_bindings_keep_the_extended_router() -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
@@ -337,6 +471,14 @@ fn endpoint_checks_use_each_packages_route_coverage() -> Result<(), Box<dyn std:
             r#"
             fn app() {
                 Router::new().route("/items", get(list)).route("/health", methods())
+            }
+        "#,
+        ),
+        (
+            "redirect_service",
+            r#"
+            fn app() {
+                Router::new().route_service_with_tsr("/health", svc)
             }
         "#,
         ),
