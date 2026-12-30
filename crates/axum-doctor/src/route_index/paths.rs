@@ -292,10 +292,14 @@ pub(super) fn method_span(file: &SourceFile, method_call: &ExprMethodCall) -> So
 }
 
 pub(super) fn router_id(file: &SourceFile, span: &SourceSpan) -> String {
-    format!(
+    let mut id = format!(
         "{}:{}:{}:{}",
         file.package, file.scanned_path, span.line, span.column
-    )
+    );
+    if file.view != 0 {
+        id.push_str(&format!(":{}", file.view));
+    }
+    id
 }
 
 pub(super) fn expr_reference(expr: &Expr, file: &SourceFile) -> String {

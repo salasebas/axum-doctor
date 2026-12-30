@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
-use proc_macro2::Span;
+use proc_macro2::{Delimiter, Span, TokenTree};
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
@@ -9,7 +10,11 @@ use syn::visit::Visit;
 use syn::{Expr, Token};
 use web_doctor_core::rust_rules::TestCode;
 
-use crate::model::{SourceFile, SourceTarget, WorkspaceInfo};
+use crate::model::{PackageInfo, SourceFile, SourceTarget, TargetInfo};
+
+use super::facts::{file_module_path, module_segments, ParsedSource};
+
+type Sources = BTreeMap<Utf8PathBuf, Rc<ParsedSource>>;
 
 pub(crate) fn production_args<'a>(
     args: &'a Punctuated<Expr, Token![,]>,
@@ -18,97 +23,208 @@ pub(crate) fn production_args<'a>(
     args.iter().filter(|arg| !tests.contains(arg.span()))
 }
 
-pub(super) fn classify_targets(workspace: &WorkspaceInfo, files: &mut [SourceFile]) {
-    let by_path: BTreeMap<_, _> = files
-        .iter()
-        .map(|file| (file.path.as_path(), file))
-        .collect();
-    let mut pending = workspace
-        .selected()
-        .flat_map(|package| &package.targets)
-        .filter_map(|target| {
-            let file = *by_path.get(target.src_path.as_path())?;
-            let kind = if target.kind.iter().any(|kind| kind == "test") {
-                SourceTarget::Test
-            } else if target.kind.iter().any(|kind| kind.contains("lib")) {
-                SourceTarget::Library
+pub(super) fn source_views(
+    package: &PackageInfo,
+    sources: &Sources,
+    collect_identifiers: bool,
+) -> Vec<SourceFile> {
+    let mut walk = ModuleWalk::default();
+    for target in &package.targets {
+        walk.visit_target(package, target, sources);
+    }
+    let mut files = Vec::new();
+    for (path, source) in sources {
+        let views = walk.origins.remove(path).unwrap_or_else(|| {
+            if source.test_only || walk.tests.contains(&source.relative_path) {
+                BTreeSet::from([(
+                    SourceTarget::Test,
+                    file_module_path(path.strip_prefix(&package.package_root).unwrap_or(path)),
+                )])
             } else {
-                SourceTarget::Binary
-            };
-            Some((file, file.path.parent()?.to_owned(), kind))
-        })
-        .collect::<Vec<_>>();
-    let mut origins = BTreeMap::new();
-    let mut tests = BTreeSet::new();
-    let mut visited = BTreeSet::new();
-    while let Some((file, directory, kind)) = pending.pop() {
-        let kind = if file.target == SourceTarget::Test {
-            SourceTarget::Test
-        } else {
-            kind
-        };
-        if !visited.insert((file.path.as_path(), directory.clone(), kind)) {
-            continue;
-        }
-        if kind == SourceTarget::Test {
-            tests.insert((&file.package, &file.relative_path));
-        } else {
-            let origin = origins.entry(file.path.as_path()).or_insert(kind);
-            *origin = (*origin).max(kind);
-        }
-        let Some(syntax) = file.parsed() else {
-            continue;
-        };
-        let Some(parent) = file.path.parent() else {
-            continue;
-        };
-        let mut modules = ModuleFiles {
-            directory: parent.to_owned(),
-            implicit_dir: Some(&directory),
-            declarations: Vec::new(),
-        };
-        modules.visit_file(syntax);
-        for (path, span) in modules.declarations {
-            if let Some((child, dir)) = path.resolve(&by_path) {
-                pending.push((
-                    child,
-                    dir,
-                    if file.test_code.contains(span) {
-                        SourceTarget::Test
-                    } else {
-                        kind
-                    },
-                ));
+                walk.inferred_origins(package, path)
             }
+        });
+        for (view, (target, module)) in views.into_iter().enumerate() {
+            files.push(source.view(package, path, target, module, view, collect_identifiers));
         }
     }
-    let targets: Vec<_> = files
-        .iter()
-        .map(|file| {
-            origins
-                .get(file.path.as_path())
-                .copied()
-                .unwrap_or_else(|| {
-                    if tests.contains(&(&file.package, &file.relative_path)) {
+    files
+}
+
+fn source_target(package: &PackageInfo, target: &TargetInfo) -> SourceTarget {
+    if target.kind.iter().any(|kind| kind == "test") {
+        SourceTarget::Test
+    } else if target.kind.iter().any(|kind| kind.contains("lib")) {
+        SourceTarget::Library {
+            package: package.name.clone(),
+            name: target.name.replace('-', "_"),
+        }
+    } else {
+        SourceTarget::Binary(target.src_path.clone())
+    }
+}
+
+type Origins = BTreeSet<(SourceTarget, Vec<String>)>;
+
+#[derive(Default)]
+struct ModuleWalk<'a> {
+    origins: BTreeMap<&'a Utf8PathBuf, Origins>,
+    declared: BTreeMap<SourceTarget, BTreeSet<Vec<String>>>,
+    tests: BTreeSet<&'a Utf8PathBuf>,
+    visited_tests: BTreeSet<(&'a Utf8PathBuf, Utf8PathBuf)>,
+}
+
+struct PendingModule<'a> {
+    path: &'a Utf8PathBuf,
+    directory: Utf8PathBuf,
+    module: Vec<String>,
+    target: SourceTarget,
+    ancestors: Vec<&'a Utf8PathBuf>,
+}
+
+impl<'a> ModuleWalk<'a> {
+    fn inferred_origins(&self, package: &PackageInfo, path: &Utf8Path) -> Origins {
+        for directory in path.ancestors().skip(1) {
+            let mut roots = package
+                .targets
+                .iter()
+                .filter(|target| {
+                    target.src_path.parent() == Some(directory)
+                        && (target.is_binary()
+                            || target.kind.iter().any(|kind| kind.contains("lib")))
+                })
+                .peekable();
+            if roots.peek().is_none() {
+                continue;
+            }
+            let relative = path.strip_prefix(directory).unwrap_or(path);
+            let module = module_segments(relative.as_str());
+            let origins = roots
+                .map(|target| source_target(package, target))
+                .filter(|target| {
+                    !self
+                        .declared
+                        .get(target)
+                        .is_some_and(|names| names.contains(&module))
+                })
+                .map(|target| (target, module.clone()))
+                .collect::<Origins>();
+            if !origins.is_empty() {
+                return origins;
+            }
+            break;
+        }
+        BTreeSet::from([(
+            SourceTarget::Detached(package.name.clone()),
+            file_module_path(path.strip_prefix(&package.package_root).unwrap_or(path)),
+        )])
+    }
+
+    fn visit_target(&mut self, package: &PackageInfo, target: &TargetInfo, sources: &'a Sources) {
+        let Some((root, _)) = sources.get_key_value(&target.src_path) else {
+            return;
+        };
+        let Some(directory) = root.parent() else {
+            return;
+        };
+        let mut pending = vec![PendingModule {
+            path: root,
+            directory: directory.to_owned(),
+            module: Vec::new(),
+            target: source_target(package, target),
+            ancestors: Vec::new(),
+        }];
+        while let Some(PendingModule {
+            path,
+            directory,
+            module,
+            mut target,
+            mut ancestors,
+        }) = pending.pop()
+        {
+            if ancestors.contains(&path) {
+                continue;
+            }
+            let source = &sources[path];
+            if source.test_only {
+                target = SourceTarget::Test;
+            }
+            if target == SourceTarget::Test {
+                if !self.visited_tests.insert((path, directory.clone())) {
+                    continue;
+                }
+                self.tests.insert(&source.relative_path);
+            } else if !self
+                .origins
+                .entry(path)
+                .or_default()
+                .insert((target.clone(), module.clone()))
+            {
+                continue;
+            }
+            let (Ok(syntax), Some(parent)) = (source.syntax.as_ref(), path.parent()) else {
+                continue;
+            };
+            let mut modules = ModuleFiles {
+                directory: parent.to_owned(),
+                implicit_dir: Some(&directory),
+                module_path: module,
+                declared: self.declared.entry(target.clone()).or_default(),
+                declarations: Vec::new(),
+            };
+            modules.visit_file(syntax);
+            ancestors.push(path);
+            for (child, span, module) in modules.declarations {
+                if let Some((path, directory)) = child.resolve(sources) {
+                    let target = if source.test_code.contains(span) {
                         SourceTarget::Test
                     } else {
-                        file.target
-                    }
-                })
-        })
-        .collect();
-    for (file, target) in files.iter_mut().zip(targets) {
-        file.target = target;
+                        target.clone()
+                    };
+                    pending.push(PendingModule {
+                        path,
+                        directory,
+                        module,
+                        target,
+                        ancestors: ancestors.clone(),
+                    });
+                }
+            }
+        }
     }
 }
 
 struct ModuleFiles<'dir> {
     directory: Utf8PathBuf,
     implicit_dir: Option<&'dir Utf8Path>,
-    declarations: Vec<(ModulePath, Span)>,
+    module_path: Vec<String>,
+    declared: &'dir mut BTreeSet<Vec<String>>,
+    declarations: Vec<(ModulePath, Span, Vec<String>)>,
 }
 
 impl<'ast> Visit<'ast> for ModuleFiles<'_> {
+    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+        if !item
+            .mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "cfg_if")
+        {
+            return;
+        }
+        for token in item.mac.tokens.clone() {
+            let TokenTree::Group(branch) = token else {
+                continue;
+            };
+            if branch.delimiter() == Delimiter::Brace {
+                if let Ok(items) = syn::parse2::<syn::File>(branch.stream()) {
+                    self.visit_file(&items);
+                }
+            }
+        }
+    }
+
     fn visit_block(&mut self, block: &'ast syn::Block) {
         let implicit_dir = self.implicit_dir.take();
         syn::visit::visit_block(self, block);
@@ -124,16 +240,20 @@ impl<'ast> Visit<'ast> for ModuleFiles<'_> {
                     .join(module.ident.unraw().to_string()),
             ),
         };
+        self.module_path.push(module.ident.to_string());
+        self.declared.insert(self.module_path.clone());
         if module.content.is_none() {
-            self.declarations.push((path, module.ident.span()));
-            return;
+            self.declarations
+                .push((path, module.ident.span(), self.module_path.clone()));
+        } else {
+            let implicit_dir = self.implicit_dir.take();
+            let (ModulePath::Explicit(dir) | ModulePath::ByName(dir)) = path;
+            let parent = std::mem::replace(&mut self.directory, dir);
+            syn::visit::visit_item_mod(self, module);
+            self.directory = parent;
+            self.implicit_dir = implicit_dir;
         }
-        let implicit_dir = self.implicit_dir.take();
-        let (ModulePath::Explicit(dir) | ModulePath::ByName(dir)) = path;
-        let parent = std::mem::replace(&mut self.directory, dir);
-        syn::visit::visit_item_mod(self, module);
-        self.directory = parent;
-        self.implicit_dir = implicit_dir;
+        self.module_path.pop();
     }
 }
 
@@ -143,17 +263,16 @@ enum ModulePath {
 }
 
 impl ModulePath {
-    fn resolve<'a>(
-        self,
-        files: &BTreeMap<&Utf8Path, &'a SourceFile>,
-    ) -> Option<(&'a SourceFile, Utf8PathBuf)> {
+    fn resolve(self, files: &Sources) -> Option<(&Utf8PathBuf, Utf8PathBuf)> {
         match self {
-            Self::Explicit(path) => Some((*files.get(path.as_path())?, path.parent()?.to_owned())),
+            Self::Explicit(path) => {
+                Some((files.get_key_value(&path)?.0, path.parent()?.to_owned()))
+            }
             Self::ByName(dir) => {
-                let source = files
-                    .get(dir.with_extension("rs").as_path())
-                    .or_else(|| files.get(dir.join("mod.rs").as_path()))?;
-                Some((*source, dir))
+                let (path, _) = files
+                    .get_key_value(&dir.with_extension("rs"))
+                    .or_else(|| files.get_key_value(&dir.join("mod.rs")))?;
+                Some((path, dir))
             }
         }
     }

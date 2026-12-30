@@ -16,14 +16,14 @@ use super::known_calls::last_segment;
 use super::production_code::visit_production_code;
 use super::value::{Coverage, HandlerUse};
 
-pub(super) fn covered_handlers(
-    project: &ProjectSnapshot,
-    index: &FunctionIndex<'_>,
-) -> BTreeSet<usize> {
+pub(super) fn covered_handlers<'p>(
+    project: &'p ProjectSnapshot,
+    index: &FunctionIndex<'p>,
+) -> BTreeSet<(&'p camino::Utf8Path, LineColumn)> {
     let mut blocks = BTreeMap::<_, BTreeMap<LineColumn, usize>>::new();
     for (id, function) in index.functions.iter().enumerate() {
         blocks
-            .entry(&function.file.path)
+            .entry((&function.file.path, function.file.view))
             .or_default()
             .insert(function.block.brace_token.span.open().start(), id);
     }
@@ -35,7 +35,7 @@ pub(super) fn covered_handlers(
         if !is_test_only(&syntax.attrs) {
             let mut visitor = ReferenceVisitor {
                 index,
-                blocks: blocks.get(&file.path),
+                blocks: blocks.get(&(&file.path, file.view)),
                 caller: None,
                 references: &mut references,
             };
@@ -58,7 +58,7 @@ pub(super) fn covered_handlers(
             let Some(site) = route.handler else { continue };
             references.values.remove(&site);
             if route.coverage == Coverage::Covered {
-                covered.insert(site.handler);
+                covered.insert(index.functions[site.handler].site());
             } else {
                 references.blocked.insert(site.handler);
             }
@@ -67,7 +67,9 @@ pub(super) fn covered_handlers(
     references
         .blocked
         .extend(references.values.iter().map(|site| site.handler));
-    covered.retain(|id| !references.blocked.contains(id));
+    for id in references.blocked {
+        covered.remove(&index.functions[id].site());
+    }
     covered
 }
 

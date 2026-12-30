@@ -55,6 +55,21 @@ fn app() -> Router {
 "#;
 
 #[test]
+fn shared_handlers_need_coverage_in_each_binary_and_library() -> TestResult {
+    let covered = format!(
+        "mod api; {}",
+        ROUTER.replace("get(fetch)", "get(api::fetch)")
+    );
+    let uncovered = covered.replace(".layer(TimeoutLayer::new(LIMIT))", "");
+    let handler = HANDLER.replace("async fn", "pub async fn");
+    for (main, expected) in [(&covered, Severity::Info), (&uncovered, Severity::Warn)] {
+        let finding = scan_files(&covered, "", &[("api.rs", &handler), ("main.rs", main)])?;
+        assert_eq!(finding.severity, expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn only_the_default_severity_and_message_change() -> TestResult {
     let source = format!("{HANDLER}{ROUTER}");
     let covered = scan(&source, "AXD3003 = 'off'")?;

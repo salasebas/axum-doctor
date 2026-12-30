@@ -380,6 +380,77 @@ fn middleware_reexported_by_another_package_is_inspected() -> Result<(), Box<dyn
 }
 
 #[test]
+fn a_shared_router_uses_the_timeout_of_its_mount() -> Result<(), Box<dyn std::error::Error>> {
+    let router = r#"pub fn router() -> Router { Router::new().route("/", get(handler)) }
+        async fn handler() { load().await }"#;
+    let main = "mod api; fn main() { serve(l, api::router().layer(TimeoutLayer::new(LIMIT))); }";
+    assert_eq!(
+        findings(&[
+            ("src/lib.rs", "pub mod api;"),
+            ("src/main.rs", main),
+            ("src/api.rs", router),
+        ])?,
+        []
+    );
+    Ok(())
+}
+
+#[test]
+fn a_shared_router_can_bind_to_different_handlers() -> Result<(), Box<dyn std::error::Error>> {
+    let main = "mod api; mod handlers { pub async fn list() {} }
+        fn main() { serve(l, api::router().layer(TimeoutLayer::new(LIMIT))); }";
+    for handler in ["crate::handlers::list", "(crate::handlers::list)"] {
+        let router =
+            format!(r#"pub fn router() -> Router {{ Router::new().route("/", get({handler})) }}"#);
+        assert_eq!(
+            findings(&[
+                (
+                    "src/lib.rs",
+                    "pub mod api; mod handlers { pub async fn list() { load().await; } }"
+                ),
+                ("src/main.rs", main),
+                ("src/api.rs", &router),
+            ])?,
+            [(Severity::Warn, "src/api.rs".to_owned(), 1)]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_excluded_library_root_keeps_scanned_modules_visible() -> Result<(), Box<dyn std::error::Error>>
+{
+    let router = r#"pub fn router() -> Router { Router::new().route("/", get(handler)) }
+        async fn handler() { load().await }"#;
+    assert_eq!(
+        findings(&[
+            ("axum-doctor.toml", "[paths]\nexclude = ['src/lib.rs']"),
+            ("src/lib.rs", "pub mod api;"),
+            (
+                "src/main.rs",
+                "fn main() { serve(l, service::api::router()); }"
+            ),
+            ("src/api.rs", router),
+        ])?,
+        [(Severity::Warn, "src/api.rs".to_owned(), 1)]
+    );
+    Ok(())
+}
+
+#[test]
+fn an_alias_resolves_methods_in_the_defining_library() -> Result<(), Box<dyn std::error::Error>> {
+    let lib = "pub struct Users; pub type Alias = crate::Users;
+        impl Users { pub async fn list() { load().await; } }";
+    let main = r#"struct Users; impl Users { async fn list() {} }
+async fn main() { axum::serve(l, Router::new().route("/", get(service::Alias::list))).await; }"#;
+    assert_eq!(
+        findings(&[("src/lib.rs", lib), ("src/main.rs", main)])?,
+        [(Severity::Warn, "src/main.rs".to_owned(), 2)]
+    );
+    Ok(())
+}
+
+#[test]
 fn type_aliases_resolve_across_targets_and_packages() -> Result<(), Box<dyn std::error::Error>> {
     let aliases = "pub type Deadline = tower_http::timeout::TimeoutLayer;
         pub type AppRouter = axum::Router;";

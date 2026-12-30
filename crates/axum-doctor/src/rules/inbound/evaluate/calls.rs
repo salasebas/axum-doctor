@@ -17,7 +17,7 @@ use super::super::known_calls::{
 use super::super::value::{
     cover_routes, join_routes, wrap, Coverage, HandlerUse, Join, Layer, Route, Service, Value,
 };
-use super::super::wait::handler_wait;
+use super::super::wait::{handler_expr, handler_wait};
 use super::Evaluator;
 
 impl Evaluator<'_> {
@@ -490,15 +490,14 @@ impl Evaluator<'_> {
         layers: Layer,
     ) -> Route {
         let method = Method::handler(self.index, self.function(), &name, handler, layers.body);
-        let handler = handler.filter(|_| !name.ends_with("_service"));
+        let handler = handler
+            .filter(|_| !name.ends_with("_service"))
+            .map(handler_expr);
         let shadowed = |name: &str| self.frame.scope.iter().any(|(binding, _)| binding == name);
         let wait = handler
             .and_then(|expr| handler_wait(self.index, self.function(), expr, &name, shadowed));
         let site = handler.and_then(|expr| {
             let Expr::Path(path) = expr else { return None };
-            if !self.exposure.tracks_clients() {
-                return None;
-            }
             Some(HandlerUse {
                 caller: self.frame.function,
                 position: path_start(&path.path),

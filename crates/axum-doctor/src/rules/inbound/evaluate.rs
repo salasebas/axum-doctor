@@ -13,7 +13,7 @@ use syn::{Block, Expr, FnArg, Local, Macro, Pat, Stmt, Token};
 use super::functions::{Function, FunctionIndex};
 use super::known_calls::{describe, last_segment};
 use super::production_code::{production_arms, production_statements, visit_production_code};
-use super::value::{handed_over, Coverage, Service, Value};
+use super::value::{handed_over, Coverage, Route, Service, Value};
 
 const MAX_CALL_DEPTH: usize = 32;
 const MAX_INLINED_CALLS: usize = 10_000;
@@ -75,17 +75,21 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>, exposure: Exposure<'_>
         if let Exposure::Clients(escaped) = exposure {
             if !evaluator.called.contains(&id) || may_have_caller || escaped.contains(&id) {
                 roots.push(id);
-                collect_services(index, value, &mut |service| services.push(service));
+                collect_services(index, exposure, value, &mut |service| {
+                    services.push(service)
+                });
             }
             continue;
         }
-        collect_services(index, value, &mut |service| {
+        collect_services(index, exposure, value, &mut |service| {
             if evaluator.called.contains(&id) {
                 if function.exported || evaluator.indirect.contains(&id) {
                     factories.push((id, service));
                 }
-            } else if function.exported || may_have_caller || service.handed_over {
+            } else if may_have_caller || service.handed_over {
                 services.push(service);
+            } else if function.exported {
+                factories.push((id, service));
             }
         });
     }
@@ -114,16 +118,27 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>, exposure: Exposure<'_>
             .filter(|(root, _)| !inlined.contains(root))
             .map(|(_, service)| service),
     );
+    let mount = |id: usize, route: &Route| {
+        let (caller, start) = route.registration;
+        (
+            index.functions[id].site(),
+            index.functions[caller].site(),
+            start,
+            route
+                .handler
+                .map(|site| index.functions[site.handler].site()),
+        )
+    };
     let mounted = services
         .iter()
         .chain(factories.iter().map(|(_, service)| service))
         .flat_map(|service| &service.routes)
-        .flat_map(|route| route.factories.iter().map(|id| (*id, route.registration)))
+        .flat_map(|route| route.factories.iter().map(|id| mount(*id, route)))
         .collect::<BTreeSet<_>>();
     for (id, mut service) in factories {
         service
             .routes
-            .retain(|route| !mounted.contains(&(id, route.registration)));
+            .retain(|route| !mounted.contains(&mount(id, route)));
         if !service.routes.is_empty() {
             services.push(service);
         }
@@ -131,10 +146,15 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>, exposure: Exposure<'_>
     services
 }
 
-fn collect_services(index: &FunctionIndex<'_>, value: Value, emit: &mut impl FnMut(Service)) {
+fn collect_services(
+    index: &FunctionIndex<'_>,
+    exposure: Exposure<'_>,
+    value: Value,
+    emit: &mut impl FnMut(Service),
+) {
     match value {
         Value::Service(service) if !service.routes.is_empty() => emit(service),
-        Value::MethodRouter(routes) => {
+        Value::MethodRouter(routes) if exposure.tracks_clients() => {
             if let Some((site, span)) = routes
                 .iter()
                 .find_map(|route| Some((route.handler?, route.span.clone())))
@@ -149,7 +169,7 @@ fn collect_services(index: &FunctionIndex<'_>, value: Value, emit: &mut impl FnM
         }
         Value::Tuple(values) => {
             for value in values {
-                collect_services(index, value, emit);
+                collect_services(index, exposure, value, emit);
             }
         }
         _ => {}
@@ -346,7 +366,7 @@ impl<'p> Evaluator<'p> {
     }
 
     fn discard(&mut self, value: Value) {
-        collect_services(self.index, value, &mut |service| {
+        collect_services(self.index, self.exposure, value, &mut |service| {
             if service.handed_over {
                 self.exposed.push((self.frame.entry_function, service));
             }
@@ -354,7 +374,7 @@ impl<'p> Evaluator<'p> {
     }
 
     fn expose(&mut self, value: Value) {
-        collect_services(self.index, value, &mut |service| {
+        collect_services(self.index, self.exposure, value, &mut |service| {
             self.exposed.push((self.frame.entry_function, service));
         });
     }

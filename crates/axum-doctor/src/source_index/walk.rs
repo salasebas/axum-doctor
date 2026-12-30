@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -9,8 +10,9 @@ use crate::model::{PackageInfo, SourceIndex};
 use crate::path_filter::PathFilter;
 use crate::{DoctorError, DoctorResult};
 
-use super::facts::read_source_views;
+use super::facts::read_source;
 use super::overlay::{SourceBoundary, SourceOverlay};
+use super::production::source_views;
 use super::suppressions::parse_suppressions;
 
 pub(super) fn scan_package(
@@ -77,24 +79,24 @@ pub(super) fn scan_package(
         edited.insert(source.real_path, source.overlay);
     }
 
-    let collect_identifiers = cfg!(feature = "unstable-api") || config.rule_enabled("AXD9001");
+    let mut parsed = BTreeMap::new();
     for (real_path, paths) in sources {
-        let overlay = edited.remove(&real_path);
-        let views = read_source_views(
+        let source = Rc::new(read_source(
             package,
             &config.origin.workspace_root,
             &real_path,
-            paths,
-            overlay,
-            collect_identifiers,
-        )?;
-        if let Some(file) = views.first() {
-            index
-                .suppressions
-                .extend(parse_suppressions(&file.relative_path, &file.text));
+            edited.remove(&real_path),
+        )?);
+        index
+            .suppressions
+            .extend(parse_suppressions(&source.relative_path, &source.text));
+        for path in paths {
+            parsed.insert(path, Rc::clone(&source));
         }
-        index.files.extend(views);
     }
-
+    let collect_identifiers = cfg!(feature = "unstable-api") || config.rule_enabled("AXD9001");
+    index
+        .files
+        .extend(source_views(package, &parsed, collect_identifiers));
     Ok(())
 }
