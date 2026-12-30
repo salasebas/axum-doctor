@@ -2,6 +2,7 @@ mod lockfile;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
+use std::{panic, thread};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use cargo_metadata::{Metadata, MetadataCommand, Node, Package, PackageId};
@@ -46,7 +47,42 @@ impl Discovery {
 
     /// Reads the workspace from `Cargo.lock` when it answers for Cargo's resolver.
     pub(crate) fn workspace(&self) -> DoctorResult<WorkspaceInfo> {
-        let Some(axum_versions) = lockfile::axum_versions(&self.members) else {
+        self.verify_workspace(lockfile::axum_versions(&self.members).as_ref())
+    }
+
+    pub(crate) fn analyze_workspace<T>(
+        &self,
+        analyze: impl Fn(WorkspaceInfo) -> DoctorResult<T>,
+    ) -> DoctorResult<T> {
+        let versions = lockfile::axum_versions(&self.members);
+        let verify = || self.verify_workspace(versions.as_ref());
+        let Some(versions) = versions.as_ref().filter(|_| self.options.locked) else {
+            return analyze(verify()?);
+        };
+        let Ok(candidate) = self.workspace_info(&self.members, versions) else {
+            return analyze(verify()?);
+        };
+        thread::scope(|scope| {
+            let Ok(verification) = thread::Builder::new().spawn_scoped(scope, verify) else {
+                return analyze(verify()?);
+            };
+            let result = analyze(candidate.clone());
+            let verified = verification
+                .join()
+                .unwrap_or_else(|payload| panic::resume_unwind(payload))?;
+            if verified == candidate {
+                result
+            } else {
+                analyze(verified)
+            }
+        })
+    }
+
+    fn verify_workspace(
+        &self,
+        versions: Option<&BTreeMap<String, Version>>,
+    ) -> DoctorResult<WorkspaceInfo> {
+        let Some(axum_versions) = versions else {
             return Ok(self.resolved()?.0);
         };
         if self.options.locked {
@@ -61,7 +97,7 @@ impl Discovery {
                 return Ok(self.resolved()?.0);
             }
         }
-        self.workspace_info(&self.members, &axum_versions)
+        self.workspace_info(&self.members, axum_versions)
     }
 
     /// Resolves the dependency graph with Cargo, which can access the network.
