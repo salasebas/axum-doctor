@@ -1,4 +1,5 @@
 use proc_macro2::Span;
+use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
@@ -9,6 +10,7 @@ use crate::route_index::route_path_literal;
 
 use super::super::body::{Method, Policy};
 use super::super::deadline::{closure_coverage, function_coverage};
+use super::super::functions::CallTarget;
 use super::super::known_calls::{
     describe, keeps_receiver, known_call, last_segment, registers_method, segments, KnownCall,
 };
@@ -27,19 +29,14 @@ impl Evaluator<'_> {
         };
         let caller = self.function();
         let path = self.index.canonical_path(caller, &function.path);
+        let target = self.call_target(&function.path);
+        if matches!(target, CallTarget::Ambiguous) {
+            let args = self.arguments(&call.args);
+            self.indirect_call(&function.path);
+            return self.hand_over(args, "an ambiguous call");
+        }
         let known = known_call(&path);
-        let target = if !self.exposure.tracks_clients() {
-            self.index.resolve(caller, &function.path)
-        } else if function
-            .path
-            .get_ident()
-            .is_some_and(|name| self.frame.scope.iter().any(|(binding, _)| name == binding))
-        {
-            None
-        } else {
-            self.index.client_target(caller, &function.path)
-        };
-        if let Some(id) = target {
+        if let CallTarget::Local(id) = target {
             let mut args = self.arguments(&call.args);
             if self.index.functions[id].signature.receiver().is_some() && !args.is_empty() {
                 args.remove(0);
@@ -118,6 +115,25 @@ impl Evaluator<'_> {
         }
     }
 
+    fn call_target(&self, path: &syn::Path) -> CallTarget {
+        if !self.exposure.tracks_clients() {
+            return self
+                .index
+                .resolve(self.function(), path)
+                .map_or(CallTarget::Unindexed, CallTarget::Local);
+        }
+        if path.get_ident().is_some_and(|name| {
+            let name = name.unraw();
+            self.frame
+                .scope
+                .iter()
+                .any(|(binding, _)| name == binding.trim_start_matches("r#"))
+        }) {
+            return CallTarget::Ambiguous;
+        }
+        self.index.client_target(self.function(), path)
+    }
+
     fn arguments(&mut self, args: &Punctuated<Expr, Token![,]>) -> Vec<Value> {
         args.iter().map(|arg| self.eval(arg)).collect()
     }
@@ -133,7 +149,7 @@ impl Evaluator<'_> {
     fn middleware(&self, function: Option<&Expr>) -> Value {
         let coverage = match function {
             Some(Expr::Closure(closure)) => closure_coverage(self.index, self.function(), closure),
-            Some(Expr::Path(path)) => match self.index.resolve(self.function(), &path.path) {
+            Some(Expr::Path(path)) => match self.call_target(&path.path).local() {
                 Some(id) => function_coverage(self.index, id),
                 None => Coverage::Unresolved(format!("`{}`", segments(&path.path).join("::"))),
             },
@@ -479,18 +495,13 @@ impl Evaluator<'_> {
             .and_then(|expr| handler_wait(self.index, self.function(), expr, &name, shadowed));
         let site = handler.and_then(|expr| {
             let Expr::Path(path) = expr else { return None };
-            if !self.exposure.tracks_clients()
-                || path
-                    .path
-                    .get_ident()
-                    .is_some_and(|id| shadowed(&id.to_string()))
-            {
+            if !self.exposure.tracks_clients() {
                 return None;
             }
             Some(HandlerUse {
                 caller: self.frame.function,
                 position: path.path.span().start(),
-                handler: self.index.client_target(self.function(), &path.path)?,
+                handler: self.call_target(&path.path).local()?,
             })
         });
         Route {

@@ -263,6 +263,47 @@ fn a_worker_can_import_the_handler_over_a_module_function() -> TestResult {
 }
 
 #[test]
+fn ambiguous_calls_cannot_prove_timeout_coverage() -> TestResult {
+    for (items, setup, layer) in [
+        (
+            "struct TimeoutLayer; impl TimeoutLayer { fn new(d: Duration) -> Self { log(d); TimeoutLayer } }",
+            "use std::time::*;",
+            "TimeoutLayer::new(LIMIT)",
+        ),
+        (
+            "fn option_layer(t: T) -> Noop { drop(t); Noop }",
+            "use std::time::*;",
+            "option_layer(TimeoutLayer::new(LIMIT))",
+        ),
+        (
+            "fn get(h: H) -> MethodRouter { spawn(h); axum::routing::get(ok) }",
+            "use std::time::*;",
+            "TimeoutLayer::new(LIMIT)",
+        ),
+        ("", "let get = |h| custom(h);", "TimeoutLayer::new(LIMIT)"),
+        ("", "let r#get = |h| custom(h);", "TimeoutLayer::new(LIMIT)"),
+    ] {
+        let router = ROUTER
+            .replace("get(fetch)", "get(crate::fetch)")
+            .replace("Router::new()", &format!("{setup} Router::new()"))
+            .replace("TimeoutLayer::new(LIMIT)", layer);
+        let source = format!("{HANDLER}{items}{router}");
+        assert_eq!(scan(&source, "")?.severity, Severity::Warn, "{source}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_worker_can_reexport_the_handler_in_a_local_module() -> TestResult {
+    let source = format!(
+        "{HANDLER}{ROUTER} mod jobs {{ pub async fn fetch() {{}} }}
+        async fn worker() {{ mod jobs {{ pub use crate::fetch; }} jobs::fetch().await; }}"
+    );
+    assert_eq!(scan(&source, "")?.severity, Severity::Warn);
+    Ok(())
+}
+
+#[test]
 fn direct_calls_to_local_router_functions_forward_the_layer() -> TestResult {
     let source = format!(
         r#"{HANDLER}

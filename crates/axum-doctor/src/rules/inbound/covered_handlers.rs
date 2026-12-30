@@ -98,7 +98,7 @@ impl ReferenceVisitor<'_> {
             return;
         };
         let function = &self.index.functions[caller];
-        let Some(handler) = self.index.client_target(function, path) else {
+        let Some(handler) = self.index.client_target(function, path).local() else {
             self.references.unknown.insert(plain.to_owned());
             return;
         };
