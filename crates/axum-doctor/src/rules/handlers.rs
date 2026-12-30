@@ -3,6 +3,7 @@ use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 use web_doctor_core::rust_rules::{reqwest_client_without_timeout, HandlerRule};
 
 use super::helpers::{handler_body_diagnostics, handler_body_rule, source_file_scan_rule};
+use super::inbound::classify_clients;
 
 pub(crate) const PANIC_IN_HANDLER: &str = "AXD8004";
 
@@ -73,13 +74,17 @@ pub(super) fn check_reqwest_client_without_timeout(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    context
+    let mut findings = context
         .project
         .source_index
         .production_files()
         .filter_map(SourceFile::parsed_source)
         .flat_map(|(file, syntax)| reqwest_client_without_timeout::check(metadata, file, syntax))
-        .collect()
+        .collect::<Vec<_>>();
+    if !findings.is_empty() {
+        classify_clients(context.project, &mut findings);
+    }
+    findings
 }
 
 pub(super) fn check_unwrap_inside_handler(

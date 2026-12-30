@@ -1,4 +1,6 @@
 mod body;
+mod bounded_clients;
+mod covered_handlers;
 mod deadline;
 mod evaluate;
 mod exports;
@@ -12,13 +14,14 @@ use std::collections::BTreeMap;
 
 use crate::model::{ProjectSnapshot, SourceSpan};
 
+pub(super) use bounded_clients::classify_clients;
 pub(super) use value::{Coverage, Service};
 pub(super) use wait::Wait;
 
 pub(super) fn inbound_services(project: &ProjectSnapshot) -> Vec<Service> {
     let index = functions::FunctionIndex::new(project);
     let mut services = BTreeMap::<(String, String, usize, usize), Service>::new();
-    for service in evaluate::exposed_services(&index) {
+    for service in evaluate::exposed_services(&index, evaluate::Exposure::Inbound) {
         let SourceSpan { file, line, column } = &service.span;
         let key = (service.package.clone(), file.to_string(), *line, *column);
         if let Some(known) = services.get_mut(&key) {
