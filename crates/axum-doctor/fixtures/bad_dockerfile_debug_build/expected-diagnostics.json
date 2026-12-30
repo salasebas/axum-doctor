@@ -1,13 +1,21 @@
 {
   "version": 1,
   "expect": [
+    { "id": "AXD0001", "severity": "info" },
     {
       "id": "AXD11003",
       "severity": "warn",
       "file_suffix": "Dockerfile",
       "line": 2,
       "message_contains": "debug cargo build"
-    }
+    },
+    { "id": "AXD11003", "line": 13 },
+    { "id": "AXD11003", "line": 14 },
+    { "id": "AXD11003", "line": 15 },
+    { "id": "AXD11003", "line": 17 },
+    { "id": "AXD11003", "line": 21 },
+    { "id": "AXD11003", "line": 22 },
+    { "id": "AXD11003", "line": 26 }
   ],
-  "allow_extra_diagnostics": true
+  "allow_extra_diagnostics": false
 }
