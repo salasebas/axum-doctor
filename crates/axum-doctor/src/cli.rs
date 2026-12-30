@@ -6,7 +6,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use web_doctor_core::Tool;
 
-use crate::baseline::{read_baseline, write_baseline, write_baseline_file};
+use crate::baseline::{write_baseline, write_baseline_file};
 use crate::config::{default_config_toml, DoctorConfig, IncludeBase, RuleSeverity};
 use crate::model::{AxumDoctor, Confidence, FailOn, OutputFormat, Profile, ProjectSnapshot};
 use crate::output::{
@@ -15,7 +15,8 @@ use crate::output::{
 };
 use crate::rules::{built_in_rules, retired_rule};
 use crate::runner::{
-    build_snapshot_with_warnings, run_for_baseline, run_with_config, unparsed_files, CheckOptions,
+    build_snapshot_with_warnings, run_against_baseline, run_for_baseline, run_with_config,
+    unparsed_files, CheckOptions,
 };
 use crate::workspace::{discover_workspace, DiscoverOptions};
 use crate::{DoctorError, DoctorResult};
@@ -560,9 +561,7 @@ fn run_baseline(args: BaselineArgs) -> DoctorResult<ExitCode> {
 
 fn run_baseline_check(scan: ScanArgs, output: Utf8PathBuf) -> DoctorResult<ExitCode> {
     let check_options = check_options_from_scan_args(scan, None, None);
-    let output = resolve_baseline_path_from_options(&output, &check_options)?;
-    let baseline = read_baseline(&output)?;
-    let run = run_for_baseline(&check_options, warn_retired_rule)?;
+    let (output, baseline, run) = run_against_baseline(&check_options, &output, warn_retired_rule)?;
     let stale = baseline.stale_count(&run.report.diagnostics, &run.config.rule_settings());
     if stale == 0 {
         println!("baseline {output} is fresh");
@@ -575,9 +574,8 @@ fn run_baseline_check(scan: ScanArgs, output: Utf8PathBuf) -> DoctorResult<ExitC
 
 fn run_baseline_prune(scan: ScanArgs, output: Utf8PathBuf) -> DoctorResult<ExitCode> {
     let check_options = check_options_from_scan_args(scan, None, None);
-    let output = resolve_baseline_path_from_options(&output, &check_options)?;
-    let mut baseline = read_baseline(&output)?;
-    let run = run_for_baseline(&check_options, warn_retired_rule)?;
+    let (output, mut baseline, run) =
+        run_against_baseline(&check_options, &output, warn_retired_rule)?;
     let removed = baseline.prune(&run.report.diagnostics, &run.config.rule_settings());
     if removed > 0 {
         write_baseline_file(&output, &baseline)?;
@@ -592,27 +590,6 @@ fn resolve_baseline_path(path: &Utf8Path, workspace_root: &Utf8Path) -> Utf8Path
     } else {
         workspace_root.join(path)
     }
-}
-
-fn resolve_baseline_path_from_options(
-    path: &Utf8Path,
-    options: &CheckOptions,
-) -> DoctorResult<Utf8PathBuf> {
-    if path.is_absolute() {
-        return Ok(path.to_path_buf());
-    }
-
-    let discover_options = DiscoverOptions {
-        manifest_path: options.manifest_path.clone(),
-        package: options.package.clone(),
-        workspace: options.workspace,
-        all: options.all,
-        exclude: options.exclude.clone(),
-        locked: options.locked,
-        offline: options.offline,
-    };
-    let (workspace, _) = discover_workspace(&discover_options)?;
-    Ok(workspace.root.join(path))
 }
 
 fn run_inspect(args: InspectArgs) -> DoctorResult<ExitCode> {
