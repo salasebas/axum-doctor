@@ -148,64 +148,91 @@ pub(super) fn handler_body_diagnostics(
 
 pub(super) fn active_cors_credentials_wildcard(file: &SourceFile) -> Option<SourceRange> {
     let parsed = file.parsed()?;
-    let mut collector = CorsCredentialsCollector {
-        file,
-        credentials_range: None,
-        wildcard_origin: false,
-    };
+    let mut collector = CorsCredentialsCollector { file, first: None };
     collector.visit_file(parsed);
-    collector
-        .wildcard_origin
-        .then_some(collector.credentials_range)
-        .flatten()
+    collector.first.map(|call| credentials_range(file, call))
 }
 
 struct CorsCredentialsCollector<'a> {
     file: &'a SourceFile,
-    credentials_range: Option<SourceRange>,
+    first: Option<&'a ExprMethodCall>,
+}
+
+struct CorsPolicy<'a> {
     wildcard_origin: bool,
+    credentials: Option<&'a ExprMethodCall>,
 }
 
-impl<'ast> Visit<'ast> for CorsCredentialsCollector<'_> {
-    fn visit_expr_call(&mut self, call: &'ast ExprCall) {
-        if self.file.test_code.contains(call.paren_token.span.open()) {
-            return;
-        }
-        if is_cors_permissive_call(call) {
-            self.wildcard_origin = true;
-        }
-        syn::visit::visit_expr_call(self, call);
-    }
-
+impl<'ast> Visit<'ast> for CorsCredentialsCollector<'ast> {
     fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
-        if self.file.test_code.contains(call.method.span()) {
+        let Some(CorsPolicy {
+            wildcard_origin: true,
+            credentials: Some(credentials),
+        }) = self.visit_chain(call)
+        else {
             return;
-        }
-        let mut args = production_args(&call.args, &self.file.test_code);
-        if call.method == "allow_origin" && args.any(is_any_expression) {
-            self.wildcard_origin = true;
-        }
-        if call.method == "allow_credentials"
-            && args.next().is_some_and(is_true)
-            && args.next().is_none()
-            && self.credentials_range.is_none()
+        };
+        if self
+            .first
+            .is_none_or(|first| credentials.method.span().start() < first.method.span().start())
         {
-            self.credentials_range = Some(credentials_range(self.file, call));
+            self.first = Some(credentials);
         }
-        syn::visit::visit_expr_method_call(self, call);
     }
 }
 
-fn is_cors_permissive_call(call: &ExprCall) -> bool {
+impl<'ast> CorsCredentialsCollector<'ast> {
+    fn visit_chain(&mut self, call: &'ast ExprMethodCall) -> Option<CorsPolicy<'ast>> {
+        if self.file.test_code.contains(call.method.span()) {
+            return None;
+        }
+        let policy = match ungrouped_expression(&call.receiver) {
+            Expr::MethodCall(receiver) => self.visit_chain(receiver),
+            Expr::Call(root) => {
+                if self.file.test_code.contains(root.paren_token.span.open()) {
+                    return None;
+                }
+                self.visit_expr_call(root);
+                cors_constructor(root)
+            }
+            receiver => {
+                self.visit_expr(receiver);
+                None
+            }
+        };
+        for arg in production_args(&call.args, &self.file.test_code) {
+            self.visit_expr(arg);
+        }
+        let mut policy = policy?;
+        let mut args = production_args(&call.args, &self.file.test_code);
+        let arg = args.next().filter(|_| args.next().is_none());
+        if call.method == "allow_origin" {
+            policy.wildcard_origin = arg.is_some_and(is_any_expression);
+        } else if call.method == "allow_credentials" {
+            policy.credentials = arg.is_some_and(is_true).then_some(call);
+        }
+        Some(policy)
+    }
+}
+
+fn cors_constructor(call: &ExprCall) -> Option<CorsPolicy<'_>> {
     let Expr::Path(path) = call.func.as_ref() else {
-        return false;
+        return None;
     };
     let mut segments = path.path.segments.iter().rev();
-    matches!(
-        (segments.next(), segments.next()),
-        (Some(method), Some(type_name))
-            if method.ident == "permissive" && type_name.ident == "CorsLayer"
-    )
+    let method = &segments.next()?.ident;
+    if segments.next()?.ident != "CorsLayer" {
+        return None;
+    }
+    let wildcard_origin = match method.to_string().as_str() {
+        "permissive" => true,
+        "new" | "default" | "very_permissive" => false,
+        _ => return None,
+    };
+    Some(CorsPolicy {
+        wildcard_origin,
+        credentials: None,
+    })
 }
 
 fn is_any_expression(expression: &Expr) -> bool {
