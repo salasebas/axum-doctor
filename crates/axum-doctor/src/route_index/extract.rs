@@ -201,7 +201,20 @@ impl FunctionRouteAnalyzer<'_, '_> {
         let Some(name) = router_binding(&local.pat, &init.expr) else {
             return;
         };
-        let Some(mut summary) = self.router_from_expr(&init.expr) else {
+        self.bind_router(name, &init.expr);
+    }
+
+    fn bind_router(&mut self, name: String, value: &Expr) {
+        let (receiver, calls) = method_chain(value);
+        if self.env.contains_key(&name) && expr_path_ident(receiver).as_ref() == Some(&name) {
+            let operations = self.router_operations(calls);
+            if let Some(summary) = self.env.get_mut(&name) {
+                summary.operations.extend(operations);
+            }
+            return;
+        }
+
+        let Some(mut summary) = self.router_from_expr(value) else {
             return;
         };
         summary.label = Some(name.clone());
@@ -213,11 +226,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
             let Some(name) = expr_path_ident(&assign.left) else {
                 return;
             };
-            let Some(mut summary) = self.router_from_expr(&assign.right) else {
-                return;
-            };
-            summary.label = Some(name.clone());
-            self.env.insert(name, summary);
+            self.bind_router(name, &assign.right);
             return;
         }
 
@@ -262,21 +271,14 @@ impl FunctionRouteAnalyzer<'_, '_> {
             }
             Expr::Call(call) => self.router_from_function_call(call),
             Expr::MethodCall(_) => {
-                let mut receiver = expr;
-                let mut calls = Vec::new();
-                while let Expr::MethodCall(call) = receiver {
-                    calls.push(call);
-                    receiver = &call.receiver;
-                }
+                let (receiver, calls) = method_chain(expr);
                 let mut summary = self.router_from_expr(receiver).or_else(|| {
                     calls
                         .iter()
                         .any(|call| registers_routes_macro(call, self.file))
                         .then(|| self.new_router_summary(receiver.span(), Confidence::Low))
                 })?;
-                for call in calls.into_iter().rev() {
-                    self.append_method_call(&mut summary, call);
-                }
+                summary.operations.extend(self.router_operations(calls));
                 Some(summary)
             }
             Expr::Path(path) => self.router_from_path(path),
@@ -335,27 +337,43 @@ impl FunctionRouteAnalyzer<'_, '_> {
         }
     }
 
-    fn append_method_call(&mut self, summary: &mut RouterSummary, method_call: &ExprMethodCall) {
+    fn router_operations(&mut self, calls: Vec<&ExprMethodCall>) -> Vec<RouterOperation> {
+        let mut operations = Vec::new();
+        for call in calls.into_iter().rev() {
+            self.append_method_call(&mut operations, call);
+        }
+        operations
+    }
+
+    fn append_method_call(
+        &mut self,
+        operations: &mut Vec<RouterOperation>,
+        method_call: &ExprMethodCall,
+    ) {
         if method_call.method == "route" || method_call.method == "routes" {
-            self.append_route_call(summary, method_call);
+            self.append_route_call(operations, method_call);
         } else if method_call.method == "route_service" || method_call.method == "nest_service" {
-            summary.operations.push(RouterOperation::Service);
+            operations.push(RouterOperation::Service);
         } else if method_call.method == "nest" {
-            self.append_nest_call(summary, method_call);
+            self.append_nest_call(operations, method_call);
         } else if method_call.method == "merge" {
-            self.append_merge_call(summary, method_call);
+            self.append_merge_call(operations, method_call);
         } else if method_call.method == "fallback" {
-            self.append_fallback_call(summary, method_call);
+            self.append_fallback_call(operations, method_call);
         } else if method_call.method == "layer" {
-            self.append_router_layer_call(summary, method_call);
+            self.append_router_layer_call(operations, method_call);
         } else if method_call.method == "route_layer" {
-            self.append_route_layer_call(summary, method_call);
+            self.append_route_layer_call(operations, method_call);
         } else if method_call.method == "with_state" {
-            self.append_state_call(summary, method_call);
+            self.append_state_call(operations, method_call);
         }
     }
 
-    fn append_route_call(&self, summary: &mut RouterSummary, method_call: &ExprMethodCall) {
+    fn append_route_call(
+        &self,
+        operations: &mut Vec<RouterOperation>,
+        method_call: &ExprMethodCall,
+    ) {
         let mut args = production_args(&method_call.args, &self.file.test_code);
         let Some(first) = args.next() else {
             return;
@@ -372,24 +390,20 @@ impl FunctionRouteAnalyzer<'_, '_> {
             })
         };
         if method_call.method == "routes" {
-            summary
-                .operations
-                .push(unresolved(UnresolvedRouteReferenceKind::Routes, first));
+            operations.push(unresolved(UnresolvedRouteReferenceKind::Routes, first));
             return;
         }
         let Some(method_router) = args.next() else {
             return;
         };
         let Some(path) = route_path_literal(first) else {
-            summary
-                .operations
-                .push(unresolved(UnresolvedRouteReferenceKind::Route, first));
+            operations.push(unresolved(UnresolvedRouteReferenceKind::Route, first));
             return;
         };
         let mut method_calls =
             method_router_calls(method_router, &self.scope, self.config, self.file);
         if method_calls.is_empty() {
-            summary.operations.push(unresolved(
+            operations.push(unresolved(
                 UnresolvedRouteReferenceKind::Route,
                 method_router,
             ));
@@ -404,16 +418,18 @@ impl FunctionRouteAnalyzer<'_, '_> {
             left.method == right.method && left.handler_path() == right.handler_path()
         });
 
-        summary
-            .operations
-            .push(RouterOperation::Route(Rc::new(RouteCall {
-                path,
-                methods: method_calls,
-                span,
-            })));
+        operations.push(RouterOperation::Route(Rc::new(RouteCall {
+            path,
+            methods: method_calls,
+            span,
+        })));
     }
 
-    fn append_nest_call(&mut self, summary: &mut RouterSummary, method_call: &ExprMethodCall) {
+    fn append_nest_call(
+        &mut self,
+        operations: &mut Vec<RouterOperation>,
+        method_call: &ExprMethodCall,
+    ) {
         let mut args = production_args(&method_call.args, &self.file.test_code);
         let Some(prefix_expr) = args.next() else {
             return;
@@ -424,25 +440,27 @@ impl FunctionRouteAnalyzer<'_, '_> {
         let span = method_span(self.file, method_call);
         let reference = expr_reference(router_expr, self.file);
         let Some(prefix) = route_path_literal(prefix_expr) else {
-            summary
-                .operations
-                .push(RouterOperation::Unresolved(UnresolvedCall {
-                    kind: UnresolvedRouteReferenceKind::Nest,
-                    reference,
-                    span,
-                }));
+            operations.push(RouterOperation::Unresolved(UnresolvedCall {
+                kind: UnresolvedRouteReferenceKind::Nest,
+                reference,
+                span,
+            }));
             return;
         };
 
         let router = self.router_reference(router_expr, reference, span.clone());
-        summary.operations.push(RouterOperation::Nest(NestCall {
+        operations.push(RouterOperation::Nest(NestCall {
             prefix,
             router,
             span,
         }));
     }
 
-    fn append_merge_call(&mut self, summary: &mut RouterSummary, method_call: &ExprMethodCall) {
+    fn append_merge_call(
+        &mut self,
+        operations: &mut Vec<RouterOperation>,
+        method_call: &ExprMethodCall,
+    ) {
         let Some(router_expr) = production_args(&method_call.args, &self.file.test_code).next()
         else {
             return;
@@ -450,45 +468,45 @@ impl FunctionRouteAnalyzer<'_, '_> {
         let span = method_span(self.file, method_call);
         let reference = expr_reference(router_expr, self.file);
         let router = self.router_reference(router_expr, reference, span.clone());
-        summary
-            .operations
-            .push(RouterOperation::Merge(MergeCall { router, span }));
+        operations.push(RouterOperation::Merge(MergeCall { router, span }));
     }
 
-    fn append_fallback_call(&mut self, summary: &mut RouterSummary, method_call: &ExprMethodCall) {
+    fn append_fallback_call(
+        &mut self,
+        operations: &mut Vec<RouterOperation>,
+        method_call: &ExprMethodCall,
+    ) {
         let span = method_span(self.file, method_call);
         let handler = production_args(&method_call.args, &self.file.test_code)
             .next()
             .and_then(|expr| HandlerReference::from_expr(expr, &self.scope));
-        summary
-            .operations
-            .push(RouterOperation::Fallback(FallbackCall { handler, span }));
+        operations.push(RouterOperation::Fallback(FallbackCall { handler, span }));
     }
 
     fn append_router_layer_call(
         &mut self,
-        summary: &mut RouterSummary,
+        operations: &mut Vec<RouterOperation>,
         method_call: &ExprMethodCall,
     ) {
         let Some(layer_expr) = production_args(&method_call.args, &self.file.test_code).next()
         else {
             return;
         };
-        summary.operations.push(RouterOperation::RouterLayer(
+        operations.push(RouterOperation::RouterLayer(
             self.layer_call(layer_expr, method_call),
         ));
     }
 
     fn append_route_layer_call(
         &mut self,
-        summary: &mut RouterSummary,
+        operations: &mut Vec<RouterOperation>,
         method_call: &ExprMethodCall,
     ) {
         let Some(layer_expr) = production_args(&method_call.args, &self.file.test_code).next()
         else {
             return;
         };
-        summary.operations.push(RouterOperation::RouteLayer(
+        operations.push(RouterOperation::RouteLayer(
             self.layer_call(layer_expr, method_call),
         ));
     }
@@ -501,12 +519,16 @@ impl FunctionRouteAnalyzer<'_, '_> {
         }
     }
 
-    fn append_state_call(&mut self, summary: &mut RouterSummary, method_call: &ExprMethodCall) {
+    fn append_state_call(
+        &mut self,
+        operations: &mut Vec<RouterOperation>,
+        method_call: &ExprMethodCall,
+    ) {
         let Some(state_expr) = production_args(&method_call.args, &self.file.test_code).next()
         else {
             return;
         };
-        summary.operations.push(RouterOperation::State(StateCall {
+        operations.push(RouterOperation::State(StateCall {
             state: expr_reference(state_expr, self.file),
             span: method_span(self.file, method_call),
         }));
@@ -536,4 +558,13 @@ impl FunctionRouteAnalyzer<'_, '_> {
             confidence,
         }
     }
+}
+
+fn method_chain(mut expr: &Expr) -> (&Expr, Vec<&ExprMethodCall>) {
+    let mut calls = Vec::new();
+    while let Expr::MethodCall(call) = expr {
+        calls.push(call);
+        expr = &call.receiver;
+    }
+    (expr, calls)
 }
