@@ -417,11 +417,12 @@ fn exceeds_max_warnings(warnings: usize, max_warnings: Option<usize>) -> bool {
 }
 
 fn run_init(args: InitArgs, subcommand: &str) -> DoctorResult<ExitCode> {
-    let workspace = discover_workspace(DiscoverOptions::default())?;
+    let discovery = crate::workspace::Discovery::new(DiscoverOptions::default())?;
+    let root = discovery.root();
     let path = match args.config {
         Some(path) => path,
-        None => crate::config::find_config_path(&workspace.root, None)?
-            .unwrap_or_else(|| workspace.root.join(format!("{subcommand}.toml"))),
+        None => crate::config::find_config_path(root, None)?
+            .unwrap_or_else(|| root.join(format!("{subcommand}.toml"))),
     };
     if path.exists() && !args.yes {
         return Err(DoctorError::Cli {
@@ -436,9 +437,7 @@ fn run_init(args: InitArgs, subcommand: &str) -> DoctorResult<ExitCode> {
     })?;
     println!("wrote {path}");
     if args.github_action {
-        let workflow = workspace
-            .root
-            .join(format!(".github/workflows/{subcommand}.yml"));
+        let workflow = root.join(format!(".github/workflows/{subcommand}.yml"));
         if workflow.exists() && !args.yes {
             return Err(DoctorError::Cli {
                 message: format!("workflow `{workflow}` already exists; pass --yes to overwrite"),

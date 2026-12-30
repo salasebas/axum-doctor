@@ -368,10 +368,37 @@ fn init_generates_web_doctor_config_and_workflow() -> TestResult {
         .assert()
         .success();
     assert!(project.path().join("web-doctor.toml").is_file());
+    assert!(!project.path().join("Cargo.lock").exists());
     let workflow = fs::read_to_string(project.path().join(".github/workflows/web-doctor.yml"))?;
     assert!(workflow.contains("cargo install web-doctor --locked"));
     assert!(workflow.contains("cargo web-doctor check --profile ci"));
     assert!(workflow.contains("sarif_file: web-doctor.sarif"));
+    Ok(())
+}
+
+#[test]
+fn init_from_member_writes_to_workspace_root_without_resolving_dependencies() -> TestResult {
+    let project = tempfile::tempdir()?;
+    let root = project.path();
+    let member = root.join("app");
+    fs::create_dir_all(member.join("src"))?;
+    fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = ['app']\n")?;
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = 'app'\nversion = '0.1.0'\n[dependencies]\naxum = '0.8'\n",
+    )?;
+    fs::write(member.join("src/lib.rs"), "")?;
+
+    cargo_bin_cmd!("cargo-web-doctor")
+        .current_dir(member)
+        .env("CARGO_HOME", root.join("empty-home"))
+        .env("CARGO_NET_OFFLINE", "true")
+        .args(["init", "--github-action"])
+        .assert()
+        .success();
+    assert!(root.join("web-doctor.toml").is_file());
+    assert!(root.join(".github/workflows/web-doctor.yml").is_file());
+    assert!(!root.join("Cargo.lock").exists());
     Ok(())
 }
 
