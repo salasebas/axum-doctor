@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use ignore::WalkBuilder;
@@ -24,18 +25,24 @@ pub(super) fn scan_package(
         IncludeBase::Package => &package.package_root,
         IncludeBase::Workspace => &config.origin.workspace_root,
     };
-    let filter = PathFilter::new(
+    let filter = Arc::new(PathFilter::new(
         include_root,
         &config.origin.workspace_root,
         &config.paths.include,
         &config.paths.exclude,
-    )?;
+    )?);
     let is_scanned = |path: &Utf8Path| path.extension() == Some("rs") && filter.should_scan(path);
     let mut sources = BTreeMap::<Utf8PathBuf, BTreeSet<Utf8PathBuf>>::new();
     let mut builder = WalkBuilder::new(&package.package_root);
     let member_roots = boundary.member_roots.clone();
+    let dir_filter = Arc::clone(&filter);
     builder
-        .filter_entry(move |entry| entry.depth() == 0 || !member_roots.contains(entry.path()))
+        .filter_entry(move |entry| {
+            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+            entry.depth() == 0
+                || !member_roots.contains(entry.path())
+                    && (!is_dir || dir_filter.may_scan_below(entry.path()))
+        })
         .standard_filters(config.respect_gitignore)
         .git_ignore(config.respect_gitignore)
         .git_global(config.respect_gitignore)
@@ -57,7 +64,7 @@ pub(super) fn scan_package(
             }
         };
 
-        if !path.is_file() || !is_scanned(&path) {
+        if !is_scanned(&path) || !path.is_file() {
             continue;
         }
 

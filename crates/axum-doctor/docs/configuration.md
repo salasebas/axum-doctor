@@ -147,7 +147,11 @@ Its value is `package` for the default and `workspace` for an explicit list.
 
 Default ignore handling still comes from `ignore::WalkBuilder` when
 `respect_gitignore = true`; the configured include/exclude patterns are applied
-after the walker yields candidate Rust files.
+after the walker yields candidate Rust files. The walker skips directories
+outside the leading wildcard-free directories of the include patterns, such as
+everything next to `src/` by default. An unreadable directory fails the scan
+only if the walker does not skip it. A pattern that starts with a wildcard or
+has no slash turns this skipping off.
 
 File paths declared inside config, such as `[baseline].file`, resolve relative
 to the directory containing the loaded config file. If no config file is loaded,
