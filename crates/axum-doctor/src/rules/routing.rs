@@ -7,8 +7,9 @@ use crate::model::{Category, Confidence, Diagnostic, HttpMethod, RouteInfo, Seve
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
 use super::helpers::{
-    base, handler_body_rule, handler_has_auth_marker, package, path_matches_public, route_count,
-    route_index_rule, route_tree_rule, selected_axum_packages, source_contains, RuleSpec,
+    base, functions_with_auth_extractor, handler_body_rule, handler_has_auth_marker, package,
+    path_matches_public, route_count, route_index_rule, route_tree_rule, selected_axum_packages,
+    source_contains, RuleSpec,
 };
 
 pub(super) fn rules() -> Vec<RuleDefinition> {
@@ -418,6 +419,7 @@ pub(super) fn check_mutating_route_without_auth(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
+    let marked = functions_with_auth_extractor(context);
     context
         .project
         .route_index
@@ -433,7 +435,7 @@ pub(super) fn check_mutating_route_without_auth(
                 .any(|path| path_matches_public(&route.path, path))
         })
         .filter(|route| route.auth_markers.is_empty())
-        .filter(|route| !handler_has_auth_marker(context, route))
+        .filter(|route| !handler_has_auth_marker(&marked, route))
         .map(|route| {
             base(metadata)
                 .package(route.package.clone())

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use syn::visit::Visit;
 use syn::{Expr, ExprCall, ExprMethodCall, Lit};
 
@@ -245,39 +247,32 @@ fn credentials_range(file: &SourceFile, call: &ExprMethodCall) -> SourceRange {
     )
 }
 
-pub(super) fn handler_has_auth_marker(context: &RuleContext<'_>, route: &RouteInfo) -> bool {
-    if route.handler_name.is_none() && route.handler_qualified_path.is_none() {
-        return false;
-    }
-    context
-        .project
-        .source_index
-        .production_files()
-        .filter(|file| file.package == route.package)
-        .flat_map(SourceFile::production_functions)
-        .filter(|function| route_matches_function(route, function))
-        .any(|function| {
-            context
-                .config
-                .detect
-                .auth_extractors
+pub(super) fn functions_with_auth_extractor<'a>(
+    context: &RuleContext<'a>,
+) -> BTreeSet<(&'a str, String)> {
+    let markers = &context.config.detect.auth_extractors;
+    let mut marked = BTreeSet::new();
+    for file in context.project.source_index.production_files() {
+        for function in file.production_functions() {
+            let is_marked = markers
                 .iter()
-                .any(|marker| function.identifiers.contains(marker))
-        })
+                .any(|marker| function.identifiers.contains(marker));
+            if is_marked {
+                marked.insert((file.package.as_str(), function_qualified_path(function)));
+            }
+        }
+    }
+    marked
 }
 
-fn route_matches_function(route: &RouteInfo, function: &FunctionInfo) -> bool {
-    if let Some(handler_qualified_path) = &route.handler_qualified_path {
-        if route.confidence == Confidence::Low && !handler_qualified_path.contains("::") {
-            return false;
-        }
-        return handler_qualified_path == &function_qualified_path(function);
-    }
-
-    route
-        .handler_name
-        .as_ref()
-        .is_some_and(|handler_name| function.name == *handler_name)
+pub(super) fn handler_has_auth_marker(
+    marked: &BTreeSet<(&str, String)>,
+    route: &RouteInfo,
+) -> bool {
+    route.handler_qualified_path.as_ref().is_some_and(|path| {
+        let is_unresolved_name = route.confidence == Confidence::Low && !path.contains("::");
+        !is_unresolved_name && marked.contains(&(route.package.as_str(), path.clone()))
+    })
 }
 
 fn function_qualified_path(function: &FunctionInfo) -> String {
