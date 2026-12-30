@@ -45,7 +45,11 @@ fn deeply_nested_source_fits_in_the_scan_stack() -> TestResult {
             scan.env("RUST_MIN_STACK", min_stack);
         }
         let output = scan.output()?;
-        assert!(output.status.success(), "{min_stack:?}: {output:?}");
+        let scanned = String::from_utf8_lossy(&output.stdout).contains("1 passed");
+        assert!(
+            output.status.success() && scanned,
+            "{min_stack:?}: {output:?}"
+        );
     }
     Ok(())
 }
