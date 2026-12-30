@@ -45,6 +45,45 @@ fn callers_in_other_targets_and_packages_cover_a_factory() -> Result<(), Box<dyn
     Ok(())
 }
 
+#[test]
+fn a_directory_without_a_module_does_not_hide_a_crate_of_its_name(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    fs::write(
+        temp.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"api\", \"server\"]\nresolver = \"2\"\n",
+    )?;
+    let router = "use axum::{routing::get, Router};
+        pub mod routes {
+            pub fn router() -> Router { Router::new().route(\"/\", get(handler)) }
+            async fn handler() { load().await }
+        }
+        pub use routes::*;";
+    write_package(
+        &temp.path().join("api"),
+        "api",
+        "",
+        &[("src/lib.rs", router)],
+    )?;
+    let main = "#[path = \"api/config.rs\"] mod config;
+        fn main() {
+            let app = api::router().layer(tower_http::timeout::TimeoutLayer::new(config::limit()));
+            serve(listener, app);
+        }";
+    fs::create_dir_all(temp.path().join("server/src/api"))?;
+    write_package(
+        &temp.path().join("server"),
+        "server",
+        "api = { path = \"../api\" }\n",
+        &[
+            ("src/main.rs", main),
+            ("src/api/config.rs", "pub fn limit() -> Duration { LIMIT }"),
+        ],
+    )?;
+    assert_eq!(scan(temp.path())?, []);
+    Ok(())
+}
+
 const LAYERS: &str = "mod layers {
     pub async fn bounded(request: Request, next: Next) -> Response {
         tokio::time::timeout(LIMIT, next.run(request)).await.unwrap_or_else(|_| timed_out())

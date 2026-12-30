@@ -1,34 +1,13 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
 
 use crate::model::{Confidence, UseImport, Visibility};
 
 use super::paths::ABSOLUTE;
-use super::symbols::{FunctionSymbol, FunctionSymbolIndex};
+use super::symbols::{FunctionSymbol, FunctionSymbolIndex, Module};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Module<'a> {
-    pub(super) package: &'a str,
-    pub(super) path: &'a [String],
-}
-
-impl<'a> Module<'a> {
-    fn common_ancestor(self, other: Self) -> Option<Self> {
-        let shared = self.path.iter().zip(other.path);
-        let len = shared.take_while(|(left, right)| left == right).count();
-        (self.package == other.package).then(|| Self {
-            path: &self.path[..len],
-            ..self
-        })
-    }
-
-    fn sees(self, visibility: &Visibility, owner: Self) -> bool {
-        self.package == owner.package && visibility.reaches(self.path, owner.path)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Namespace {
     Module,
     Function,
@@ -36,7 +15,7 @@ enum Namespace {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Item<'a> {
-    Module(Module<'a>),
+    Module(Module),
     Function(&'a FunctionSymbol),
 }
 
@@ -66,24 +45,24 @@ impl Binding<'_> {
     }
 }
 
-type Lookup<'a> = (Module<'a>, &'a str, Namespace, Option<Module<'a>>);
+type Lookup<'a> = (Module, &'a str, Namespace, Option<Module>);
 
 pub(super) struct NameResolver<'a> {
     index: &'a FunctionSymbolIndex,
-    bindings: BTreeMap<Lookup<'a>, Binding<'a>>,
+    bindings: HashMap<Lookup<'a>, Binding<'a>>,
 }
 
 impl<'a> NameResolver<'a> {
     pub(super) fn new(index: &'a FunctionSymbolIndex) -> Self {
         Self {
             index,
-            bindings: BTreeMap::new(),
+            bindings: HashMap::new(),
         }
     }
 
     pub(super) fn function(
         &mut self,
-        module: Module<'a>,
+        module: Module,
         path: &'a [String],
     ) -> Option<(&'a FunctionSymbol, Confidence)> {
         match self.resolve(module, path, Namespace::Function) {
@@ -92,7 +71,7 @@ impl<'a> NameResolver<'a> {
         }
     }
 
-    pub(super) fn module(&mut self, from: Module<'a>, path: &'a [String]) -> Option<Module<'a>> {
+    pub(super) fn module(&mut self, from: Module, path: &'a [String]) -> Option<Module> {
         match self.resolve(from, path, Namespace::Module) {
             Binding::Item(Item::Module(module), _) => Some(module),
             _ => None,
@@ -101,7 +80,7 @@ impl<'a> NameResolver<'a> {
 
     pub(super) fn functions_from_globs(
         &mut self,
-        module: Module<'a>,
+        module: Module,
         name: &'a str,
     ) -> Vec<(&'a FunctionSymbol, Confidence)> {
         let namespace = Namespace::Function;
@@ -115,30 +94,24 @@ impl<'a> NameResolver<'a> {
             .collect()
     }
 
-    fn resolve(
-        &mut self,
-        from: Module<'a>,
-        path: &'a [String],
-        namespace: Namespace,
-    ) -> Binding<'a> {
+    fn resolve(&mut self, from: Module, path: &'a [String], namespace: Namespace) -> Binding<'a> {
         let mut module = from;
         let mut names = path;
         let is_absolute = path.first().is_some_and(|name| name == ABSOLUTE);
         if let ([_, name, rest @ ..], true) = (path, is_absolute) {
-            let Some(package) = self.index.package_of_crate(name) else {
+            let Some(root) = self.index.crate_root(name) else {
                 return Binding::Unbound;
             };
-            module = Module { package, path: &[] };
+            module = root;
             names = rest;
         }
         while let [keyword, rest @ ..] = names {
-            let depth = match keyword.as_str() {
-                "crate" => 0,
-                "self" => module.path.len(),
-                "super" => module.path.len().saturating_sub(1),
+            module = match keyword.as_str() {
+                "crate" => self.index.root(module),
+                "self" => module,
+                "super" => self.index.parent(module).unwrap_or(module),
                 _ => break,
             };
-            module.path = &module.path[..depth];
             names = rest;
         }
         let is_bare = names.len() == path.len();
@@ -151,8 +124,7 @@ impl<'a> NameResolver<'a> {
             };
             let mut binding = self.lookup(module, name, wanted, Some(from));
             if index == 0 && is_bare && binding == Binding::Unbound && wanted == Namespace::Module {
-                if let Some(package) = self.index.package_of_crate(name) {
-                    let root = Module { package, path: &[] };
+                if let Some(root) = self.index.crate_root(name) {
                     binding = Binding::Item(Item::Module(root), Confidence::High);
                 }
             }
@@ -172,10 +144,10 @@ impl<'a> NameResolver<'a> {
 
     fn lookup(
         &mut self,
-        owner: Module<'a>,
+        owner: Module,
         name: &'a str,
         namespace: Namespace,
-        viewer: Option<Module<'a>>,
+        viewer: Option<Module>,
     ) -> Binding<'a> {
         let key = (owner, name, namespace, viewer);
         if let Some(binding) = self.bindings.get(&key) {
@@ -201,47 +173,40 @@ impl<'a> NameResolver<'a> {
 
     fn declared(
         &mut self,
-        owner: Module<'a>,
+        owner: Module,
         name: &'a str,
         namespace: Namespace,
-        viewer: Option<Module<'a>>,
+        viewer: Option<Module>,
     ) -> BTreeMap<&'a Utf8Path, Binding<'a>> {
         let mut files = BTreeMap::new();
-        let Some(scope) = self.index.module(owner) else {
+        let Some(scope) = self.index.scope(owner) else {
             return files;
         };
+        let index = self.index;
         let mut declare = |file, visibility, binding| {
             let declared = files.entry(file).or_insert(Binding::Unbound);
-            if is_visible(visibility, owner, viewer) {
+            if index.is_visible(visibility, owner, viewer) {
                 *declared = declared.or_conflict(binding);
             }
         };
         match namespace {
             Namespace::Function => {
-                for symbol in &scope.functions {
-                    if symbol.name == name {
-                        let item = Binding::Item(Item::Function(symbol), Confidence::High);
-                        declare(symbol.file.as_path(), &symbol.visibility, item);
-                    }
+                for symbol in self.index.functions(owner, name) {
+                    let item = Binding::Item(Item::Function(symbol), Confidence::High);
+                    declare(symbol.file.as_path(), &symbol.visibility, item);
                 }
-                for (file, constant) in &scope.constants {
-                    if constant.name == name {
-                        declare(file, &constant.visibility, Binding::Unresolved);
-                    }
+                for (file, constant) in scope.constants.get(name).into_iter().flatten() {
+                    declare(file, &constant.visibility, Binding::Unresolved);
                 }
             }
             Namespace::Module => {
                 if let Some(module) = self.index.child(owner, name) {
                     let item = Binding::Item(Item::Module(module), Confidence::High);
-                    let mut declarations = scope
-                        .modules
-                        .iter()
-                        .filter(|(_, module)| module.name == name)
-                        .peekable();
-                    if declarations.peek().is_none() {
+                    let declarations = scope.modules.get(name);
+                    if declarations.is_none() {
                         declare(Utf8Path::new(""), &Visibility::Public, item);
                     }
-                    for (file, module) in declarations {
+                    for (file, module) in declarations.into_iter().flatten() {
                         if !module.test_only {
                             declare(file, &module.visibility, item);
                         }
@@ -250,11 +215,8 @@ impl<'a> NameResolver<'a> {
             }
         }
 
-        for (file, import) in self.imports(owner) {
-            let binds = !import.is_glob
-                && import.alias == name
-                && (namespace == Namespace::Module || !import.type_only);
-            if !binds {
+        for (file, import) in scope.imports.get(name).into_iter().flatten() {
+            if namespace == Namespace::Function && import.type_only {
                 continue;
             }
             let binding = match self.resolve(owner, &import.target, namespace) {
@@ -263,7 +225,7 @@ impl<'a> NameResolver<'a> {
                 binding => binding,
             };
             let declared = files.entry(file.as_path()).or_insert(Binding::Unbound);
-            if is_importable(import, owner, viewer) {
+            if self.is_importable(import, owner, viewer) {
                 *declared = declared.or_conflict(binding);
             }
         }
@@ -272,7 +234,7 @@ impl<'a> NameResolver<'a> {
 
     fn names_only_the_other(
         &mut self,
-        owner: Module<'a>,
+        owner: Module,
         import: &'a UseImport,
         namespace: Namespace,
     ) -> bool {
@@ -288,45 +250,41 @@ impl<'a> NameResolver<'a> {
 
     fn globbed(
         &mut self,
-        owner: Module<'a>,
+        owner: Module,
         name: &'a str,
         namespace: Namespace,
-        viewer: Option<Module<'a>>,
+        viewer: Option<Module>,
         declared: &BTreeMap<&'a Utf8Path, Binding<'a>>,
     ) -> BTreeMap<&'a Utf8Path, Binding<'a>> {
         let mut files = BTreeMap::new();
-        for (file, import) in self.imports(owner) {
-            let is_shadowed = declared.contains_key(file.as_path());
-            if !import.is_glob || is_shadowed || !is_importable(import, owner, viewer) {
+        let Some(scope) = self.index.scope(owner) else {
+            return files;
+        };
+        let target_viewer = viewer.and_then(|viewer| self.index.common_ancestor(viewer, owner));
+        for (file, imports) in &scope.globs {
+            if declared.contains_key(file.as_path()) {
                 continue;
             }
-            let target = self.resolve(owner, &import.target, Namespace::Module);
-            let Binding::Item(Item::Module(target), _) = target else {
-                continue;
-            };
-            let viewer = viewer.and_then(|viewer| viewer.common_ancestor(owner));
-            let binding = self
-                .lookup(target, name, namespace, viewer)
-                .at_most(Confidence::Medium);
-            let provided = files.entry(file.as_path()).or_insert(Binding::Unbound);
-            *provided = provided.or_conflict(binding);
+            for import in imports {
+                if !self.is_importable(import, owner, viewer) {
+                    continue;
+                }
+                let target = self.resolve(owner, &import.target, Namespace::Module);
+                let Binding::Item(Item::Module(target), _) = target else {
+                    continue;
+                };
+                let binding = self
+                    .lookup(target, name, namespace, target_viewer)
+                    .at_most(Confidence::Medium);
+                let provided = files.entry(file.as_path()).or_insert(Binding::Unbound);
+                *provided = provided.or_conflict(binding);
+            }
         }
         files
     }
 
-    fn imports(&self, owner: Module<'a>) -> &'a [(Utf8PathBuf, UseImport)] {
-        self.index
-            .module(owner)
-            .map(|scope| scope.imports.as_slice())
-            .unwrap_or_default()
+    fn is_importable(&self, import: &UseImport, owner: Module, viewer: Option<Module>) -> bool {
+        self.index.is_visible(&import.visibility, owner, viewer)
+            && (import.visibility != Visibility::Private || viewer == Some(owner))
     }
-}
-
-fn is_visible(visibility: &Visibility, owner: Module<'_>, viewer: Option<Module<'_>>) -> bool {
-    *visibility == Visibility::Public || viewer.is_some_and(|viewer| viewer.sees(visibility, owner))
-}
-
-fn is_importable(import: &UseImport, owner: Module<'_>, viewer: Option<Module<'_>>) -> bool {
-    is_visible(&import.visibility, owner, viewer)
-        && (import.visibility != Visibility::Private || viewer == Some(owner))
 }

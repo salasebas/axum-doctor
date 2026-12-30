@@ -177,6 +177,30 @@ fn handlers_resolve_through_the_symlink() -> TestResult {
 }
 
 #[test]
+fn a_symlink_does_not_change_which_glob_a_cycle_reads_first() -> TestResult {
+    let lib = format!(
+        "pub mod x {{ pub use crate::a::*; }}
+        pub mod a {{ pub use crate::b::*; pub use crate::d::*; }}
+        pub mod b {{ pub fn from_lib() {{}} }}
+        pub mod d {{ {HANDLER} }}
+        {ROUTER}.route(\"/\", get(x::h)) }}"
+    );
+    let main = "pub mod x { pub use crate::b::*; }
+        pub mod b { pub use crate::a::*; pub use crate::e::*; }
+        pub mod a { pub fn from_bin() {} }
+        pub mod e { pub async fn h() {} }
+        fn main() {}";
+    let project = Project::new(
+        &[("src/z.in", &lib), ("src/main.rs", main)],
+        &[("src/lib.rs", "z.in")],
+    )?;
+    let findings = project.findings()?;
+    let handler = "AXD8002 src/z.in:4".to_owned();
+    assert!(findings.contains(&handler), "{findings:?}");
+    Ok(())
+}
+
+#[test]
 fn a_symlinked_module_prefers_its_own_names_over_a_glob() -> TestResult {
     let own_function = format!("use crate::other::*;\n{HANDLER}");
     let own_module = format!("use crate::other::*;\npub mod inner {{ pub mod local {{ {HANDLER} }} pub use self::local::*; }}");
