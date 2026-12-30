@@ -12,10 +12,14 @@ use crate::model::UseImport;
 
 pub(super) fn server_ranges(
     file: &syn::File,
+    text: &str,
     module_path: &[String],
     uses: &[UseImport],
     test_code: &TestCode,
 ) -> Vec<Range<LineColumn>> {
+    if !text.contains("serve") && !text.contains("with_graceful_shutdown") {
+        return Vec::new();
+    }
     let mut collector = ServerCode {
         test_code,
         module_path: module_path.to_vec(),

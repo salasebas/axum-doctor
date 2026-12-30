@@ -156,7 +156,7 @@ fn stable_anchor(diagnostic: &Diagnostic, files: &FilesByPath<'_>) -> String {
             line: span.line,
             column: span.column.saturating_sub(1),
         };
-        if let Some(scope) = file.diagnostic_scopes.iter().find(|scope| {
+        if let Some(scope) = file.diagnostic_scopes().iter().find(|scope| {
             scope.range.contains(&position)
                 || (span.column == 1 && scope.range.start.line == span.line)
         }) {

@@ -83,6 +83,65 @@ fn reports(report: &ScanReport, rule: &str) -> bool {
 }
 
 #[test]
+fn opted_in_auth_checks_read_production_identifiers_only() -> TestResult {
+    let project = Project::new(&format!(
+        "{ROUTE}\n#[allow(Auth)] async fn add() {{ #[cfg(test)] let _ = Auth; }}"
+    ))?;
+    project.configure(ENABLE)?;
+    assert!(reports(&project.check(None)?, RULE));
+    for handler in [
+        "#[guard::Auth] async fn add() {}",
+        "pub(crate) async fn add(user: Auth) {}",
+        "async fn add() { check!(r#Auth); }",
+    ] {
+        fs::write(
+            project.root.join("src/lib.rs"),
+            format!("{ROUTE}\n{handler}"),
+        )?;
+        assert!(!reports(&project.check(None)?, RULE), "{handler}");
+    }
+    Ok(())
+}
+
+#[cfg(feature = "unstable-api")]
+#[test]
+fn snapshot_ranges_include_outer_attributes_and_qualifiers() -> TestResult {
+    let project = Project::new(
+        r#"  #[allow(dead_code)]
+pub mod api {
+    /// Handler
+    pub async fn add() {
+    }
+}
+  pub(crate) fn other() { #![allow(unused)] }
+  const unsafe extern "C" fn run() {}"#,
+    )?;
+    let (snapshot, _) = axum_doctor::unstable::build_project_snapshot(&ScanOptions {
+        manifest_path: Some(project.root.join("Cargo.toml")),
+        offline: true,
+        ..ScanOptions::default()
+    })?;
+    let file = snapshot
+        .source_index
+        .files
+        .first()
+        .ok_or("missing source")?;
+    let module = file.modules.first().ok_or("missing module")?;
+    assert_eq!((module.span.line, module.span.column), (1, 3));
+    let at = |line, column| proc_macro2::LineColumn { line, column };
+    let ranges = file
+        .functions
+        .iter()
+        .map(|function| function.range.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ranges,
+        [at(3, 4)..at(5, 5), at(7, 2)..at(7, 45), at(8, 2)..at(8, 37)]
+    );
+    Ok(())
+}
+
+#[test]
 fn rules_and_explain_show_whether_a_rule_is_on_by_default() -> TestResult {
     let rows = cli(&["rules"])?;
     let entries: Vec<Value> = serde_json::from_str(&cli(&["rules", "--format", "json"])?)?;

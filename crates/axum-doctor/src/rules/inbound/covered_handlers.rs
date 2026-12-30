@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use proc_macro2::LineColumn;
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
-use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, ExprCall, ExprPath, Item, Macro, Path, Token, UseRename};
 use web_doctor_core::rust_rules::is_test_only;
@@ -12,7 +11,7 @@ use crate::identifiers::identifiers;
 use crate::model::ProjectSnapshot;
 
 use super::evaluate::{exposed_services, Exposure};
-use super::functions::FunctionIndex;
+use super::functions::{path_start, FunctionIndex};
 use super::known_calls::last_segment;
 use super::production_code::visit_production_code;
 use super::value::{Coverage, HandlerUse};
@@ -26,7 +25,7 @@ pub(super) fn covered_handlers(
         blocks
             .entry(&function.file.path)
             .or_default()
-            .insert(function.block.span().start(), id);
+            .insert(function.block.brace_token.span.open().start(), id);
     }
     let mut references = References::default();
     for file in project.source_index.production_files() {
@@ -109,7 +108,7 @@ impl ReferenceVisitor<'_> {
             Usage::Value => {
                 self.references.values.insert(HandlerUse {
                     caller,
-                    position: path.span().start(),
+                    position: path_start(path),
                     handler,
                 });
             }
@@ -148,7 +147,7 @@ impl<'ast> Visit<'ast> for ReferenceVisitor<'_> {
         let outer = self.caller;
         if let Some(id) = self
             .blocks
-            .and_then(|blocks| blocks.get(&block.span().start()))
+            .and_then(|blocks| blocks.get(&block.brace_token.span.open().start()))
         {
             self.caller = Some(*id);
         }

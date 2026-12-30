@@ -10,7 +10,7 @@ use crate::route_index::route_path_literal;
 
 use super::super::body::{Method, Policy};
 use super::super::deadline::{closure_coverage, function_coverage};
-use super::super::functions::CallTarget;
+use super::super::functions::{path_start, CallTarget};
 use super::super::known_calls::{
     describe, keeps_receiver, known_call, last_segment, registers_method, segments, KnownCall,
 };
@@ -30,7 +30,7 @@ impl Evaluator<'_> {
         let caller = self.function();
         let path = self.index.canonical_path(caller, &function.path);
         let target = self.call_target(&function.path);
-        if matches!(target, CallTarget::Ambiguous) {
+        if matches!(target, CallTarget::Ambiguous) && self.exposure.tracks_clients() {
             let args = self.arguments(&call.args);
             self.indirect_call(&function.path);
             return self.hand_over(args, "an ambiguous call");
@@ -101,7 +101,9 @@ impl Evaluator<'_> {
                 ))
             }
             Some(KnownCall::Constructor) if !args.iter().any(Value::holds_service) => {
-                self.indirect_call(&function.path);
+                if matches!(target, CallTarget::Ambiguous) {
+                    self.indirect_call(&function.path);
+                }
                 self.unresolved_method(last_segment(&function.path));
                 Value::Component(Layer {
                     timeout: Coverage::Missing,
@@ -109,7 +111,9 @@ impl Evaluator<'_> {
                 })
             }
             Some(KnownCall::Constructor | KnownCall::Wrapper) | None => {
-                self.indirect_call(&function.path);
+                if matches!(target, CallTarget::Ambiguous) {
+                    self.indirect_call(&function.path);
+                }
                 self.hand_over(args, &format!("`{}`", segments(&function.path).join("::")))
             }
         }
@@ -117,10 +121,7 @@ impl Evaluator<'_> {
 
     fn call_target(&self, path: &syn::Path) -> CallTarget {
         if !self.exposure.tracks_clients() {
-            return self
-                .index
-                .resolve(self.function(), path)
-                .map_or(CallTarget::Unindexed, CallTarget::Local);
+            return self.index.target(self.function(), path);
         }
         if path.get_ident().is_some_and(|name| {
             let name = name.unraw();
@@ -500,7 +501,7 @@ impl Evaluator<'_> {
             }
             Some(HandlerUse {
                 caller: self.frame.function,
-                position: path.path.span().start(),
+                position: path_start(&path.path),
                 handler: self.call_target(&path.path).local()?,
             })
         });

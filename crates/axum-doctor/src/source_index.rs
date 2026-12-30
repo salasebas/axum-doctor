@@ -10,7 +10,7 @@ use crate::config::{DoctorConfig, IncludeBase};
 use crate::model::{FileOverlay, SourceIndex, WorkspaceInfo};
 use crate::DoctorResult;
 
-pub(crate) use self::facts::imports_of;
+pub(crate) use self::facts::{function_start, imports_of};
 pub(crate) use self::production::production_args;
 
 use self::overlay::SourceBoundary;

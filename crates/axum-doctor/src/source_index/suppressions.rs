@@ -4,11 +4,15 @@ use crate::model::Suppression;
 use crate::rules::retired_rule;
 
 pub(super) fn parse_suppressions(path: &Utf8Path, text: &str) -> Vec<Suppression> {
+    const MARKERS: [&str; 2] = ["web-doctor:", "axum-doctor:"];
+    if !MARKERS.iter().any(|marker| text.contains(marker)) {
+        return Vec::new();
+    }
     let mut suppressions = Vec::new();
     let mut open_blocks: Vec<(String, usize, Option<String>)> = Vec::new();
 
     for comment in comment_lines(text) {
-        let Some((_, directive)) = ["web-doctor:", "axum-doctor:"]
+        let Some((_, directive)) = MARKERS
             .into_iter()
             .filter_map(|marker| comment.text.split_once(marker))
             .min_by_key(|(prefix, _)| prefix.len())
