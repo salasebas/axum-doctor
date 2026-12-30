@@ -3,7 +3,7 @@
 use std::fs;
 
 use axum_doctor::unstable::build_project_snapshot;
-use axum_doctor::{Confidence, ScanOptions};
+use axum_doctor::{run_check, Confidence, Profile, ScanOptions};
 use camino::Utf8PathBuf;
 
 const HANDLERS: &str = "
@@ -21,7 +21,9 @@ pub mod admins {
 type Case = (&'static str, &'static str, Option<&'static str>);
 type Handler = (String, Option<String>);
 
-fn resolved_handlers(files: &[(&str, &str)]) -> Result<Vec<Handler>, Box<dyn std::error::Error>> {
+fn project(
+    files: &[(&str, &str)],
+) -> Result<(tempfile::TempDir, ScanOptions), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     fs::create_dir(temp.path().join("src"))?;
     fs::write(
@@ -33,10 +35,18 @@ fn resolved_handlers(files: &[(&str, &str)]) -> Result<Vec<Handler>, Box<dyn std
     }
     let manifest = Utf8PathBuf::from_path_buf(temp.path().join("Cargo.toml"))
         .map_err(|path| format!("path is not UTF-8: {}", path.display()))?;
-    let (snapshot, _) = build_project_snapshot(&ScanOptions {
-        manifest_path: Some(manifest),
-        ..ScanOptions::default()
-    })?;
+    Ok((
+        temp,
+        ScanOptions {
+            manifest_path: Some(manifest),
+            ..ScanOptions::default()
+        },
+    ))
+}
+
+fn resolved_handlers(files: &[(&str, &str)]) -> Result<Vec<Handler>, Box<dyn std::error::Error>> {
+    let (_temp, options) = project(files)?;
+    let (snapshot, _) = build_project_snapshot(&options)?;
     let mut handlers = snapshot
         .route_index
         .routes
@@ -50,6 +60,38 @@ fn resolved_handlers(files: &[(&str, &str)]) -> Result<Vec<Handler>, Box<dyn std
         .collect::<Vec<_>>();
     handlers.sort();
     Ok(handlers)
+}
+
+#[test]
+fn only_the_reexported_handler_contributes_body_findings() -> Result<(), Box<dyn std::error::Error>>
+{
+    let source = r#"
+mod api { pub(crate) use super::users::*; }
+mod other { pub async fn list() { panic!() } } mod users { pub async fn list() {
+    let _ = std::env::var("PORT");
+    todo!("later")
+} }
+fn app() -> axum::Router {
+    let _ = std::env::var("PORT");
+    axum::Router::new().route("/", axum::routing::get(api::list))
+}
+#[cfg(test)]
+mod checks;
+"#;
+    let checks = format!("pub async fn list() {{ panic!() }}\n{}", app("list"));
+    let (_temp, options) = project(&[("src/lib.rs", source), ("src/checks.rs", &checks)])?;
+    let report = run_check(&ScanOptions {
+        profile: Some(Profile::Prod),
+        ..options
+    })?;
+    let findings = report
+        .diagnostics
+        .iter()
+        .map(|d| d.id.as_str())
+        .filter(|id| matches!(*id, "AXD7002" | "AXD8003" | "AXD8004"))
+        .collect::<Vec<_>>();
+    assert_eq!(findings, ["AXD7002", "AXD8003"]);
+    Ok(())
 }
 
 fn app(handler: &str) -> String {

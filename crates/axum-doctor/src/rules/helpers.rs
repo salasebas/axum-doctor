@@ -10,6 +10,8 @@ use crate::rule::{
     RuleMetadataSpec,
 };
 
+use super::production::production_files;
+
 pub(super) type RuleSpec = RuleMetadataSpec;
 
 pub(super) fn workspace_rule(spec: RuleSpec, check: RuleCheck) -> RuleDefinition {
@@ -134,20 +136,22 @@ pub(super) fn handler_body_diagnostics(
     message: &str,
     help: &str,
 ) -> Vec<Diagnostic> {
-    context
-        .project
-        .source_index
-        .files
-        .iter()
-        .flat_map(|file| {
-            file.functions
-                .iter()
-                .filter(|function| function.is_handler)
-                .filter_map(move |function| {
-                    rule.check(metadata, file.rust_function(function), message, help)
-                })
-        })
-        .collect()
+    let mut diagnostics = Vec::new();
+    for file in production_files(context.project) {
+        let Some((source, syntax)) = file.parsed_source() else {
+            continue;
+        };
+        let handlers = file
+            .functions
+            .iter()
+            .filter(|function| function.is_handler && !function.test_only)
+            .map(|function| function.range.clone())
+            .collect::<Vec<_>>();
+        if !handlers.is_empty() {
+            diagnostics.extend(rule.check(metadata, source, syntax, &handlers, message, help));
+        }
+    }
+    diagnostics
 }
 
 pub(super) fn active_cors_credentials_wildcard(file: &SourceFile) -> Option<SourceRange> {

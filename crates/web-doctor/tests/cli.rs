@@ -4,6 +4,7 @@ use assert_cmd::cargo::{cargo_bin, cargo_bin_cmd};
 use assert_cmd::Command;
 use serde_json::Value;
 use tempfile::TempDir;
+use web_doctor_core::{JsonDiagnostic, JsonReport, SourceSpan};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -48,6 +49,96 @@ async fn user() {}
 "#,
     )?;
     Ok(project)
+}
+
+fn check_handler(project: &TempDir, body: &str, args: &[&str]) -> TestResult<JsonReport> {
+    fs::write(
+        project.path().join("src/lib.rs"),
+        format!(
+            r#"use axum::{{Router, routing::get}};
+
+pub fn router() -> Router {{
+    Router::new().route("/ok", get(home))
+}}
+
+pub async fn home() -> &'static str {{
+    {body}
+}}
+"#
+        ),
+    )?;
+    let check = cargo_bin_cmd!("cargo-web-doctor")
+        .current_dir(project.path())
+        .args(["check", "--offline", "--profile", "prod"])
+        .args(["--format", "json", "--fail-on", "off"])
+        .args(args)
+        .assert()
+        .success();
+    Ok(serde_json::from_slice(&check.get_output().stdout)?)
+}
+
+fn handler_findings(report: &JsonReport) -> Vec<&JsonDiagnostic> {
+    let ids = [
+        "AXD5002", "AXD6001", "AXD7002", "AXD8002", "AXD8003", "AXD8004",
+    ];
+    report
+        .diagnostics
+        .iter()
+        .filter(|d| ids.contains(&d.id.as_str()))
+        .collect()
+}
+
+#[test]
+fn handler_checks_ignore_string_contents_and_locate_the_real_placeholder() -> TestResult {
+    let project = axum_project()?;
+    let text = r#""todo!() .unwrap() panic!( Client::new()""#;
+    let report = check_handler(&project, text, &[])?;
+    let findings = handler_findings(&report);
+    assert!(findings.is_empty(), "{findings:?}");
+
+    let report = check_handler(&project, r#"todo!("later")"#, &[])?;
+    let findings = handler_findings(&report);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].id, "AXD8003");
+    assert_eq!(findings[0].span, Some(SourceSpan::new("src/lib.rs", 8, 5)));
+    Ok(())
+}
+
+#[test]
+fn moved_handler_panic_matches_the_previous_baseline() -> TestResult {
+    let project = axum_project()?;
+    let body = r#"panic!("oops")"#;
+    let report = check_handler(&project, body, &[])?;
+    let findings = handler_findings(&report);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].id, "AXD8004");
+    assert_eq!(findings[0].span, Some(SourceSpan::new("src/lib.rs", 8, 5)));
+
+    fs::write(
+        project.path().join("baseline.json"),
+        r#"{"version":1,"created_at":"unix:0","tool_version":"0.0.1",
+            "items":[{"rule_id":"AXD8004",
+            "fingerprint":"AXD8004:sample-app:src/lib.rs:symbol-home:panic-in-handler-or-service"}]}"#,
+    )?;
+    let shifted = check_handler(
+        &project,
+        &format!("\n    {body}"),
+        &["--baseline", "baseline.json"],
+    )?;
+    assert_eq!(shifted.summary.baseline_ignored, 1);
+    assert_eq!(shifted.summary.baseline_stale, 0);
+    assert!(handler_findings(&shifted).is_empty());
+
+    let added = check_handler(
+        &project,
+        r#"if false { panic!("oops"); } panic!("new")"#,
+        &["--baseline", "baseline.json"],
+    )?;
+    let findings = handler_findings(&added);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].id, "AXD8004");
+    assert_eq!(findings[0].span, Some(SourceSpan::new("src/lib.rs", 8, 34)));
+    Ok(())
 }
 
 #[test]
