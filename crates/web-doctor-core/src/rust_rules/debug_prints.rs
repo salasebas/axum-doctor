@@ -31,11 +31,12 @@ pub fn check<M>(
     if server_ranges.is_empty() {
         return Vec::new();
     }
-    macro_calls::production_calls(file, syntax, &["println", "eprintln"])
+    let calls = macro_calls::production_calls(file, syntax, &["println", "eprintln"])
         .into_iter()
-        .filter(|position| server_ranges.iter().any(|range| range.contains(position)))
-        .map(|position| {
-            macro_calls::diagnostic(metadata, file, position)
+        .filter(|position| server_ranges.iter().any(|range| range.contains(position)));
+    macro_calls::diagnostics(metadata, file, calls)
+        .map(|diagnostic| {
+            diagnostic
                 .message("Server code logs with `println!` or `eprintln!`.")
                 .help("Use tracing macros so logs carry structured fields and respect runtime filters.")
                 .build()
