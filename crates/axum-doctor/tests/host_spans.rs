@@ -20,6 +20,7 @@ fn assert_host_spans_untouched(check: fn(&ScanOptions) -> DoctorResult<ScanRepor
     fs::write(project.path().join("src/main.rs"), "fn main() {}\n")?;
     let options = ScanOptions {
         manifest_path: Some(manifest.try_into()?),
+        workspace: true,
         offline: true,
         ..ScanOptions::default()
     };
