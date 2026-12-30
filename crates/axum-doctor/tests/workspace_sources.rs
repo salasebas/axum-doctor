@@ -73,6 +73,38 @@ fn defaults_scan_each_selected_package_src_only() -> TestResult {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn an_unreadable_directory_fails_the_scan_only_where_sources_can_be() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, options) = workspace()?;
+    let locked = tempfile::tempdir()?;
+    fs::set_permissions(locked.path(), fs::Permissions::from_mode(0o000))?;
+    let runs_as_root = fs::read_dir(locked.path()).is_ok();
+    fs::set_permissions(locked.path(), fs::Permissions::from_mode(0o700))?;
+    if runs_as_root {
+        eprintln!("skipped: root can read every directory");
+        return Ok(());
+    }
+
+    let scan_with_unreadable = |path: &str| -> TestResult<_> {
+        let path = dir.path().join(path);
+        fs::create_dir(&path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000))?;
+        let result = run_check(&options);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        Ok(result)
+    };
+
+    let findings = scan_with_unreadable("pgdata")??.diagnostics;
+    assert_eq!(findings.iter().filter(|d| d.id == "AXD4004").count(), 3);
+
+    let inside = scan_with_unreadable("src/private")?;
+    assert_eq!(inside.err().map(|error| error.exit_code()), Some(4));
+    Ok(())
+}
+
 #[test]
 fn selecting_the_root_skips_other_members() -> TestResult {
     let (_dir, mut options) = workspace()?;
