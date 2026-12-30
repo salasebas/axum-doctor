@@ -1,5 +1,6 @@
 mod facts;
 mod overlay;
+mod production;
 mod scopes;
 mod server_code;
 mod suppressions;
@@ -10,6 +11,7 @@ use crate::model::{FileOverlay, SourceIndex, WorkspaceInfo};
 use crate::DoctorResult;
 
 pub(crate) use self::facts::imports_of;
+pub(crate) use self::production::production_args;
 
 use self::overlay::SourceBoundary;
 use self::walk::scan_package;
@@ -39,6 +41,7 @@ pub(crate) fn build_source_index_with_overlays(
             &mut index,
         )?;
     }
+    production::classify_targets(workspace, &mut index.files);
     index.files.sort_by(|left, right| {
         left.package
             .cmp(&right.package)

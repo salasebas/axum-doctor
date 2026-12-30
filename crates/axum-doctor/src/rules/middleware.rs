@@ -318,8 +318,7 @@ pub(super) fn check_cors_credentials_wildcard(
     context
         .project
         .source_index
-        .files
-        .iter()
+        .production_files()
         .filter_map(|file| {
             active_cors_credentials_wildcard(file).map(|range| (file, range))
         })

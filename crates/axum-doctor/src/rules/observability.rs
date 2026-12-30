@@ -3,7 +3,6 @@ use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 use web_doctor_core::rust_rules::{dbg_macro, debug_prints, missing_tracing_subscriber};
 
 use super::helpers::{route_count, selected_axum_packages, source_file_scan_rule};
-use super::production::production_files;
 
 pub(super) fn rules() -> Vec<RuleDefinition> {
     vec![
@@ -30,8 +29,9 @@ pub(super) fn check_missing_tracing_subscriber(
                 context
                     .project
                     .source_index
-                    .package_files(&pkg.name)
-                    .map(|file| file.text.as_str()),
+                    .production_files()
+                    .filter(|file| file.package == pkg.name)
+                    .map(SourceFile::production_text),
             )
         })
         .collect()
@@ -41,12 +41,14 @@ pub(super) fn check_debug_prints(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    production_files(context.project)
+    context
+        .project
+        .source_index
+        .production_files()
         .filter_map(|file| {
             let (source, syntax) = file.parsed_source()?;
             let handlers = file
-                .functions
-                .iter()
+                .production_functions()
                 .filter(|function| function.is_handler)
                 .map(|function| function.range.clone());
             let ranges = handlers
@@ -62,7 +64,10 @@ pub(super) fn check_dbg_macro(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    production_files(context.project)
+    context
+        .project
+        .source_index
+        .production_files()
         .filter_map(SourceFile::parsed_source)
         .flat_map(|(file, syntax)| dbg_macro::check(metadata, file, syntax))
         .collect()

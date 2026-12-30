@@ -155,6 +155,20 @@ fn repeated_factories_keep_duplicates_scoped_to_one_router(
 }
 
 #[test]
+fn inspect_routes_only_lists_production_routes() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/production_routes");
+    copy_dir(&fixture, temp.path())?;
+    let stdout = inspect_routes(temp.path())?;
+    let routes = stdout
+        .lines()
+        .map(|line| line.split_whitespace().take(2).collect::<Vec<_>>())
+        .collect::<Vec<_>>();
+    assert_eq!(routes, [["GET", "/ready"], ["POST", "/café"]], "{stdout}");
+    Ok(())
+}
+
+#[test]
 fn inspect_partial_utoipa_routes() -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/utoipa_routes");

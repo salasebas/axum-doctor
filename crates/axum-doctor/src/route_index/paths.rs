@@ -4,6 +4,7 @@ use syn::{Expr, ExprCall, ExprMethodCall, Lit, Pat, Path};
 
 use crate::config::DoctorConfig;
 use crate::model::{Confidence, HttpMethod, SourceFile, SourceSpan, UseImport};
+use crate::source_index::production_args;
 
 use super::model::{HandlerReference, MethodRouterCall, Scope};
 
@@ -36,7 +37,7 @@ pub(super) fn expr_path_ident(expr: &Expr) -> Option<String> {
     }
 }
 
-pub(super) fn is_router_constructor(call: &ExprCall) -> bool {
+pub(super) fn is_router_constructor(call: &ExprCall, file: &SourceFile) -> bool {
     let Expr::Path(function) = call.func.as_ref() else {
         return false;
     };
@@ -49,16 +50,17 @@ pub(super) fn is_router_constructor(call: &ExprCall) -> bool {
     let (Some(method), Some(router)) = (segments.next(), segments.next()) else {
         return false;
     };
+    let arity = production_args(&call.args, &file.test_code).count();
     if router == "OpenApiRouter" {
-        return (call.args.is_empty() && (method == "new" || method == "default"))
-            || (call.args.len() == 1 && method == "with_openapi");
+        return (arity == 0 && (method == "new" || method == "default"))
+            || (arity == 1 && method == "with_openapi");
     }
-    router == "Router" && method == "new" && call.args.is_empty()
+    router == "Router" && method == "new" && arity == 0
 }
 
-pub(super) fn registers_routes_macro(call: &ExprMethodCall) -> bool {
+pub(super) fn registers_routes_macro(call: &ExprMethodCall, file: &SourceFile) -> bool {
     call.method == "routes"
-        && matches!(call.args.first(), Some(Expr::Macro(expr))
+        && matches!(production_args(&call.args, &file.test_code).next(), Some(Expr::Macro(expr))
             if expr.mac.path.segments.last().is_some_and(|segment| segment.ident == "routes"))
 }
 
@@ -78,19 +80,20 @@ pub(super) fn method_router_calls(
     expr: &Expr,
     scope: &Scope,
     config: &DoctorConfig,
+    file: &SourceFile,
 ) -> Vec<MethodRouterCall> {
     match expr {
-        Expr::Call(call) => method_router_function_call(call, scope, config)
+        Expr::Call(call) => method_router_function_call(call, scope, config, file)
             .into_iter()
             .collect(),
         Expr::MethodCall(method_call) => {
-            let mut calls = method_router_calls(&method_call.receiver, scope, config);
-            let argument = method_call.args.first();
+            let mut calls = method_router_calls(&method_call.receiver, scope, config, file);
+            let argument = production_args(&method_call.args, &file.test_code).next();
             if let Some(method) = http_method_ident(&method_call.method) {
-                calls.push(method_router_call(method, argument, scope, config));
+                calls.push(method_router_call(method, argument, scope, config, file));
             } else if method_call.method == "layer" || method_call.method == "route_layer" {
                 let markers = argument
-                    .map(|expr| auth_markers(expr, config))
+                    .map(|expr| auth_markers(expr, config, file))
                     .unwrap_or_default();
                 for call in &mut calls {
                     push_unique_strings(&mut call.auth_markers, &markers);
@@ -98,8 +101,8 @@ pub(super) fn method_router_calls(
             }
             calls
         }
-        Expr::Group(group) => method_router_calls(&group.expr, scope, config),
-        Expr::Paren(paren) => method_router_calls(&paren.expr, scope, config),
+        Expr::Group(group) => method_router_calls(&group.expr, scope, config, file),
+        Expr::Paren(paren) => method_router_calls(&paren.expr, scope, config, file),
         _ => Vec::new(),
     }
 }
@@ -108,12 +111,19 @@ fn method_router_function_call(
     call: &ExprCall,
     scope: &Scope,
     config: &DoctorConfig,
+    file: &SourceFile,
 ) -> Option<MethodRouterCall> {
     let Expr::Path(function) = call.func.as_ref() else {
         return None;
     };
     let method = http_method_ident(&function.path.segments.last()?.ident)?;
-    Some(method_router_call(method, call.args.first(), scope, config))
+    Some(method_router_call(
+        method,
+        production_args(&call.args, &file.test_code).next(),
+        scope,
+        config,
+        file,
+    ))
 }
 
 fn method_router_call(
@@ -121,12 +131,13 @@ fn method_router_call(
     handler: Option<&Expr>,
     scope: &Scope,
     config: &DoctorConfig,
+    file: &SourceFile,
 ) -> MethodRouterCall {
     MethodRouterCall {
         method,
         handler: handler.and_then(|expr| HandlerReference::from_expr(expr, scope)),
         auth_markers: handler
-            .map(|expr| auth_markers(expr, config))
+            .map(|expr| auth_markers(expr, config, file))
             .unwrap_or_default(),
     }
 }
@@ -241,8 +252,8 @@ fn qualified_path_key(path: &[String]) -> String {
     path.join("::")
 }
 
-pub(super) fn auth_markers(expr: &Expr, config: &DoctorConfig) -> Vec<String> {
-    let source = span_snippet(expr.span());
+pub(super) fn auth_markers(expr: &Expr, config: &DoctorConfig, file: &SourceFile) -> Vec<String> {
+    let source = span_snippet(file, expr.span());
     config
         .detect
         .auth_extractors
@@ -265,13 +276,13 @@ pub(super) fn router_id(file: &SourceFile, span: &SourceSpan) -> String {
     )
 }
 
-pub(super) fn expr_reference(expr: &Expr) -> String {
+pub(super) fn expr_reference(expr: &Expr, file: &SourceFile) -> String {
     match expr {
         Expr::Path(path) => path_segments(&path.path)
             .map(|segments| segments.join("::"))
-            .unwrap_or_else(|| span_snippet(expr.span()).trim().to_string()),
+            .unwrap_or_else(|| span_snippet(file, expr.span()).trim().to_string()),
         Expr::Call(call) => {
-            let snippet = span_snippet(call.span()).trim().to_string();
+            let snippet = span_snippet(file, call.span()).trim().to_string();
             if snippet.is_empty() {
                 "call expression".to_string()
             } else {
@@ -279,7 +290,7 @@ pub(super) fn expr_reference(expr: &Expr) -> String {
             }
         }
         _ => {
-            let snippet = span_snippet(expr.span()).trim().to_string();
+            let snippet = span_snippet(file, expr.span()).trim().to_string();
             if snippet.is_empty() {
                 "expression".to_string()
             } else {
@@ -325,8 +336,8 @@ pub(super) fn span_start(span: Span) -> proc_macro2::LineColumn {
     span.start()
 }
 
-fn span_snippet(span: Span) -> String {
-    span.source_text().unwrap_or_default()
+fn span_snippet(file: &SourceFile, span: Span) -> String {
+    file.test_code.masked_source_text(span).unwrap_or_default()
 }
 
 /// Canonicalize an Axum route path for duplicate detection.

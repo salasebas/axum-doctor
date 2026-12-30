@@ -1103,7 +1103,7 @@ fn scanner_accepts_in_memory_file_overlays() -> Result<(), Box<dyn std::error::E
         .find(|key| key.path.as_str() == "src/main.rs")
         .ok_or("src/main.rs missing from cache key")?;
     assert_eq!(file_cache_key.overlay_version.as_deref(), Some("editor-42"));
-    assert_eq!(snapshot.cache_key.graph_version, "3");
+    assert_eq!(snapshot.cache_key.graph_version, "4");
     assert!(!snapshot.cache_key.config_hash.is_empty());
     assert!(!snapshot.cache_key.cargo_metadata_hash.is_empty());
     Ok(())

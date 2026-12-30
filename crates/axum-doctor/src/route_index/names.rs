@@ -70,15 +70,13 @@ type Lookup<'a> = (Module<'a>, &'a str, Namespace, Option<Module<'a>>);
 
 pub(super) struct NameResolver<'a> {
     index: &'a FunctionSymbolIndex,
-    in_tests: bool,
     bindings: BTreeMap<Lookup<'a>, Binding<'a>>,
 }
 
 impl<'a> NameResolver<'a> {
-    pub(super) fn new(index: &'a FunctionSymbolIndex, in_tests: bool) -> Self {
+    pub(super) fn new(index: &'a FunctionSymbolIndex) -> Self {
         Self {
             index,
-            in_tests,
             bindings: BTreeMap::new(),
         }
     }
@@ -214,13 +212,13 @@ impl<'a> NameResolver<'a> {
         match namespace {
             Namespace::Function => {
                 for symbol in &scope.functions {
-                    if symbol.name == name && (self.in_tests || !symbol.test_only) {
+                    if symbol.name == name {
                         let item = Binding::Item(Item::Function(symbol), Confidence::High);
                         declare(symbol.file.as_path(), &symbol.visibility, item);
                     }
                 }
                 for (file, constant) in &scope.constants {
-                    if constant.name == name && (self.in_tests || !constant.test_only) {
+                    if constant.name == name {
                         declare(file, &constant.visibility, Binding::Unresolved);
                     }
                 }
@@ -237,7 +235,7 @@ impl<'a> NameResolver<'a> {
                         declare(Utf8Path::new(""), &Visibility::Public, item);
                     }
                     for (file, module) in declarations {
-                        if self.in_tests || !module.test_only {
+                        if !module.test_only {
                             declare(file, &module.visibility, item);
                         }
                     }
@@ -309,13 +307,11 @@ impl<'a> NameResolver<'a> {
         files
     }
 
-    fn imports(&self, owner: Module<'a>) -> Vec<&'a (Utf8PathBuf, UseImport)> {
+    fn imports(&self, owner: Module<'a>) -> &'a [(Utf8PathBuf, UseImport)] {
         self.index
             .module(owner)
-            .into_iter()
-            .flat_map(|scope| &scope.imports)
-            .filter(|(_, import)| self.in_tests || !import.test_only)
-            .collect()
+            .map(|scope| scope.imports.as_slice())
+            .unwrap_or_default()
     }
 }
 

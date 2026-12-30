@@ -124,6 +124,19 @@ With `AXD9001` enabled, the fingerprint for `POST /v1/service_account/` now
 includes the trailing slash. Previously, the report counted it as a second
 occurrence of the path without the slash.
 
+## Test-only routes and binds
+
+For [#57](https://github.com/salasebas/web-doctor/issues/57), we compared
+`db5ecf3` with the fix on the same 608 files. Five runs of each application
+produced identical diagnostics per version and configuration.
+
+With the default rules, `python3 benchmarks/run.py` reported the same 13
+diagnostics on both versions. We repeated the benchmark with `AXD1004`,
+`AXD2006` and `AXD9001` set to `"warn"` under `[rules]` in
+`benchmarks/paths.toml`. The total fell from 126 to 123. Only crates.io
+changed, from 8 to 5. One test route triggered `AXD9001` and two test
+listeners triggered `AXD1004`.
+
 ## Review the diagnostics
 
 Classify each finding as `true_positive`, `false_positive`, or

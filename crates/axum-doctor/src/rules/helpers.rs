@@ -9,8 +9,7 @@ use crate::rule::{
     built_in_metadata, RuleCheck, RuleContext, RuleDefinition, RuleExecutionMode, RuleMetadata,
     RuleMetadataSpec,
 };
-
-use super::production::production_files;
+use crate::source_index::production_args;
 
 pub(super) type RuleSpec = RuleMetadataSpec;
 
@@ -72,11 +71,7 @@ pub(super) fn route_count(context: &RuleContext<'_>, package: &str) -> usize {
 }
 
 pub(super) fn source_contains(context: &RuleContext<'_>, package: &str, needle: &str) -> bool {
-    context
-        .project
-        .source_index
-        .package_files(package)
-        .any(|file| file.text.contains(needle))
+    source_contains_any(context, package, &[needle])
 }
 
 pub(super) fn source_contains_any(
@@ -119,8 +114,8 @@ pub(super) fn find_lines<'a>(
     predicate: fn(&str) -> bool,
 ) -> Vec<(&'a SourceFile, usize, &'a str)> {
     let mut matches = Vec::new();
-    for file in &context.project.source_index.files {
-        for (index, line) in file.text.lines().enumerate() {
+    for file in context.project.source_index.production_files() {
+        for (index, line) in file.production_text().lines().enumerate() {
             if predicate(line) {
                 matches.push((file, index + 1, line));
             }
@@ -137,14 +132,13 @@ pub(super) fn handler_body_diagnostics(
     help: &str,
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
-    for file in production_files(context.project) {
+    for file in context.project.source_index.production_files() {
         let Some((source, syntax)) = file.parsed_source() else {
             continue;
         };
         let handlers = file
-            .functions
-            .iter()
-            .filter(|function| function.is_handler && !function.test_only)
+            .production_functions()
+            .filter(|function| function.is_handler)
             .map(|function| function.range.clone())
             .collect::<Vec<_>>();
         if !handlers.is_empty() {
@@ -176,6 +170,9 @@ struct CorsCredentialsCollector<'a> {
 
 impl<'ast> Visit<'ast> for CorsCredentialsCollector<'_> {
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
+        if self.file.test_code.contains(call.paren_token.span.open()) {
+            return;
+        }
         if is_cors_permissive_call(call) {
             self.wildcard_origin = true;
         }
@@ -183,11 +180,16 @@ impl<'ast> Visit<'ast> for CorsCredentialsCollector<'_> {
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
-        if call.method == "allow_origin" && call.args.iter().any(is_any_expression) {
+        if self.file.test_code.contains(call.method.span()) {
+            return;
+        }
+        let mut args = production_args(&call.args, &self.file.test_code);
+        if call.method == "allow_origin" && args.any(is_any_expression) {
             self.wildcard_origin = true;
         }
         if call.method == "allow_credentials"
-            && is_allow_credentials_true(call)
+            && args.next().is_some_and(is_true)
+            && args.next().is_none()
             && self.credentials_range.is_none()
         {
             self.credentials_range = Some(credentials_range(self.file, call));
@@ -218,12 +220,8 @@ fn is_any_expression(expression: &Expr) -> bool {
         .is_some_and(|segment| segment.ident == "Any")
 }
 
-fn is_allow_credentials_true(call: &ExprMethodCall) -> bool {
-    call.args.len() == 1
-        && call
-            .args
-            .first()
-            .is_some_and(|argument| matches!(ungrouped_expression(argument), Expr::Lit(literal) if matches!(&literal.lit, Lit::Bool(value) if value.value)))
+fn is_true(argument: &Expr) -> bool {
+    matches!(ungrouped_expression(argument), Expr::Lit(literal) if matches!(&literal.lit, Lit::Bool(value) if value.value))
 }
 
 fn ungrouped_expression(expression: &Expr) -> &Expr {
@@ -254,8 +252,9 @@ pub(super) fn handler_has_auth_marker(context: &RuleContext<'_>, route: &RouteIn
     context
         .project
         .source_index
-        .package_files(&route.package)
-        .flat_map(|file| &file.functions)
+        .production_files()
+        .filter(|file| file.package == route.package)
+        .flat_map(SourceFile::production_functions)
         .filter(|function| route_matches_function(route, function))
         .any(|function| {
             context

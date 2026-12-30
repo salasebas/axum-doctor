@@ -6,6 +6,7 @@ use syn::{Expr, ExprCall, ExprMethodCall, ExprPath, Item, ItemFn, Path, Stmt};
 
 use crate::config::DoctorConfig;
 use crate::model::{Confidence, SourceFile, SourceSpan, UnresolvedRouteReferenceKind};
+use crate::source_index::production_args;
 
 use super::materialize::TopologyMaterializer;
 use super::model::{
@@ -69,7 +70,7 @@ impl<'a> FileRouteCollector<'a> {
     ) {
         for item in items {
             match item {
-                Item::Fn(function) => {
+                Item::Fn(function) if !self.file.test_code.contains(function.sig.ident.span()) => {
                     let key = qualified_function_key(module_path, &function.sig.ident.to_string());
                     order.push(key.clone());
                     self.pending.entry(key).or_default().push(RouterFunction {
@@ -77,7 +78,7 @@ impl<'a> FileRouteCollector<'a> {
                         function,
                     });
                 }
-                Item::Mod(module) => {
+                Item::Mod(module) if !self.file.test_code.contains(module.ident.span()) => {
                     let Some((_, items)) = &module.content else {
                         continue;
                     };
@@ -175,6 +176,9 @@ struct FunctionRouteAnalyzer<'a, 'file> {
 impl FunctionRouteAnalyzer<'_, '_> {
     fn analyze_block(&mut self, statements: &[Stmt]) {
         for statement in statements {
+            if self.file.test_code.contains(statement.span()) {
+                continue;
+            }
             match statement {
                 Stmt::Local(local) => self.analyze_local(local),
                 Stmt::Expr(expr, semicolon) => {
@@ -252,7 +256,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
 
     fn router_from_expr(&mut self, expr: &Expr) -> Option<RouterSummary> {
         match expr {
-            Expr::Call(call) if is_router_constructor(call) => {
+            Expr::Call(call) if is_router_constructor(call, self.file) => {
                 Some(self.new_router_summary(call.span(), Confidence::High))
             }
             Expr::Call(call) => self.router_from_function_call(call),
@@ -266,7 +270,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
                 let mut summary = self.router_from_expr(receiver).or_else(|| {
                     calls
                         .iter()
-                        .any(|call| registers_routes_macro(call))
+                        .any(|call| registers_routes_macro(call, self.file))
                         .then(|| self.new_router_summary(receiver.span(), Confidence::Low))
                 })?;
                 for call in calls.into_iter().rev() {
@@ -280,7 +284,8 @@ impl FunctionRouteAnalyzer<'_, '_> {
             Expr::Block(block) => block
                 .block
                 .stmts
-                .last()
+                .iter()
+                .rfind(|statement| !self.file.test_code.contains(statement.span()))
                 .and_then(|statement| match statement {
                     Stmt::Expr(expr, None) => self.router_from_expr(expr),
                     _ => None,
@@ -299,7 +304,10 @@ impl FunctionRouteAnalyzer<'_, '_> {
     }
 
     fn router_from_function_call(&mut self, call: &ExprCall) -> Option<RouterSummary> {
-        if !call.args.is_empty() {
+        if production_args(&call.args, &self.file.test_code)
+            .next()
+            .is_some()
+        {
             return None;
         }
         let Expr::Path(function) = call.func.as_ref() else {
@@ -347,7 +355,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
     }
 
     fn append_route_call(&self, summary: &mut RouterSummary, method_call: &ExprMethodCall) {
-        let mut args = method_call.args.iter();
+        let mut args = production_args(&method_call.args, &self.file.test_code);
         let Some(first) = args.next() else {
             return;
         };
@@ -355,7 +363,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
         let unresolved = |kind, argument| {
             RouterOperation::Unresolved(UnresolvedCall {
                 kind,
-                reference: expr_reference(argument)
+                reference: expr_reference(argument, self.file)
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(" "),
@@ -377,7 +385,8 @@ impl FunctionRouteAnalyzer<'_, '_> {
                 .push(unresolved(UnresolvedRouteReferenceKind::Route, first));
             return;
         };
-        let mut method_calls = method_router_calls(method_router, &self.scope, self.config);
+        let mut method_calls =
+            method_router_calls(method_router, &self.scope, self.config, self.file);
         if method_calls.is_empty() {
             summary.operations.push(unresolved(
                 UnresolvedRouteReferenceKind::Route,
@@ -402,7 +411,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
     }
 
     fn append_nest_call(&mut self, summary: &mut RouterSummary, method_call: &ExprMethodCall) {
-        let mut args = method_call.args.iter();
+        let mut args = production_args(&method_call.args, &self.file.test_code);
         let Some(prefix_expr) = args.next() else {
             return;
         };
@@ -410,7 +419,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
             return;
         };
         let span = method_span(self.file, method_call);
-        let reference = expr_reference(router_expr);
+        let reference = expr_reference(router_expr, self.file);
         let Some(prefix) = route_path_literal(prefix_expr) else {
             summary
                 .operations
@@ -431,11 +440,12 @@ impl FunctionRouteAnalyzer<'_, '_> {
     }
 
     fn append_merge_call(&mut self, summary: &mut RouterSummary, method_call: &ExprMethodCall) {
-        let Some(router_expr) = method_call.args.iter().next() else {
+        let Some(router_expr) = production_args(&method_call.args, &self.file.test_code).next()
+        else {
             return;
         };
         let span = method_span(self.file, method_call);
-        let reference = expr_reference(router_expr);
+        let reference = expr_reference(router_expr, self.file);
         let router = self.router_reference(router_expr, reference, span.clone());
         summary
             .operations
@@ -444,9 +454,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
 
     fn append_fallback_call(&mut self, summary: &mut RouterSummary, method_call: &ExprMethodCall) {
         let span = method_span(self.file, method_call);
-        let handler = method_call
-            .args
-            .iter()
+        let handler = production_args(&method_call.args, &self.file.test_code)
             .next()
             .and_then(|expr| HandlerReference::from_expr(expr, &self.scope));
         summary
@@ -459,7 +467,8 @@ impl FunctionRouteAnalyzer<'_, '_> {
         summary: &mut RouterSummary,
         method_call: &ExprMethodCall,
     ) {
-        let Some(layer_expr) = method_call.args.iter().next() else {
+        let Some(layer_expr) = production_args(&method_call.args, &self.file.test_code).next()
+        else {
             return;
         };
         summary.operations.push(RouterOperation::RouterLayer(
@@ -472,7 +481,8 @@ impl FunctionRouteAnalyzer<'_, '_> {
         summary: &mut RouterSummary,
         method_call: &ExprMethodCall,
     ) {
-        let Some(layer_expr) = method_call.args.iter().next() else {
+        let Some(layer_expr) = production_args(&method_call.args, &self.file.test_code).next()
+        else {
             return;
         };
         summary.operations.push(RouterOperation::RouteLayer(
@@ -482,18 +492,19 @@ impl FunctionRouteAnalyzer<'_, '_> {
 
     fn layer_call(&self, layer_expr: &Expr, method_call: &ExprMethodCall) -> LayerCall {
         LayerCall {
-            layer: expr_reference(layer_expr),
-            auth_markers: auth_markers(layer_expr, self.config),
+            layer: expr_reference(layer_expr, self.file),
+            auth_markers: auth_markers(layer_expr, self.config, self.file),
             span: method_span(self.file, method_call),
         }
     }
 
     fn append_state_call(&mut self, summary: &mut RouterSummary, method_call: &ExprMethodCall) {
-        let Some(state_expr) = method_call.args.iter().next() else {
+        let Some(state_expr) = production_args(&method_call.args, &self.file.test_code).next()
+        else {
             return;
         };
         summary.operations.push(RouterOperation::State(StateCall {
-            state: expr_reference(state_expr),
+            state: expr_reference(state_expr, self.file),
             span: method_span(self.file, method_call),
         }));
     }

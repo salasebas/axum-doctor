@@ -27,8 +27,12 @@ pub fn check<M>(metadata: &RuleMetadata<M>, file: Source<'_>) -> Vec<Diagnostic>
                 "SocketAddr::from(([0, 0, 0, 0],",
                 "SocketAddr::from(([127, 0, 0, 1],",
             ]
-            .iter()
-            .filter_map(|pattern| text.find(pattern))
+            .into_iter()
+            .flat_map(|pattern| text.match_indices(pattern))
+            .filter_map(|(offset, prefix)| {
+                let tail = &text[offset + prefix.len()..];
+                (!is_zero_port(prefix, tail)).then_some(offset)
+            })
             .min()?;
             Some((index + 1, text[..offset].chars().count() + 1, text))
         })
@@ -47,4 +51,19 @@ pub fn check<M>(metadata: &RuleMetadata<M>, file: Source<'_>) -> Vec<Diagnostic>
                 .build()
         })
         .collect()
+}
+
+fn is_zero_port(prefix: &str, tail: &str) -> bool {
+    if prefix.ends_with(':') {
+        return tail
+            .split_once('"')
+            .is_some_and(|(port, _)| port.parse::<u16>() == Ok(0));
+    }
+
+    let Some((port, _)) = tail.split_once(')') else {
+        return false;
+    };
+    let port = port.trim_end();
+    syn::parse_str::<syn::LitInt>(port.strip_suffix(',').unwrap_or(port))
+        .is_ok_and(|lit| lit.base10_digits() == "0" && matches!(lit.suffix(), "" | "u16"))
 }

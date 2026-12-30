@@ -206,7 +206,8 @@ fn a_symlinked_module_prefers_its_own_names_over_a_glob() -> TestResult {
 fn a_file_is_test_only_when_only_tests_reach_it_by_any_path() -> TestResult {
     let admin = "AXD4004 src/admin.rs:1";
     let kid = "AXD4004 src/alias/kid.rs:1";
-    let cases: [(&str, &[&str]); 3] = [
+    let cases: [(&str, &[&str]); 4] = [
+        ("#[cfg(test)] mod alias;", &[]),
         ("#[cfg(test)] mod admin; mod alias;", &[admin, kid]),
         ("mod admin; #[cfg(test)] mod alias;", &[admin]),
         ("#[cfg(test)] mod admin; #[cfg(test)] mod alias;", &[]),
@@ -222,6 +223,31 @@ fn a_file_is_test_only_when_only_tests_reach_it_by_any_path() -> TestResult {
         )?;
         assert_eq!(project.findings()?, expected, "{lib}");
     }
+    Ok(())
+}
+
+#[test]
+fn local_and_explicit_modules_start_in_the_source_directory() -> TestResult {
+    let project = Project::new(
+        &[
+            ("src/lib.rs", "mod foo;"),
+            (
+                "src/foo.rs",
+                r#"
+                #[test] fn check() { mod local { #[path = "x.rs"] mod x; } }
+                #[cfg(test)] #[path = "custom"] mod named { mod y; }
+                mod live { #[path = "x.rs"] mod x; }
+                #[cfg(test)] mod after;
+            "#,
+            ),
+            ("src/local/x.rs", DBG),
+            ("src/custom/y.rs", DBG),
+            ("src/foo/live/x.rs", DBG),
+            ("src/foo/after.rs", DBG),
+        ],
+        &[],
+    )?;
+    assert_eq!(project.findings()?, ["AXD4004 src/foo/live/x.rs:1"]);
     Ok(())
 }
 
