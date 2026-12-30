@@ -13,7 +13,7 @@ fn main() {
 }
 
 async fn user_handler() -> String {
-    let value = Some("user").unwrap();
+    let value = fetch_user().await.unwrap();
     todo!();
     panic!("handler failed: {value}");
 }

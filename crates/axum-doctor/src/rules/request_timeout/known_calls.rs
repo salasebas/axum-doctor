@@ -7,6 +7,7 @@ use crate::route_index::path_segments;
 pub(super) enum KnownCall {
     Router,
     Serve,
+    Drop,
     Wrapper,
     MiddlewareFn,
     OptionalLayer,
@@ -30,6 +31,7 @@ pub(super) fn known_call(path: &[String]) -> Option<KnownCall> {
         }
         ("", "Ok" | "Some") => return Some(KnownCall::Wrapper),
         ("" | "axum", "serve") => return Some(KnownCall::Serve),
+        ("" | "mem", "drop") => return Some(KnownCall::Drop),
         ("ServiceBuilder", "new" | "default") => return Some(KnownCall::ServiceBuilder),
         ("MethodRouter", "new" | "default") => return Some(KnownCall::EmptyMethodRouter),
         _ => {}
@@ -147,11 +149,11 @@ pub(super) fn last_segment(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-pub(super) fn identifiers(tokens: TokenStream) -> Vec<String> {
+pub(super) fn identifiers(tokens: TokenStream) -> Vec<proc_macro2::Ident> {
     let mut names = Vec::new();
     for token in tokens {
         match token {
-            TokenTree::Ident(ident) => names.push(ident.to_string()),
+            TokenTree::Ident(ident) => names.push(ident),
             TokenTree::Group(group) => names.extend(identifiers(group.stream())),
             _ => {}
         }

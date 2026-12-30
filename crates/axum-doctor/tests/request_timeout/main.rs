@@ -1,4 +1,5 @@
 mod modules_and_packages;
+mod waits;
 
 use std::fs;
 use std::path::Path;
@@ -70,10 +71,13 @@ fn assert_severities(
     let mut files = Vec::new();
     let mut root = String::new();
     for (index, (_, source, _)) in cases.iter().enumerate() {
-        root.push_str(&format!("mod case_{index};\n"));
+        root.push_str(&format!("pub mod case_{index};\n"));
         files.push((
             format!("src/case_{index}.rs"),
-            format!("{IMPORTS}\n{}\nasync fn handler() {{}}", source.as_ref()),
+            format!(
+                "{IMPORTS}\n{}\nasync fn handler() {{ load().await }}",
+                source.as_ref()
+            ),
         ));
     }
     files.push(("src/lib.rs".to_owned(), root));
@@ -120,7 +124,7 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
         ),
         (
             "method router and handler",
-            r#"fn app() -> Router {
+            r#"pub fn app() -> Router {
                 Router::new()
                     .route("/a", get(handler).layer(TimeoutLayer::new(LIMIT)))
                     .route("/b", get(handler.layer(TimeoutLayer::new(LIMIT))))
@@ -129,7 +133,7 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
         ),
         (
             "stack held in variables",
-            r#"fn app() -> Router {
+            r#"pub fn app() -> Router {
                 let timeout = TimeoutLayer::new(LIMIT);
                 let stack = ServiceBuilder::new().layer(tower::layer::util::Identity::new()).layer(timeout);
                 Router::new().route("/", get(handler)).layer(stack)
@@ -138,7 +142,7 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
         ),
         (
             "optional layer",
-            r#"fn app(limit: Option<Duration>) -> Router {
+            r#"pub fn app(limit: Option<Duration>) -> Router {
                 Router::new().route("/", get(handler)).layer(
                     ServiceBuilder::new().option_layer(limit.map(|limit| TimeoutLayer::new(limit))),
                 )
@@ -147,7 +151,7 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
         ),
         (
             "conditional reassignment",
-            r#"fn app(limit: Option<Duration>) -> Router {
+            r#"pub fn app(limit: Option<Duration>) -> Router {
                 let mut app = Router::new().route("/", get(handler));
                 if let Some(limit) = limit { app = app.layer(TimeoutLayer::new(limit)); }
                 app
@@ -177,7 +181,7 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
         ),
         (
             "custom middleware with a deadline",
-            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
+            r#"pub fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
             async fn limit(request: Request, next: Next) -> Response {
                 match tokio::time::timeout(LIMIT, next.run(request)).await {
                     Ok(response) => response,
@@ -188,7 +192,7 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
         ),
         (
             "every match arm and an early return",
-            r#"fn app(mode: Mode) -> Router {
+            r#"pub fn app(mode: Mode) -> Router {
                 let app = Router::new().route("/", get(handler));
                 if mode.is_fast() { return app.layer(TimeoutLayer::new(FAST)); }
                 match mode {
@@ -214,14 +218,14 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
             "associated functions",
             r#"impl Api {
                 fn routes() -> Router { Router::new().route("/", get(handler)) }
-                fn app() -> Router { Self::routes().layer(TimeoutLayer::new(LIMIT)) }
+                pub fn app() -> Router { Self::routes().layer(TimeoutLayer::new(LIMIT)) }
             }
             async fn run(l: L) { axum::serve(l, Api::app()).await; }"#,
             &[],
         ),
         (
             "closure middleware with a deadline",
-            r#"fn app() -> Router {
+            r#"pub fn app() -> Router {
                 Router::new().route("/", get(handler)).layer(from_fn(|request, next: Next| async move {
                     tokio::time::timeout(LIMIT, next.run(request)).await.unwrap_or_else(|_| timed_out())
                 }))
@@ -231,7 +235,7 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
         (
             "deadline behind an alias",
             r#"use tokio::time::timeout as deadline;
-            fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
+            pub fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
             async fn limit(request: Request, next: Next) -> Response {
                 deadline(LIMIT, async { next.run(request).await }).await.unwrap_or_else(|_| timed_out())
             }"#,
@@ -241,25 +245,25 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
             "layer replaced by a fake in tests",
             r#"#[cfg(test)] use fakes::NoLayer as Deadline;
             #[cfg(not(test))] use tower_http::timeout::TimeoutLayer as Deadline;
-            fn app() -> Router { Router::new().route("/", get(handler)).layer(Deadline::new(LIMIT)) }"#,
+            pub fn app() -> Router { Router::new().route("/", get(handler)).layer(Deadline::new(LIMIT)) }"#,
             &[],
         ),
         (
             "layer behind a type alias",
             r#"type Deadline = tower_http::timeout::TimeoutLayer;
-            fn app() -> Router { Router::new().route("/", get(handler)).layer(Deadline::new(LIMIT)) }"#,
+            pub fn app() -> Router { Router::new().route("/", get(handler)).layer(Deadline::new(LIMIT)) }"#,
             &[],
         ),
         (
             "empty method router",
-            r#"fn app() -> Router {
+            r#"pub fn app() -> Router {
                 Router::new().route("/", MethodRouter::new().get(handler.layer(TimeoutLayer::new(LIMIT))))
             }"#,
             &[],
         ),
         (
             "optional layer functions",
-            r#"fn app(enabled: bool) -> Router {
+            r#"pub fn app(enabled: bool) -> Router {
                 Router::new()
                     .route("/", get(handler))
                     .layer(tower::util::option_layer(enabled.then_some(TimeoutLayer::new(LIMIT))))
@@ -284,7 +288,7 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
         ),
         (
             "test-only early return",
-            r#"fn app(mode: Mode) -> Router {
+            r#"pub fn app(mode: Mode) -> Router {
                 #[cfg(test)]
                 { return Router::new().route("/testing", get(handler)); }
                 match mode {
@@ -298,14 +302,14 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
         (
             "same alias in another module",
             r#"mod other { type TimeoutLayer = tower_http::timeout::RequestBodyTimeoutLayer; }
-            fn app() -> Router {
+            pub fn app() -> Router {
                 Router::new().route("/", get(handler)).layer(tower_http::timeout::TimeoutLayer::new(LIMIT))
             }"#,
             &[],
         ),
         (
             "test router nested in a test-only block",
-            r#"fn app() -> Router {
+            r#"pub fn app() -> Router {
                 #[cfg(test)]
                 { fn fixture() -> Router { Router::new().route("/test", get(handler)) } }
                 Router::new().route("/", get(handler)).layer(TimeoutLayer::new(LIMIT))
@@ -314,7 +318,7 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
         ),
         (
             "methods added conditionally before the layer",
-            r#"fn app(writable: bool) -> Router {
+            r#"pub fn app(writable: bool) -> Router {
                 let mut methods = MethodRouter::new().get(handler);
                 if writable { methods = methods.post(handler); }
                 Router::new().route("/", methods.layer(TimeoutLayer::new(LIMIT)))
@@ -323,7 +327,7 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
         ),
         (
             "names imported inside the function",
-            r#"fn app() -> Router {
+            r#"pub fn app() -> Router {
                 use tower::ServiceBuilder as Stack;
                 use tower_http::timeout::TimeoutLayer as Deadline;
                 Router::new()
@@ -334,7 +338,7 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
         ),
         (
             "deadline inside an async block",
-            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
+            r#"pub fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
             async fn limit(request: Request, next: Next) -> Response {
                 use tokio::time::timeout;
                 timeout(LIMIT, async { annotate(next.run(request).await) }).await.unwrap_or_else(|_| timed_out())
@@ -343,7 +347,7 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
         ),
         (
             "same name imported again in an inner block",
-            r#"fn app() -> Router {
+            r#"pub fn app() -> Router {
                 let layer = {
                     use tower_http::timeout::RequestBodyTimeoutLayer as Limit;
                     Limit::new(LIMIT)
@@ -360,7 +364,7 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
                 use super::*;
                 pub fn protect(app: Router) -> Router { app }
             }
-            fn app() -> Router {
+            pub fn app() -> Router {
                 let private = {
                     use self::admin::protect;
                     protect(Router::new().route("/admin", get(handler)).layer(TimeoutLayer::new(LIMIT)))
@@ -371,7 +375,7 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
         ),
         (
             "test-only match arm without the layer",
-            r#"fn app(mode: Mode) -> Router {
+            r#"pub fn app(mode: Mode) -> Router {
                 match mode {
                     #[cfg(test)]
                     Mode::Test => Router::new().route("/testing", get(handler)),
@@ -382,7 +386,7 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
         ),
         (
             "factory whose last production expression precedes test-only code",
-            r#"fn app() -> Router { routes().layer(TimeoutLayer::new(LIMIT)) }
+            r#"pub fn app() -> Router { routes().layer(TimeoutLayer::new(LIMIT)) }
             fn routes() -> Router {
                 { Router::new().route("/", get(handler)) }
                 #[cfg(test)]
@@ -393,7 +397,7 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
         (
             "test-only local names that shadow production ones",
             r#"fn protect(app: Router) -> Router { app.layer(TimeoutLayer::new(LIMIT)) }
-            fn app() -> Router {
+            pub fn app() -> Router {
                 #[cfg(test)]
                 use fakes::NoLayer as Deadline;
                 #[cfg(not(test))]
@@ -409,13 +413,13 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
         ),
         (
             "router used only by tests",
-            r#"#[cfg(test)] mod tests { fn app() -> Router { Router::new().route("/", get(handler)) } }"#,
+            r#"#[cfg(test)] mod tests { pub fn app() -> Router { Router::new().route("/", get(handler)) } }"#,
             &[],
         ),
         (
             "middleware that imports tokio::time through self",
             r#"use tokio::time::{self, Instant};
-            fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
+            pub fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
             async fn limit(request: Request, next: Next) -> Response {
                 time::timeout(LIMIT, next.run(request)).await.unwrap_or_else(|_| timed_out())
             }"#,
@@ -429,21 +433,21 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
     assert_severities(&[
         (
             "body timeouts leave the handler unbounded",
-            r#"fn app() -> Router {
+            r#"pub fn app() -> Router {
                 Router::new().route("/", get(handler)).layer(RequestBodyTimeoutLayer::new(LIMIT))
             }"#,
             &[Severity::Warn],
         ),
         (
             "one method outside the layer",
-            r#"fn app() -> Router {
+            r#"pub fn app() -> Router {
                 Router::new().route("/", get(handler).layer(TimeoutLayer::new(LIMIT)).post(handler))
             }"#,
             &[Severity::Warn],
         ),
         (
             "unused timeout layer",
-            r#"fn app() -> Router {
+            r#"pub fn app() -> Router {
                 let _timeout = TimeoutLayer::new(LIMIT);
                 Router::new().route("/", get(handler))
             }"#,
@@ -451,7 +455,7 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
         ),
         (
             "middleware that only times a lookup",
-            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(session)) }
+            r#"pub fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(session)) }
             async fn session(request: Request, next: Next) -> Response {
                 let _ = tokio::time::timeout(LIMIT, load_session()).await;
                 next.run(request).await
@@ -498,14 +502,14 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
         ),
         (
             "method router merged after the layer",
-            r#"fn app() -> Router {
+            r#"pub fn app() -> Router {
                 Router::new().route("/", get(handler).layer(TimeoutLayer::new(LIMIT)).merge(post(handler)))
             }"#,
             &[Severity::Warn],
         ),
         (
             "timeout applied only in tests",
-            r#"fn app() -> Router {
+            r#"pub fn app() -> Router {
                 let mut app = Router::new().route("/", get(handler));
                 #[cfg(test)]
                 { app = app.layer(TimeoutLayer::new(LIMIT)); }
@@ -515,7 +519,7 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
         ),
         (
             "middleware that only times the response body",
-            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(buffer)) }
+            r#"pub fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(buffer)) }
             async fn buffer(request: Request, next: Next) -> Response {
                 let body = next.run(request).await.into_body();
                 tokio::time::timeout(LIMIT, to_bytes(body)).await.into_response()
@@ -524,7 +528,7 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
         ),
         (
             "middleware that mentions a timeout in a log",
-            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(log)) }
+            r#"pub fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(log)) }
             async fn log(request: Request, next: Next) -> Response {
                 tracing::info!("no timeout set");
                 next.run(request).await
@@ -534,7 +538,7 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
         (
             "router behind a type alias",
             r#"type App = Router<()>;
-            fn app() -> App { App::new().route("/", get(handler)) }"#,
+            pub fn app() -> App { App::new().route("/", get(handler)) }"#,
             &[Severity::Warn],
         ),
         (
@@ -547,7 +551,7 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
         ),
         (
             "method registered conditionally on an empty method router",
-            r#"fn app(enabled: bool) -> Router {
+            r#"pub fn app(enabled: bool) -> Router {
                 let mut methods = MethodRouter::new();
                 if enabled { methods = methods.get(handler); }
                 Router::new().route("/", methods)
@@ -556,7 +560,7 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
         ),
         (
             "method added conditionally after the layer",
-            r#"fn app(writable: bool) -> Router {
+            r#"pub fn app(writable: bool) -> Router {
                 let mut methods = get(handler).layer(TimeoutLayer::new(LIMIT));
                 if writable { methods = methods.post(handler); }
                 Router::new().route("/", methods)
@@ -565,7 +569,7 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
         ),
         (
             "middleware that delegates to a deadline only in tests",
-            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
+            r#"pub fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
             async fn limit(request: Request, next: Next) -> Response {
                 #[cfg(test)]
                 { return bounded(request, next).await; }
@@ -575,7 +579,7 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
         ),
         (
             "middleware that delegates to a deadline only in a test match arm",
-            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
+            r#"pub fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
             async fn limit(request: Request, next: Next) -> Response {
                 match mode() {
                     #[cfg(test)]
@@ -588,7 +592,7 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
         ),
         (
             "middleware that times the request only in tests",
-            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
+            r#"pub fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
             async fn limit(request: Request, next: Next) -> Response {
                 tokio::time::timeout(LIMIT, async {
                     #[cfg(test)]
@@ -602,12 +606,12 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
         (
             "router name aliased in another module",
             r#"mod outbound { type Router = SomeOtherRouter; }
-            fn app() -> axum::Router { axum::Router::new().route("/", get(handler)) }"#,
+            pub fn app() -> axum::Router { axum::Router::new().route("/", get(handler)) }"#,
             &[Severity::Warn],
         ),
         (
             "middleware that times the body of a finished response",
-            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(buffer)) }
+            r#"pub fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(buffer)) }
             async fn buffer(request: Request, next: Next) -> Response {
                 tokio::time::timeout(LIMIT, to_bytes(next.run(request).await.into_body(), 1024)).await.into_response()
             }"#,
@@ -615,7 +619,7 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
         ),
         (
             "router renamed inside the function",
-            r#"fn app() -> Router {
+            r#"pub fn app() -> Router {
                 use axum::Router as App;
                 App::new().route("/", get(handler))
             }"#,
@@ -628,7 +632,7 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
                 use super::*;
                 pub fn protect(app: Router) -> Router { app.layer(TimeoutLayer::new(LIMIT)) }
             }
-            fn app() -> Router {
+            pub fn app() -> Router {
                 let private = {
                     use self::admin::protect;
                     protect(Router::new().route("/admin", get(handler)).layer(TimeoutLayer::new(LIMIT)))
@@ -639,8 +643,8 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
         ),
         (
             "two routers with different policies",
-            r#"fn slow() -> Router { Router::new().route("/", get(handler)) }
-            fn fast() -> Router { Router::new().route("/", get(handler)).layer(TimeoutLayer::new(LIMIT)) }"#,
+            r#"pub fn slow() -> Router { Router::new().route("/", get(handler)) }
+            pub fn fast() -> Router { Router::new().route("/", get(handler)).layer(TimeoutLayer::new(LIMIT)) }"#,
             &[Severity::Warn],
         ),
     ])
@@ -651,12 +655,12 @@ fn unresolved_chains_never_claim_a_missing_timeout() -> Result<(), Box<dyn std::
     assert_severities(&[
         (
             "layer from another crate",
-            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(sdk::stack()) }"#,
+            r#"pub fn app() -> Router { Router::new().route("/", get(handler)).layer(sdk::stack()) }"#,
             &[Severity::Info],
         ),
         (
             "timeout layer from another crate",
-            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(sdk::TimeoutLayer::new()) }"#,
+            r#"pub fn app() -> Router { Router::new().route("/", get(handler)).layer(sdk::TimeoutLayer::new()) }"#,
             &[Severity::Info],
         ),
         (
@@ -685,20 +689,20 @@ fn unresolved_chains_never_claim_a_missing_timeout() -> Result<(), Box<dyn std::
         ),
         (
             "handler built by another crate",
-            r#"fn app() -> Router { Router::new().route("/", get(sdk::handler())) }"#,
-            &[Severity::Info],
+            r#"pub fn app() -> Router { Router::new().route("/", get(sdk::handler())) }"#,
+            &[],
         ),
         (
             "service from another crate inside a builder",
-            r#"fn app() -> Router {
+            r#"pub fn app() -> Router {
                 let service = ServiceBuilder::new().layer(TraceLayer::new()).service(sdk::service());
                 Router::new().route_service("/", service)
             }"#,
-            &[Severity::Info],
+            &[],
         ),
         (
             "router changed through a mutable borrow",
-            r#"fn app() -> Router {
+            r#"pub fn app() -> Router {
                 let mut app = Router::new().route("/", get(handler));
                 sdk::configure(&mut app);
                 app
@@ -707,7 +711,7 @@ fn unresolved_chains_never_claim_a_missing_timeout() -> Result<(), Box<dyn std::
         ),
         (
             "router built by a closure",
-            r#"fn app() -> Router {
+            r#"pub fn app() -> Router {
                 let build = || Router::new().route("/", get(handler));
                 build().layer(TimeoutLayer::new(LIMIT))
             }"#,
@@ -715,13 +719,13 @@ fn unresolved_chains_never_claim_a_missing_timeout() -> Result<(), Box<dyn std::
         ),
         (
             "middleware that hands the request to another crate",
-            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
+            r#"pub fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
             async fn limit(request: Request, next: Next) -> Response { sdk::bounded(next.run(request)).await }"#,
             &[Severity::Info],
         ),
         (
             "middleware that races the request in a macro",
-            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
+            r#"pub fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
             async fn limit(request: Request, next: Next) -> Response {
                 tokio::select! {
                     response = next.run(request) => response,
@@ -732,13 +736,13 @@ fn unresolved_chains_never_claim_a_missing_timeout() -> Result<(), Box<dyn std::
         ),
         (
             "recursive builder",
-            r#"fn app() -> Router { build(3, Router::new().route("/", get(handler))) }
+            r#"pub fn app() -> Router { build(3, Router::new().route("/", get(handler))) }
             fn build(left: u8, app: Router) -> Router { if left == 0 { app } else { build(left - 1, app) } }"#,
             &[Severity::Info],
         ),
         (
             "router mounted as a fallback",
-            r#"fn app() -> Router {
+            r#"pub fn app() -> Router {
                 let pages = Router::new().route("/page", get(handler));
                 Router::new()
                     .route("/api", get(handler))
@@ -749,19 +753,19 @@ fn unresolved_chains_never_claim_a_missing_timeout() -> Result<(), Box<dyn std::
         ),
         (
             "trait default that an implementor can replace",
-            r#"trait Api { fn app(&self) -> Router { Router::new().route("/", get(handler)) } }"#,
+            r#"pub trait Api { fn app(&self) -> Router { Router::new().route("/", get(handler)) } }"#,
             &[Severity::Info],
         ),
         (
             "trait default called through its implementor",
             r#"trait Factory { fn routes() -> Router { Router::new().route("/", get(handler)) } }
             impl Factory for Api {}
-            fn app() -> Router { Api::routes().layer(TimeoutLayer::new(LIMIT)) }"#,
+            pub fn app() -> Router { Api::routes().layer(TimeoutLayer::new(LIMIT)) }"#,
             &[Severity::Info],
         ),
         (
             "middleware that delegates to a helper",
-            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
+            r#"pub fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
             async fn limit(request: Request, next: Next) -> Response { bounded(request, next).await }
             async fn bounded(request: Request, next: Next) -> Response {
                 tokio::time::timeout(LIMIT, next.run(request)).await.unwrap_or_else(|_| timed_out())
@@ -770,7 +774,7 @@ fn unresolved_chains_never_claim_a_missing_timeout() -> Result<(), Box<dyn std::
         ),
         (
             "function nested in the factory",
-            r#"fn app() -> Router {
+            r#"pub fn app() -> Router {
                 fn protect(app: Router) -> Router { app.layer(TimeoutLayer::new(LIMIT)) }
                 protect(Router::new().route("/", get(handler)))
             }"#,
@@ -779,7 +783,7 @@ fn unresolved_chains_never_claim_a_missing_timeout() -> Result<(), Box<dyn std::
         (
             "nested function that shadows one without a timeout",
             r#"fn protect(app: Router) -> Router { app }
-            fn app() -> Router {
+            pub fn app() -> Router {
                 fn protect(app: Router) -> Router { app.layer(TimeoutLayer::new(LIMIT)) }
                 protect(Router::new().route("/", get(handler)))
             }"#,
@@ -788,7 +792,7 @@ fn unresolved_chains_never_claim_a_missing_timeout() -> Result<(), Box<dyn std::
         (
             "nested function that shadows one with a timeout",
             r#"fn protect(app: Router) -> Router { app.layer(TimeoutLayer::new(LIMIT)) }
-            fn app() -> Router {
+            pub fn app() -> Router {
                 fn protect(app: Router) -> Router { app }
                 protect(Router::new().route("/", get(handler)))
             }"#,
@@ -797,7 +801,7 @@ fn unresolved_chains_never_claim_a_missing_timeout() -> Result<(), Box<dyn std::
         (
             "middleware that calls a project function named timeout",
             r#"mod wrappers { pub async fn timeout<F: Future>(_: Duration, future: F) -> F::Output { future.await } }
-            fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
+            pub fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
             async fn limit(request: Request, next: Next) -> Response {
                 wrappers::timeout(LIMIT, next.run(request)).await
             }"#,
@@ -805,7 +809,7 @@ fn unresolved_chains_never_claim_a_missing_timeout() -> Result<(), Box<dyn std::
         ),
         (
             "middleware that uses next only to compute a duration",
-            r#"fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
+            r#"pub fn app() -> Router { Router::new().route("/", get(handler)).layer(from_fn(limit)) }
             async fn limit(request: Request, next: Next) -> Response {
                 let _ = tokio::time::timeout(duration_for(&next), warm_up()).await;
                 next.run(request).await
@@ -814,7 +818,7 @@ fn unresolved_chains_never_claim_a_missing_timeout() -> Result<(), Box<dyn std::
         ),
         (
             "covered after an unresolved layer",
-            r#"fn app() -> Router {
+            r#"pub fn app() -> Router {
                 Router::new().route("/", get(handler)).layer(sdk::stack()).layer(TimeoutLayer::new(LIMIT))
             }"#,
             &[],
@@ -826,9 +830,12 @@ fn unresolved_chains_never_claim_a_missing_timeout() -> Result<(), Box<dyn std::
 fn an_unresolved_finding_names_the_code_it_could_not_follow(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
-    let source = r#"fn app() -> Router {
-        Router::new().route("/a", get(handler)).layer(sdk::stack()).route("/b", sdk::handler())
-    }"#;
+    let source = r#"pub fn app() -> Router {
+        Router::new().route("/a", get(handler)).layer(sdk::stack())
+            .route("/b", get(handler).layer(sdk::other()))
+    }
+    async fn handler() { load().await }
+    "#;
     write_package(temp.path(), "service", "", &[("src/lib.rs", source)])?;
     let diagnostics = diagnostics(temp.path())?;
     let evidence = diagnostics
@@ -839,8 +846,8 @@ fn an_unresolved_finding_names_the_code_it_could_not_follow(
     assert_eq!(
         evidence,
         [
-            ("routes", "/a (src/lib.rs:2), /b (src/lib.rs:2)"),
-            ("unresolved", "`sdk::handler(..)`, `sdk::stack(..)`"),
+            ("routes", "/a (src/lib.rs:2), /b (src/lib.rs:3)"),
+            ("unresolved", "`sdk::other(..)`, `sdk::stack(..)`"),
         ]
     );
     Ok(())
@@ -849,7 +856,8 @@ fn an_unresolved_finding_names_the_code_it_could_not_follow(
 #[test]
 fn a_builder_that_fans_out_past_the_call_limit_stays_unresolved(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut source = r#"fn app() -> Router { step_0(Router::new().route("/", get(handler))) }
+    let mut source = r#"pub fn app() -> Router { step_0(Router::new().route("/", get(handler))) }
+async fn handler() { load().await }
 fn step_14(app: Router) -> Router { app.layer(TimeoutLayer::new(LIMIT)) }
 "#
     .to_owned();
@@ -870,7 +878,8 @@ fn nested_timeouts_around_other_work_are_scanned_once() -> Result<(), Box<dyn st
         format!("tokio::time::timeout(LIMIT, {inner})")
     });
     let source = format!(
-        "fn app() -> Router {{ Router::new().route(\"/\", get(handler)).layer(from_fn(session)) }}
+        "pub fn app() -> Router {{ Router::new().route(\"/\", get(handler)).layer(from_fn(session)) }}
+async fn handler() {{ load().await }}
 async fn session(request: Request, next: Next) -> Response {{ {nested}.await; next.run(request).await }}"
     );
     let findings = findings(&[("src/lib.rs", &source)])?;
@@ -882,7 +891,7 @@ async fn session(request: Request, next: Next) -> Response {{ {nested}.await; ne
 fn a_long_route_chain_fits_the_default_thread_stack() -> Result<(), Box<dyn std::error::Error>> {
     let routes = ".route(\"/\", get(handler))".repeat(1_500);
     for test_code in ["", "#[cfg(test)] log();"] {
-        let source = format!("fn app() -> Router {{ {test_code} Router::new(){routes} }}");
+        let source = format!("pub fn app() -> Router {{ {test_code} Router::new(){routes} }}\nasync fn handler() {{ load().await }}");
         let findings = findings(&[("src/lib.rs", &source)])?;
         assert_eq!(findings, [(Severity::Warn, "src/lib.rs".to_owned(), 1)]);
     }
@@ -894,9 +903,10 @@ fn an_inline_suppression_applies_to_one_service() -> Result<(), Box<dyn std::err
     let actual = findings(&[(
         "src/lib.rs",
         "// web-doctor: ignore AXD3003 reason=\"streams for hours\"
-fn events() -> Router { Router::new().route(\"/events\", get(handler)) }
+pub fn events() -> Router { Router::new().route(\"/events\", get(handler)) }
 
-fn api() -> Router { Router::new().route(\"/items\", get(handler)) }
+pub fn api() -> Router { Router::new().route(\"/items\", get(handler)) }
+async fn handler() { load().await }
 ",
     )])?;
     assert_eq!(actual, [(Severity::Warn, "src/lib.rs".to_owned(), 4)]);

@@ -9,7 +9,7 @@ fn callers_in_other_targets_and_packages_cover_a_factory() -> Result<(), Box<dyn
 {
     let router = "use axum::{routing::get, Router};
         pub fn router() -> Router { Router::new().route(\"/\", get(handler)) }
-        async fn handler() {}";
+        async fn handler() { load().await }";
     let main = "fn main() {
             let app = api::router().layer(tower_http::timeout::TimeoutLayer::new(LIMIT));
             serve(listener, app);
@@ -118,7 +118,7 @@ fn middleware_reached_through_a_module_reexport_is_inspected(
         (
             "two imports in one function next to a glob",
             "use quiet::*;
-            fn local() -> Router {
+            pub fn local() -> Router {
                 #[cfg(feature = \"a\")] use self::layers::bounded as limit;
                 #[cfg(not(feature = \"a\"))] use self::quiet::bounded as limit;
                 Router::new().route(\"/\", get(handler)).layer(from_fn(limit))
@@ -184,7 +184,7 @@ fn middleware_reached_through_a_module_reexport_is_inspected(
     let cases = reexports.map(|(name, reexport, middleware, expected)| {
         let source = format!(
             "{LAYERS}\n{reexport}
-            fn app() -> Router {{ Router::new().route(\"/\", get(handler)).layer(from_fn({middleware})) }}"
+            pub fn app() -> Router {{ Router::new().route(\"/\", get(handler)).layer(from_fn({middleware})) }}"
         );
         (name, source, expected)
     });
@@ -197,13 +197,14 @@ fn an_absolute_path_to_a_dependency_ignores_a_local_reexport(
     let api = "pub mod mw {
         pub async fn limit(request: Request, next: Next) -> Response { next.run(request).await }
     }";
-    let app = "fn app() -> Router {
+    let app = "async fn handler() { load().await }
+    pub fn app() -> Router {
         Router::new().route(\"/\", get(handler)).layer(from_fn(::api::mw::limit))
     }";
     let in_module = format!(
         "{LAYERS}
         mod deadlines {{ pub use crate::layers::bounded as limit; }}
-        mod app {{ mod api {{ pub use crate::deadlines as mw; }} {app} }}"
+        pub mod app {{ mod api {{ pub use crate::deadlines as mw; }} {app} }}"
     );
     let in_root = format!(
         "{LAYERS}
@@ -214,7 +215,8 @@ fn an_absolute_path_to_a_dependency_ignores_a_local_reexport(
         "{LAYERS}
         pub mod api {{ pub mod mw {{ pub use crate::layers::bounded as limit; }} }}
         use ::api::mw::limit;
-        fn app() -> Router {{ Router::new().route(\"/\", get(handler)).layer(from_fn(limit)) }}"
+        async fn handler() {{ load().await }}
+        pub fn app() -> Router {{ Router::new().route(\"/\", get(handler)).layer(from_fn(limit)) }}"
     );
     for server in [in_module, in_root, imported] {
         let temp = tempfile::tempdir()?;
@@ -257,9 +259,10 @@ fn a_root_reexport_does_not_replace_a_local_module_or_an_external_crate(
         let source = format!(
             "{LAYERS}
             pub use quiet as api;
-            mod server {{
+            pub mod server {{
+                async fn handler() {{ load().await }}
                 {local_module}
-                fn app() -> Router {{ Router::new().route(\"/\", get(handler)).layer(from_fn({middleware})) }}
+                pub fn app() -> Router {{ Router::new().route(\"/\", get(handler)).layer(from_fn({middleware})) }}
             }}"
         );
         let severities = findings(&[("src/lib.rs", &source)])?
@@ -278,9 +281,9 @@ fn repeated_reexports_that_lengthen_a_path_are_followed_once(
     let source = format!(
         "mod router {{ pub fn router() {{}} }}
         {reexports}
-        fn app() -> Router {{ Router::new().route(\"/\", get(router::missing)) }}"
+        pub fn app() -> Router {{ Router::new().route(\"/\", get(router::missing)) }}"
     );
-    assert_severities(&[("growing path", source, &[Severity::Warn])])
+    assert_severities(&[("growing path", source, &[])])
 }
 
 #[test]
@@ -291,8 +294,9 @@ fn middleware_reexported_by_another_package_is_inspected() -> Result<(), Box<dyn
         }
         pub async fn logged(request: Request, next: Next) -> Response { next.run(request).await }";
     let app = "use crate::server_middleware::{bounded, logged};
-        fn covered() -> Router { Router::new().route(\"/\", get(handler)).layer(from_fn(bounded)) }
-        fn uncovered() -> Router { Router::new().route(\"/\", get(handler)).layer(from_fn(logged)) }";
+        pub fn covered() -> Router { Router::new().route(\"/\", get(handler)).layer(from_fn(bounded)) }
+        pub fn uncovered() -> Router { Router::new().route(\"/\", get(handler)).layer(from_fn(logged)) }
+        async fn handler() { load().await }";
 
     let temp = tempfile::tempdir()?;
     fs::write(
@@ -315,7 +319,7 @@ fn middleware_reexported_by_another_package_is_inspected() -> Result<(), Box<dyn
         &[
             (
                 "src/lib.rs",
-                "pub use server_core::middleware as server_middleware;\nmod app;",
+                "pub use server_core::middleware as server_middleware;\npub mod app;",
             ),
             ("src/app.rs", app),
         ],
@@ -334,7 +338,9 @@ fn type_aliases_resolve_across_targets_and_packages() -> Result<(), Box<dyn std:
         fn bounded() -> AppRouter {
             axum::Router::new().route(\"/\", get(handler)).layer(Deadline::new(LIMIT))
         }
-        fn unbounded() -> AppRouter { AppRouter::new().route(\"/\", get(handler)) }";
+        fn unbounded() -> AppRouter { AppRouter::new().route(\"/\", get(handler)) }
+        async fn handler() { load().await }
+        fn main() { serve(listener, bounded()); serve(other, unbounded()); }";
 
     let temp = tempfile::tempdir()?;
     write_package(
@@ -368,5 +374,62 @@ fn type_aliases_resolve_across_targets_and_packages() -> Result<(), Box<dyn std:
     let findings = scan(temp.path())?;
     assert_eq!(findings.len(), 1);
     assert_eq!((findings[0].0, findings[0].2), (Severity::Warn, 5));
+    Ok(())
+}
+
+#[test]
+fn workspace_factories_keep_their_callers_coverage() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    fs::write(
+        temp.path().join("Cargo.toml"),
+        r#"[workspace]
+members = ["core_api", "users", "server"]
+resolver = "2"
+"#,
+    )?;
+    write_package(
+        &temp.path().join("core_api"),
+        "core_api",
+        "",
+        &[(
+            "src/lib.rs",
+            "pub trait Module { fn router(&self) -> Router; }",
+        )],
+    )?;
+    let routes = r#"use core_api::Module;
+pub struct Users;
+impl Module for Users {
+    fn router(&self) -> Router { Router::new().route("/dyn", get(handler)) }
+}
+impl Users {
+    pub fn app() -> Router { Router::new().route("/static", get(handler)) }
+}
+pub fn api() -> Router { Router::new().route("/macro", get(handler)) }
+async fn handler() { db().await; }"#;
+    write_package(
+        &temp.path().join("users"),
+        "users",
+        "core_api = { path = \"../core_api\" }",
+        &[("src/lib.rs", routes)],
+    )?;
+    let main = r#"async fn main(ms: Vec<Box<dyn core_api::Module>>) {
+        let mut app = users::Users::app().layer(TimeoutLayer::new(LIMIT));
+        for m in ms { app = app.merge(m.router()); }
+        axum::serve(l, app).await;
+        tokio::select! { r = axum::serve(l, users::api()) => r, _ = stop() => Ok(()) }
+    }"#;
+    write_package(
+        &temp.path().join("server"),
+        "server",
+        "core_api = { path = \"../core_api\" }\nusers = { path = \"../users\" }",
+        &[("src/main.rs", main)],
+    )?;
+    let mut actual = scan(temp.path())?;
+    actual.sort_by_key(|finding| finding.2);
+    let severities = actual
+        .iter()
+        .map(|(severity, _, line)| (*severity, *line))
+        .collect::<Vec<_>>();
+    assert_eq!(severities, [(Severity::Info, 4), (Severity::Info, 9)]);
     Ok(())
 }

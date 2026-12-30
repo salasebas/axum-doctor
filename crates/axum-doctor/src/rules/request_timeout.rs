@@ -1,15 +1,18 @@
 mod deadline;
 mod evaluate;
+mod exports;
 mod functions;
 mod known_calls;
 mod production_code;
 mod value;
+mod wait;
 
 use std::collections::BTreeMap;
 
 use crate::model::{ProjectSnapshot, SourceSpan};
 
 pub(super) use value::{Coverage, Service};
+pub(super) use wait::Wait;
 
 pub(super) fn inbound_services(project: &ProjectSnapshot) -> Vec<Service> {
     let index = functions::FunctionIndex::new(project);

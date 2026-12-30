@@ -26,5 +26,5 @@ async fn timed_out(_: BoxError) -> StatusCode {
 }
 
 async fn items() -> &'static str {
-    "items"
+    std::future::pending().await
 }

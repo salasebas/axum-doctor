@@ -187,6 +187,17 @@ impl FunctionSymbolIndex {
         })
     }
 
+    pub(crate) fn function_candidates(
+        &self,
+        caller: Caller<'_>,
+        segments: &[String],
+    ) -> Vec<FunctionSymbolKey> {
+        self.resolve_segments(caller, segments)
+            .iter()
+            .map(|resolved| resolved.symbol.key())
+            .collect()
+    }
+
     pub(crate) fn resolve_function(
         &self,
         caller: Caller<'_>,

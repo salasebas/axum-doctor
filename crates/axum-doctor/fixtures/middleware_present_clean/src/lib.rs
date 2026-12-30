@@ -18,7 +18,7 @@ async fn health() -> &'static str {
 }
 
 async fn ready() -> &'static str {
-    "ok"
+    check_dependencies().await
 }
 
 async fn not_found() -> &'static str {

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD3003",
+      "severity": "warn",
+      "file_suffix": "src/lib.rs",
+      "line": 30,
+      "message_contains": "/records"
+    },
+    {
+      "id": "AXD3003",
+      "severity": "warn",
+      "file_suffix": "src/lib.rs",
+      "line": 36,
+      "message_contains": "/names"
+    }
+  ],
+  "allow_extra_diagnostics": false
+}

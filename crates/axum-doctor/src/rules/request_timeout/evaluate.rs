@@ -3,12 +3,15 @@ mod calls;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 
+use proc_macro2::TokenTree;
+use syn::parse::discouraged::Speculative;
+use syn::parse::ParseStream;
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 use syn::{Block, Expr, FnArg, Local, Macro, Pat, Stmt, Token};
 
 use super::functions::{Function, FunctionIndex};
-use super::known_calls::{describe, identifiers, last_segment};
+use super::known_calls::{describe, last_segment};
 use super::production_code::{production_arms, production_statements, visit_production_code};
 use super::value::{handed_over, Coverage, Service, Value};
 
@@ -22,8 +25,8 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>) -> Vec<Service> {
         called: BTreeSet::new(),
         inlined: BTreeSet::new(),
         inlined_calls: 0,
-        unresolved_paths: BTreeSet::new(),
-        unresolved_methods: BTreeSet::new(),
+        indirect: BTreeSet::new(),
+        unresolved_methods: BTreeMap::new(),
         active: Vec::new(),
         exposed: Vec::new(),
         frame: Frame::new(0, 0, Vec::new()),
@@ -33,23 +36,36 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>) -> Vec<Service> {
     }
 
     let mut services = Vec::new();
+    let mut factories = Vec::new();
     for (id, function) in index.functions.iter().enumerate() {
-        if evaluator.called.contains(&id) {
-            continue;
-        }
         let Some(value) = evaluator.standalone_results.remove(&id) else {
             continue;
         };
         let name = function.signature.ident.to_string();
-        let may_have_caller = function.is_trait_default
-            || evaluator.unresolved_paths.contains(&name)
-            || (function.owner.is_some() && evaluator.unresolved_methods.contains(&name));
+        let may_have_caller = (function.exported && function.is_trait_default)
+            || evaluator.indirect.contains(&id)
+            || evaluator
+                .unresolved_methods
+                .get(&name)
+                .is_some_and(|packages| {
+                    let local = packages.contains(function.file.package.as_str());
+                    (function.is_trait_default && local)
+                        || (function.signature.receiver().is_some() && (local || function.exported))
+                });
         let value = if may_have_caller {
             value.unresolved(&format!("a caller of `{name}`"))
         } else {
             value
         };
-        collect_services(value, &mut services);
+        collect_services(value, &mut |service| {
+            if evaluator.called.contains(&id) {
+                if function.exported || evaluator.indirect.contains(&id) {
+                    factories.push((id, service));
+                }
+            } else if function.exported || may_have_caller || service.handed_over {
+                services.push(service);
+            }
+        });
     }
     let inlined = evaluator.inlined;
     services.extend(
@@ -59,15 +75,29 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>) -> Vec<Service> {
             .filter(|(root, _)| !inlined.contains(root))
             .map(|(_, service)| service),
     );
+    let mounted = services
+        .iter()
+        .chain(factories.iter().map(|(_, service)| service))
+        .flat_map(|service| &service.routes)
+        .flat_map(|route| route.factories.iter().map(|id| (*id, route.registration)))
+        .collect::<BTreeSet<_>>();
+    for (id, mut service) in factories {
+        service
+            .routes
+            .retain(|route| !mounted.contains(&(id, route.registration)));
+        if !service.routes.is_empty() {
+            services.push(service);
+        }
+    }
     services
 }
 
-fn collect_services(value: Value, services: &mut Vec<Service>) {
+fn collect_services(value: Value, emit: &mut impl FnMut(Service)) {
     match value {
-        Value::Service(service) if !service.routes.is_empty() => services.push(service),
+        Value::Service(service) if !service.routes.is_empty() => emit(service),
         Value::Tuple(values) => {
             for value in values {
-                collect_services(value, services);
+                collect_services(value, emit);
             }
         }
         _ => {}
@@ -102,8 +132,8 @@ struct Evaluator<'p> {
     called: BTreeSet<usize>,
     inlined: BTreeSet<usize>,
     inlined_calls: usize,
-    unresolved_paths: BTreeSet<String>,
-    unresolved_methods: BTreeSet<String>,
+    indirect: BTreeSet<usize>,
+    unresolved_methods: BTreeMap<String, BTreeSet<&'p str>>,
     active: Vec<usize>,
     exposed: Vec<(usize, Service)>,
     frame: Frame,
@@ -143,16 +173,19 @@ impl<'p> Evaluator<'p> {
         if !known && exhausted {
             let name = self.index.functions[id].signature.ident.to_string();
             let value = handed_over(args, &format!("`{name}`"));
-            self.unresolved_paths.insert(name);
+            self.indirect.insert(id);
             return value;
         }
         self.called.insert(id);
-        if !affects_callee {
-            return self.standalone(id);
-        }
-        self.inlined.insert(id);
-        self.inlined_calls += 1;
-        self.run(id, self.frame.entry_function, args)
+        let mut value = if affects_callee {
+            self.inlined.insert(id);
+            self.inlined_calls += 1;
+            self.run(id, self.frame.entry_function, args)
+        } else {
+            self.standalone(id)
+        };
+        value.returned_by(id);
+        value
     }
 
     fn run(&mut self, id: usize, entry_function: usize, args: Vec<Value>) -> Value {
@@ -188,7 +221,7 @@ impl<'p> Evaluator<'p> {
                 }
                 Stmt::Expr(expr, _) => {
                     let value = self.eval(expr);
-                    self.expose(value);
+                    self.discard(value);
                 }
                 Stmt::Macro(statement) => self.macro_call(&statement.mac),
                 Stmt::Item(_) => {}
@@ -220,7 +253,7 @@ impl<'p> Evaluator<'p> {
             Pat::Ident(pat) => self.frame.scope.push((pat.ident.to_string(), value)),
             Pat::Type(pat) => self.bind(&pat.pat, value),
             Pat::Paren(pat) => self.bind(&pat.pat, value),
-            Pat::Wild(_) => self.expose(value),
+            Pat::Wild(_) => self.discard(value),
             Pat::TupleStruct(pat)
                 if pat.elems.len() == 1
                     && (pat.path.is_ident("Ok") || pat.path.is_ident("Some")) =>
@@ -247,28 +280,40 @@ impl<'p> Evaluator<'p> {
             .split_off(depth.min(self.frame.scope.len()));
         if !self.frame.diverged {
             for (_, value) in dropped {
-                self.expose(value);
+                self.discard(value);
             }
         }
     }
 
+    fn discard(&mut self, value: Value) {
+        collect_services(value, &mut |service| {
+            if service.handed_over {
+                self.exposed.push((self.frame.entry_function, service));
+            }
+        });
+    }
+
     fn expose(&mut self, value: Value) {
-        let mut services = Vec::new();
-        collect_services(value, &mut services);
-        let root = self.frame.entry_function;
-        self.exposed
-            .extend(services.into_iter().map(|service| (root, service)));
+        collect_services(value, &mut |service| {
+            self.exposed.push((self.frame.entry_function, service));
+        });
     }
 
     fn eval(&mut self, expr: &Expr) -> Value {
         match expr {
-            Expr::Path(path) => match path.path.get_ident() {
-                Some(name) => self.take_variable(&name.to_string()),
-                None => {
-                    self.unresolved_paths.insert(last_segment(&path.path));
-                    Value::Opaque
+            Expr::Path(path) => {
+                if let Some(name) = path.path.get_ident() {
+                    if let Some(value) = self.variable(&name.to_string()) {
+                        return match value {
+                            Value::Moved => Value::Opaque,
+                            _ if value.holds_service() => mem::replace(value, Value::Moved),
+                            _ => value.clone(),
+                        };
+                    }
                 }
-            },
+                self.indirect_call(&path.path);
+                Value::Opaque
+            }
             Expr::Call(call) => self.call(call),
             Expr::MethodCall(_) => self.method_chain(expr),
             Expr::Paren(expr) => self.eval(&expr.expr),
@@ -345,7 +390,7 @@ impl<'p> Evaluator<'p> {
                 Value::Opaque
             }
             Expr::Macro(expr) if last_segment(&expr.mac.path) == "routes" => {
-                Value::Component(Coverage::Missing)
+                self.routes_macro(&expr.mac)
             }
             Expr::Macro(expr) => {
                 self.macro_call(&expr.mac);
@@ -367,17 +412,20 @@ impl<'p> Evaluator<'p> {
             .map(|(_, value)| value)
     }
 
-    fn take_variable(&mut self, name: &str) -> Value {
-        let Some(value) = self.variable(name) else {
-            self.unresolved_paths.insert(name.to_owned());
-            return Value::Opaque;
-        };
-        if value.holds_service() {
-            return mem::replace(value, Value::Moved);
-        }
-        match value {
-            Value::Moved => Value::Opaque,
-            value => value.clone(),
+    fn unresolved_method(&mut self, name: String) {
+        let package = self.function().file.package.as_str();
+        self.unresolved_methods
+            .entry(name)
+            .or_default()
+            .insert(package);
+    }
+
+    fn indirect_call(&mut self, path: &syn::Path) {
+        let caller = self.function();
+        if let Some(id) = self.index.nested(caller, path) {
+            self.indirect.insert(id);
+        } else {
+            self.indirect.extend(self.index.candidates(caller, path));
         }
     }
 
@@ -507,7 +555,7 @@ impl<'p> Evaluator<'p> {
             return;
         };
         for arg in &args {
-            if !matches!(arg, Expr::Path(_)) {
+            if !matches!(arg, Expr::Path(_)) || item.path.is_ident("vec") {
                 self.visit_expr(arg);
             }
         }
@@ -515,16 +563,54 @@ impl<'p> Evaluator<'p> {
 
     fn unparsed_macro(&mut self, item: &Macro) {
         let reason = format!("`{}!`", last_segment(&item.path));
-        for name in identifiers(item.tokens.clone()) {
-            if let Some(variable) = self.variable(&name) {
-                let value = mem::replace(variable, Value::Moved);
-                self.expose(value.unresolved(&reason));
-            } else {
-                self.unresolved_methods.insert(name.clone());
-                self.unresolved_paths.insert(name);
+        if let Ok(references) = item.parse_body_with(macro_references) {
+            for reference in references {
+                let path = match reference {
+                    MacroReference::Method(name) => {
+                        self.unresolved_method(name);
+                        continue;
+                    }
+                    MacroReference::Path(path) => path,
+                };
+                if let Some(name) = path.get_ident() {
+                    if let Some(variable) = self.variable(&name.to_string()) {
+                        let value = mem::replace(variable, Value::Moved);
+                        self.expose(value.unresolved(&reason));
+                        continue;
+                    }
+                }
+                self.indirect_call(&path);
             }
         }
     }
+}
+
+enum MacroReference {
+    Path(syn::Path),
+    Method(String),
+}
+
+fn macro_references(input: ParseStream<'_>) -> syn::Result<Vec<MacroReference>> {
+    use syn::parse::Parser;
+
+    let mut references = Vec::new();
+    while !input.is_empty() {
+        if input.peek(Token![.]) && input.peek2(syn::Ident) && input.peek3(syn::token::Paren) {
+            input.parse::<Token![.]>()?;
+            references.push(MacroReference::Method(
+                input.parse::<syn::Ident>()?.to_string(),
+            ));
+            continue;
+        }
+        let fork = input.fork();
+        if let Ok(path) = syn::Path::parse_mod_style(&fork) {
+            input.advance_to(&fork);
+            references.push(MacroReference::Path(path));
+        } else if let TokenTree::Group(group) = input.parse()? {
+            references.extend(macro_references.parse2(group.stream())?);
+        }
+    }
+    Ok(references)
 }
 
 impl Branch<'_> {
@@ -552,10 +638,12 @@ impl<'ast> Visit<'ast> for Evaluator<'_> {
 }
 
 fn affects_callee(arg: &Value) -> bool {
-    arg.holds_service()
-        || arg
-            .coverage()
-            .is_some_and(|coverage| coverage != Coverage::Missing)
+    match arg {
+        Value::Service(_) | Value::MethodRouter(_) => true,
+        Value::Tuple(values) => values.iter().any(affects_callee),
+        Value::Component(coverage) | Value::Builder(coverage) => *coverage != Coverage::Missing,
+        Value::Opaque | Value::Moved => false,
+    }
 }
 
 fn join_scopes(left: Scope, right: Scope) -> Scope {
