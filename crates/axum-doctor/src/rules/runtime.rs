@@ -2,26 +2,10 @@ use crate::model::{Category, Confidence, Diagnostic, Severity};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 use web_doctor_core::rust_rules::hardcoded_bind;
 
-use super::helpers::{
-    base, find_lines, selected_axum_packages, source_contains, source_contains_any,
-    source_file_scan_rule, RuleSpec,
-};
+use super::helpers::{base, find_lines, source_file_scan_rule, RuleSpec};
 
 pub(super) fn rules() -> Vec<RuleDefinition> {
     vec![
-        source_file_scan_rule(
-            RuleSpec {
-                id: "AXD1001",
-                title: "Missing Tokio runtime",
-                category: Category::Runtime,
-                severity: Severity::Error,
-                confidence: Confidence::Medium,
-                tags: &["runtime", "tokio"],
-                explanation: "Reports Axum servers that appear to call axum::serve without a Tokio runtime marker.",
-                remediation: "Initialize a Tokio runtime, usually with #[tokio::main] on the binary entry point.",
-            },
-            check_missing_tokio_runtime,
-        ),
         source_file_scan_rule(
             RuleSpec {
                 id: "AXD1003",
@@ -40,28 +24,6 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
             check_hardcoded_bind,
         ).opt_in(),
     ]
-}
-
-pub(super) fn check_missing_tokio_runtime(
-    context: &RuleContext<'_>,
-    metadata: &RuleMetadata,
-) -> Vec<Diagnostic> {
-    selected_axum_packages(context.project)
-        .filter(|package| package.has_binary_target())
-        .filter(|package| {
-            source_contains(context, &package.name, "axum::serve")
-                && !source_contains_any(context, &package.name, &["#[tokio::main]", "tokio::runtime"])
-        })
-        .map(|package| {
-            base(metadata)
-                .package(package.name.clone())
-                .message("The package calls axum::serve, but no Tokio runtime marker was found.")
-                .evidence("source", "axum::serve without #[tokio::main] or tokio::runtime")
-                .help("Initialize a Tokio runtime, usually with `#[tokio::main]` on the binary entry point.")
-                .fingerprint(format!("AXD1001:{}:missing-tokio-runtime", package.name))
-                .build()
-        })
-        .collect()
 }
 
 pub(super) fn check_missing_graceful_shutdown(

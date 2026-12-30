@@ -23,8 +23,8 @@ When suppressions or baselines hide findings, a `filtered` section is shown with
 suppressed, baseline ignored, and stale baseline counts. Stale baseline counts
 also include a `baseline --prune` hint. `--verbose` appends human-only scan
 labels such as `scan time`, `packages selected`, `source files scanned`,
-`routes detected`, and diagnostic filter counts. Tests assert labels, not exact
-durations.
+`routes detected`, and diagnostic filter counts. It also lists the names of
+the selected packages.
 
 For each selected package with zero eligible Rust files, `check` and `ci` print
 the package name and file count to stderr. This warning leaves diagnostic
@@ -46,8 +46,10 @@ escape `%`, carriage return, line feed, comma, and colon.
 - Additive fields may be added within the same schema version.
 - Renaming, removing, or changing the type of an existing public field requires
   a schema version bump.
-- Diagnostic ids are stable automation keys. Deprecate a rule id explicitly
-  before replacing it.
+- Diagnostic IDs are stable automation keys. Deprecate a rule explicitly
+  before replacing it. [Retired IDs](rules.md#retired-ids) remain reserved.
+  The analyzer retired AXD0002, AXD0005, AXD1001, and AXD11002 immediately,
+  without a deprecation period or replacement IDs.
 - Full source text and internal scanner indexes must not appear in JSON output.
 
 ## Current Top-Level Shape

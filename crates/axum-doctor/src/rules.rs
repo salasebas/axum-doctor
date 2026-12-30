@@ -15,6 +15,16 @@ mod runtime;
 pub(crate) use project::UNPARSED_SOURCE;
 pub use registry::built_in_rules;
 
+pub(crate) fn retired_rule(id: &str) -> Option<&'static str> {
+    match id {
+        "AXD0002" => Some(include_str!("../docs/rules/AXD0002.md")),
+        "AXD0005" => Some(include_str!("../docs/rules/AXD0005.md")),
+        "AXD1001" => Some(include_str!("../docs/rules/AXD1001.md")),
+        "AXD11002" => Some(include_str!("../docs/rules/AXD11002.md")),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
@@ -144,13 +154,10 @@ mod tests {
     fn built_in_rule_modes_match_expected_ids() {
         let expected_modes = BTreeMap::from([
             ("AXD0001", RuleExecutionMode::Workspace),
-            ("AXD0002", RuleExecutionMode::Workspace),
             ("AXD0003", RuleExecutionMode::Workspace),
-            ("AXD0005", RuleExecutionMode::Workspace),
             ("AXD0006", RuleExecutionMode::Workspace),
             ("AXD0007", RuleExecutionMode::DiagnosticPipeline),
             ("AXD0008", RuleExecutionMode::SourceFileScan),
-            ("AXD1001", RuleExecutionMode::SourceFileScan),
             ("AXD1003", RuleExecutionMode::SourceFileScan),
             ("AXD1004", RuleExecutionMode::SourceFileScan),
             ("AXD2001", RuleExecutionMode::RouteIndex),
@@ -178,7 +185,6 @@ mod tests {
             ("AXD8003", RuleExecutionMode::HandlerBody),
             ("AXD8004", RuleExecutionMode::HandlerBody),
             ("AXD9001", RuleExecutionMode::HandlerBody),
-            ("AXD11002", RuleExecutionMode::WorkspaceFileScan),
             ("AXD11003", RuleExecutionMode::WorkspaceFileScan),
             ("AXD12001", RuleExecutionMode::DependencyGraph),
         ]);
@@ -248,18 +254,6 @@ mod tests {
                 remediation: "Select the intended Axum package or add the direct axum dependency to the application package.",
             },
             ExpectedRule {
-                id: "AXD0002",
-                title: "Multiple Axum apps detected",
-                category: Category::Project,
-                severity: Severity::Warn,
-                confidence: Confidence::High,
-                mode: RuleExecutionMode::Workspace,
-                tags: &["project", "workspace"],
-                docs_url_present: true,
-                explanation: "Reports multi-package selections that contain more than one Axum application package.",
-                remediation: "Run a focused package scan or keep workspace scanning only when multiple Axum apps are intentional.",
-            },
-            ExpectedRule {
                 id: "AXD0003",
                 title: "No Cargo.lock for application package",
                 category: Category::Project,
@@ -270,18 +264,6 @@ mod tests {
                 docs_url_present: true,
                 explanation: "Reports application packages without a Cargo.lock file for reproducible builds.",
                 remediation: "Commit Cargo.lock for application packages so CI and deployments resolve the same dependency graph.",
-            },
-            ExpectedRule {
-                id: "AXD0005",
-                title: "Workspace resolver not configured",
-                category: Category::Project,
-                severity: Severity::Info,
-                confidence: Confidence::High,
-                mode: RuleExecutionMode::Workspace,
-                tags: &["project"],
-                docs_url_present: true,
-                explanation: "Reports workspaces that do not set an explicit Cargo feature resolver.",
-                remediation: "Set workspace.resolver to 2 in the workspace manifest.",
             },
             ExpectedRule {
                 id: "AXD0006",
@@ -318,18 +300,6 @@ mod tests {
                 docs_url_present: true,
                 explanation: "Reports inline suppression directives that did not match any diagnostic in the current run.",
                 remediation: "Remove stale suppressions or update them to match a current diagnostic intentionally.",
-            },
-            ExpectedRule {
-                id: "AXD1001",
-                title: "Missing Tokio runtime",
-                category: Category::Runtime,
-                severity: Severity::Error,
-                confidence: Confidence::Medium,
-                mode: RuleExecutionMode::SourceFileScan,
-                tags: &["runtime", "tokio"],
-                docs_url_present: true,
-                explanation: "Reports Axum servers that appear to call axum::serve without a Tokio runtime marker.",
-                remediation: "Initialize a Tokio runtime, usually with #[tokio::main] on the binary entry point.",
             },
             ExpectedRule {
                 id: "AXD1003",
@@ -654,18 +624,6 @@ mod tests {
                 docs_url_present: true,
                 explanation: "Reports mutating routes without configured authentication markers.",
                 remediation: "Add a configured auth extractor or auth middleware to mutating routes.",
-            },
-            ExpectedRule {
-                id: "AXD11002",
-                title: "Dockerfile uses latest tag",
-                category: Category::Deployment,
-                severity: Severity::Warn,
-                confidence: Confidence::High,
-                mode: RuleExecutionMode::WorkspaceFileScan,
-                tags: &["deployment", "docker"],
-                docs_url_present: true,
-                explanation: "Reports Dockerfiles that use the floating latest image tag.",
-                remediation: "Pin Docker base images to explicit versions or digests.",
             },
             ExpectedRule {
                 id: "AXD11003",

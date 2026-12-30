@@ -1,7 +1,6 @@
 version = 1
 
 [rules]
-AXD0005 = "off"
 AXD2001 = "off"
 AXD2006 = "off"
 AXD2007 = "off"

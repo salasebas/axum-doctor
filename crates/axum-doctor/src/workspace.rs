@@ -51,7 +51,6 @@ pub fn discover_workspace(
         .collect::<DoctorResult<Vec<_>>>()?;
 
     let selected_packages = select_packages(&packages, options)?;
-    let workspace_resolver = workspace_resolver(&manifest_path)?;
     let dependencies = dependency_index(&metadata);
 
     Ok((
@@ -61,7 +60,6 @@ pub fn discover_workspace(
             packages,
             selected_packages,
             cargo_lock_exists,
-            workspace_resolver,
         },
         dependencies,
     ))
@@ -287,22 +285,6 @@ fn dependency_index(metadata: &Metadata) -> DependencyIndex {
             .insert(package.version.to_string());
     }
     DependencyIndex { versions }
-}
-
-fn workspace_resolver(manifest_path: &Utf8Path) -> DoctorResult<Option<String>> {
-    let text = std::fs::read_to_string(manifest_path).map_err(|source| DoctorError::Discovery {
-        message: format!("failed to read manifest `{manifest_path}`"),
-        source: Some(source.to_string()),
-    })?;
-    let value = toml::from_str::<toml::Value>(&text).map_err(|source| DoctorError::Discovery {
-        message: format!("failed to parse manifest `{manifest_path}`"),
-        source: Some(source.to_string()),
-    })?;
-    Ok(value
-        .get("workspace")
-        .and_then(|workspace| workspace.get("resolver"))
-        .and_then(toml::Value::as_str)
-        .map(ToString::to_string))
 }
 
 #[cfg(test)]

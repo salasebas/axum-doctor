@@ -9,7 +9,7 @@ pub use web_doctor_core::{ColorChoice, OutputConfig, RuleConfig, RuleSeverity, S
 
 use crate::model::{Confidence, FailOn, OutputFormat, Profile, Severity};
 use crate::rule::RuleRegistry;
-use crate::rules::built_in_rules;
+use crate::rules::{built_in_rules, retired_rule};
 use crate::{DoctorError, DoctorResult};
 
 /// User configuration for a doctor run.
@@ -75,7 +75,7 @@ impl DoctorConfig {
         profile: Option<Profile>,
         format: Option<OutputFormat>,
     ) -> DoctorResult<Self> {
-        Self::load_with_include_base(workspace_root, explicit_config, profile, format)
+        Self::load_with_include_base(workspace_root, explicit_config, profile, format, |_| {})
             .map(|(config, _)| config)
     }
 
@@ -84,6 +84,7 @@ impl DoctorConfig {
         explicit_config: Option<&Utf8Path>,
         profile: Option<Profile>,
         format: Option<OutputFormat>,
+        on_retired_rule: fn(&str),
     ) -> DoctorResult<(Self, IncludeBase)> {
         let workspace_root = absolute_path(workspace_root, "workspace root")?;
         let mut include_base = IncludeBase::Package;
@@ -117,6 +118,13 @@ impl DoctorConfig {
         }
         config.apply_profile_defaults(fail_on_explicit);
         validate_config(&config, raw_config.as_ref())?;
+        config.rules.retain(|id, _| {
+            if retired_rule(id).is_some() {
+                on_retired_rule(id);
+                return false;
+            }
+            true
+        });
         Ok((config, include_base))
     }
 
@@ -188,7 +196,7 @@ impl DoctorConfig {
     /// Reports whether a rule runs, from its default and the overrides in `rules`.
     #[must_use]
     pub fn rule_enabled(&self, rule_id: &str) -> bool {
-        self.rule_settings().is_enabled(rule_id)
+        retired_rule(rule_id).is_none() && self.rule_settings().is_enabled(rule_id)
     }
 
     pub(crate) fn rule_settings(&self) -> RuleSettings<'_> {
@@ -598,7 +606,7 @@ fn validate_known_table_fields(
 }
 
 fn validate_rule_id(path: &Utf8Path, rule_id: &str, registry: &RuleRegistry) -> DoctorResult<()> {
-    if registry.find(rule_id).is_some() {
+    if registry.find(rule_id).is_some() || retired_rule(rule_id).is_some() {
         return Ok(());
     }
     Err(config_error(format!(
@@ -731,6 +739,16 @@ formatter = "json"
         )?;
 
         assert!(message.contains("output.formatter"));
+        Ok(())
+    }
+
+    #[test]
+    fn retired_overrides_cannot_enable_a_rule() -> Result<(), Box<dyn std::error::Error>> {
+        let config = load_config("[rules.AXD1001]\nenabled = true\n")??;
+
+        assert!(!config.rules.contains_key("AXD1001"));
+        assert!(!config.rule_enabled("AXD1001"));
+        assert!(config.rule_enabled("AXD1003"));
         Ok(())
     }
 

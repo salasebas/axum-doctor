@@ -53,12 +53,13 @@ pub(crate) struct CheckRun {
     pub report: DoctorReport,
     pub config: DoctorConfig,
     pub stats: crate::model::RunStats,
+    pub selected_packages: Vec<String>,
     pub empty_packages: Vec<String>,
 }
 
 /// Runs the currently registered diagnostics.
 pub fn run(options: &CheckOptions) -> DoctorResult<DoctorReport> {
-    Ok(run_with_config(options)?.report)
+    Ok(run_with_config(options, |_| {})?.report)
 }
 
 /// Runs diagnostics for editor integrations using the same scanner and rules as `check`.
@@ -77,8 +78,11 @@ pub fn run_editor(options: &CheckOptions) -> DoctorResult<DoctorReport> {
 }
 
 /// Runs diagnostics for the baseline commands, which need every finding.
-pub(crate) fn run_for_baseline(options: &CheckOptions) -> DoctorResult<CheckRun> {
-    let (snapshot, config) = build_project_snapshot(options)?;
+pub(crate) fn run_for_baseline(
+    options: &CheckOptions,
+    on_retired_rule: fn(&str),
+) -> DoctorResult<CheckRun> {
+    let (snapshot, config) = build_snapshot_with_warnings(options, on_retired_rule)?;
     let unparsed = unparsed_files(&snapshot);
     if !unparsed.is_empty() {
         return Err(DoctorError::Cli {
@@ -92,8 +96,11 @@ pub(crate) fn run_for_baseline(options: &CheckOptions) -> DoctorResult<CheckRun>
 }
 
 /// Runs diagnostics and returns the resolved config used for the scan.
-pub(crate) fn run_with_config(options: &CheckOptions) -> DoctorResult<CheckRun> {
-    let (snapshot, config) = build_project_snapshot(options)?;
+pub(crate) fn run_with_config(
+    options: &CheckOptions,
+    on_retired_rule: fn(&str),
+) -> DoctorResult<CheckRun> {
+    let (snapshot, config) = build_snapshot_with_warnings(options, on_retired_rule)?;
     let baseline = configured_baseline(options, &config)?;
     analyze(options, snapshot, config, baseline.as_ref())
 }
@@ -159,8 +166,9 @@ fn analyze(
     let empty_packages = snapshot
         .workspace
         .selected_packages
-        .into_iter()
+        .iter()
         .filter(|name| snapshot.source_index.package_files(name).next().is_none())
+        .cloned()
         .collect();
 
     let report = DoctorReport::from_processed(
@@ -174,6 +182,7 @@ fn analyze(
         report,
         config,
         stats,
+        selected_packages: snapshot.workspace.selected_packages,
         empty_packages,
     })
 }
@@ -236,6 +245,13 @@ fn read_base_json_report(path: &Utf8Path) -> DoctorResult<JsonReport> {
 pub fn build_project_snapshot(
     options: &CheckOptions,
 ) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
+    build_snapshot_with_warnings(options, |_| {})
+}
+
+pub(crate) fn build_snapshot_with_warnings(
+    options: &CheckOptions,
+    on_retired_rule: fn(&str),
+) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
     let discover_options = DiscoverOptions {
         manifest_path: options.manifest_path.clone(),
         package: options.package.clone(),
@@ -251,6 +267,7 @@ pub fn build_project_snapshot(
         options.config_path.as_deref(),
         options.profile,
         options.format,
+        on_retired_rule,
     )?;
     apply_check_option_overrides(&mut config, options);
     let mut source_index =

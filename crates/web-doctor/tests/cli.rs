@@ -166,6 +166,53 @@ fn sarif_catalog_identifies_web_doctor_and_lists_axum_rules() -> TestResult {
 }
 
 #[test]
+fn retired_overrides_warn_without_masking_active_errors() -> TestResult {
+    let project = axum_project()?;
+    fs::write(
+        project.path().join("web-doctor.toml"),
+        r#"[rules]
+AXD11002 = "off"
+[rules.AXD1001]
+enabled = true
+severity = "error"
+"#,
+    )?;
+    fs::write(
+        project.path().join("src/main.rs"),
+        r#"#[tokio::main(flavor = "current_thread")]
+async fn main() -> std::io::Result<()> {
+    let listener = tokio::net::TcpListener::bind("localhost:0").await?;
+    axum::serve(listener, axum::Router::new()).await
+}"#,
+    )?;
+    let check = cargo_bin_cmd!("cargo-web-doctor")
+        .current_dir(project.path())
+        .args([
+            "check",
+            "--offline",
+            "--profile",
+            "prod",
+            "--fail-on",
+            "error",
+            "--format",
+            "json",
+        ])
+        .assert()
+        .code(1);
+    let stderr = std::str::from_utf8(&check.get_output().stderr)?;
+    for id in ["AXD11002", "AXD1001"] {
+        assert_eq!(stderr.matches(id).count(), 1, "{stderr}");
+    }
+    let report: Value = serde_json::from_slice(&check.get_output().stdout)?;
+    let diagnostics = report["diagnostics"]
+        .as_array()
+        .ok_or("missing diagnostics")?;
+    assert!(diagnostics.iter().any(|d| d["id"] == "AXD2003"));
+    assert!(!diagnostics.iter().any(|d| d["id"] == "AXD1001"));
+    Ok(())
+}
+
+#[test]
 fn stale_baseline_hint_uses_web_doctor() -> TestResult {
     let project = axum_project()?;
     fs::write(

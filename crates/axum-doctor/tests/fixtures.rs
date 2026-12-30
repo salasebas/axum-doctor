@@ -8,9 +8,9 @@ use camino::{Utf8Path, Utf8PathBuf};
 use serde::Deserialize;
 
 const EXPECTATIONS_FILE: &str = "expected-diagnostics.json";
-const OFF_BY_DEFAULT: [&str; 14] = [
-    "AXD0002", "AXD1004", "AXD2001", "AXD2006", "AXD2007", "AXD2010", "AXD3001", "AXD3002",
-    "AXD3004", "AXD3005", "AXD4001", "AXD9001", "AXD11002", "AXD12001",
+const OFF_BY_DEFAULT: [&str; 12] = [
+    "AXD1004", "AXD2001", "AXD2006", "AXD2007", "AXD2010", "AXD3001", "AXD3002", "AXD3004",
+    "AXD3005", "AXD4001", "AXD9001", "AXD12001",
 ];
 
 #[test]
@@ -321,6 +321,66 @@ fn missing_lockfile_fixture_expectation_matches() -> Result<(), Box<dyn std::err
         .join("fixtures")
         .join("missing_lockfile");
     run_fixture_case(&case)
+}
+
+#[test]
+fn verbose_scan_lists_only_selected_packages() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/workspace_rule_findings");
+    copy_dir(&fixture, temp.path())?;
+    for args in [&[][..], &["--exclude", "workspace-rule-app-one"]] {
+        let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+            .current_dir(temp.path())
+            .args([
+                "check",
+                "--offline",
+                "--profile",
+                "ci",
+                "--format",
+                "human",
+                "--fail-on",
+                "warn",
+                "--workspace",
+                "--verbose",
+            ])
+            .args(args)
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout)?;
+        assert!(stdout.contains("workspace-rule-app-two"), "{stdout}");
+        assert_eq!(
+            stdout.contains("workspace-rule-app-one"),
+            args.is_empty(),
+            "{stdout}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn retired_ids_are_explainable_but_never_reused() -> Result<(), Box<dyn std::error::Error>> {
+    let catalog = built_in_rules()?;
+    for id in ["AXD0002", "AXD0005", "AXD1001", "AXD11002"] {
+        assert!(!catalog.iter().any(|rule| rule.id == id), "{id}");
+        let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
+            .args(["explain", id])
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        let explanation = String::from_utf8(output.stdout)?;
+        assert!(
+            explanation.contains(id) && explanation.contains("Retired"),
+            "{explanation}"
+        );
+        let json = std::process::Command::cargo_bin("cargo-axum-doctor")?
+            .args(["explain", id, "--format", "json"])
+            .output()?;
+        assert!(json.status.success(), "{json:?}");
+        let entry: serde_json::Value = serde_json::from_slice(&json.stdout)?;
+        assert_eq!(entry["id"], id);
+        assert_eq!(entry["retired"], true);
+        assert_eq!(entry["explanation"], explanation);
+    }
+    Ok(())
 }
 
 #[test]

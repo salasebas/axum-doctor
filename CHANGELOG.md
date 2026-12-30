@@ -9,7 +9,7 @@ notes. Version sections are added during release preparation.
 
 ### Rules that are now off by default
 
-These 14 rules no longer run unless you turn them on:
+These 12 rules no longer run unless you turn them on:
 
 - AXD9001 does not know the project's own auth extractors.
 - AXD3001, AXD3002, AXD3004 and AXD4001 infer a missing feature from text in one
@@ -18,13 +18,11 @@ These 14 rules no longer run unless you turn them on:
   serves an endpoint.
 - AXD1004, AXD2010 and AXD3005 often report intentional code.
 - AXD12001 overlaps with `cargo tree -d`.
-- AXD0002 and AXD11002 are candidates for removal.
 
 To restore the previous behavior, add the rules you want to the config file:
 
 ```toml
 [rules]
-AXD0002 = { enabled = true }
 AXD1004 = { enabled = true }
 AXD2001 = { enabled = true }
 AXD2006 = { enabled = true }
@@ -36,7 +34,6 @@ AXD3004 = { enabled = true }
 AXD3005 = { enabled = true }
 AXD4001 = { enabled = true }
 AXD9001 = { enabled = true }
-AXD11002 = { enabled = true }
 AXD12001 = { enabled = true }
 ```
 
@@ -62,3 +59,10 @@ Setting a severity or confidence enables the rule unless you specify
 - In `web-doctor-core`, `registry.settings(&overrides)` resolves
   overrides against defaults. `RuleRegistry::run`, `Baseline::stale_count` and
   `Baseline::prune` take it as an argument, and `DiagnosticPolicy::rules` holds it.
+
+### Retired rules
+
+Both Cargo commands retire AXD0002, AXD0005, AXD1001, and AXD11002
+immediately. `check --verbose` lists selected packages. Scans no longer
+recommend a Cargo resolver, infer a missing Tokio runtime, or warn about
+floating Docker `:latest` tags. `explain` still describes each retired ID.

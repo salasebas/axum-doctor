@@ -2,11 +2,6 @@
   "version": 1,
   "expect": [
     {
-      "id": "AXD1001",
-      "severity": "error",
-      "message_contains": "no Tokio runtime marker"
-    },
-    {
       "id": "AXD1003",
       "severity": "warn",
       "file_suffix": "src/main.rs",
@@ -103,4 +98,3 @@
   ],
   "allow_extra_diagnostics": false
 }
-
