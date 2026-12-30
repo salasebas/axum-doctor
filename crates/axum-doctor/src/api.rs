@@ -2,6 +2,8 @@
 
 use std::{env, panic, thread};
 
+use crate::runner::LoadedWorkspace;
+
 pub use crate::cli::run_cli;
 pub use crate::config::{
     AppType, BaselineConfig, ColorChoice, ConfigOrigin, DetectConfig, DoctorConfig, OutputConfig,
@@ -50,19 +52,96 @@ pub fn run_editor_check(
     options: &ScanOptions,
     overlays: Vec<FileOverlay>,
 ) -> DoctorResult<ScanReport> {
-    let mut editor_options = options.clone();
-    editor_options.overlays = overlays;
-    editor_options.introduced_only = false;
-    editor_options.base_report = None;
-    editor_options.changed_files.clear();
-    editor_options.changed_ranges.clear();
-    on_scan_thread(|| crate::runner::run_editor(&editor_options))
+    let options = editor_options(options, overlays);
+    on_scan_thread(|| crate::runner::run_editor(&options))
+}
+
+/// A workspace loaded once for repeated editor checks.
+///
+/// [`EditorWorkspace::load`] asks Cargo for the workspace and reads the
+/// configuration. [`EditorWorkspace::check`] reuses both and starts no Cargo
+/// process, so it costs only the scan.
+///
+/// Each check reads the Rust sources, the ignore files, the workspace
+/// `Dockerfile` and the baseline again.
+///
+/// A loaded workspace never refreshes itself. Load a new one after a change to:
+///
+/// - a `Cargo.toml`, `Cargo.lock` or Cargo configuration file,
+/// - the doctor configuration file or the [`ScanOptions`],
+/// - the target files that Cargo discovers, such as a new `src/bin/admin.rs`,
+/// - the environment, such as `AXUM_DOCTOR_PROFILE` or the Rust toolchain.
+///
+/// Until then, checks report on the workspace as it was loaded. Use
+/// [`run_editor_check`] when you cannot observe those changes.
+///
+/// # Examples
+///
+/// ```no_run
+/// use axum_doctor::{EditorWorkspace, FileOverlay, ScanOptions};
+///
+/// # fn main() -> axum_doctor::DoctorResult<()> {
+/// let options = ScanOptions::default();
+/// let mut workspace = EditorWorkspace::load(&options)?;
+/// let edited = FileOverlay::new("src/main.rs", "fn main() {}", "2");
+/// let report = workspace.check(vec![edited])?;
+///
+/// // After `Cargo.toml` changes:
+/// workspace = EditorWorkspace::load(&options)?;
+/// # let _ = (report, workspace);
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone)]
+pub struct EditorWorkspace {
+    loaded: LoadedWorkspace,
+}
+
+impl EditorWorkspace {
+    /// Resolves the workspace and its configuration.
+    ///
+    /// This ignores the same options as [`run_editor_check`]: `overlays` and
+    /// those for introduced-only filtering. With `locked`, Cargo verifies
+    /// `Cargo.lock` here. Later checks do not verify it again. Like
+    /// [`run_check`], this runs on its own thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DoctorError`] when Cargo rejects the workspace or its lockfile,
+    /// when the configuration is invalid or when the thread cannot start.
+    pub fn load(options: &ScanOptions) -> DoctorResult<Self> {
+        let options = editor_options(options, Vec::new());
+        on_scan_thread(|| LoadedWorkspace::load(options)).map(|loaded| Self { loaded })
+    }
+
+    /// Scans the current sources with in-memory file overlays.
+    ///
+    /// While the loaded inputs are current, the report equals the one from
+    /// [`run_editor_check`]. Overlays apply only to this check. The scan runs on
+    /// its own thread, as in [`run_check`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DoctorError`] when the scan fails, the baseline cannot be read
+    /// or the scan thread cannot start. The workspace stays usable.
+    pub fn check(&self, overlays: Vec<FileOverlay>) -> DoctorResult<ScanReport> {
+        on_scan_thread(|| self.loaded.run_editor(&overlays))
+    }
+}
+
+fn editor_options(options: &ScanOptions, overlays: Vec<FileOverlay>) -> ScanOptions {
+    ScanOptions {
+        overlays,
+        introduced_only: false,
+        base_report: None,
+        changed_files: Vec::new(),
+        changed_ranges: Vec::new(),
+        ..options.clone()
+    }
 }
 
 // proc-macro2 keeps every parsed source in a thread-local map until the thread exits.
-fn on_scan_thread(
-    scan: impl FnOnce() -> DoctorResult<ScanReport> + Send,
-) -> DoctorResult<ScanReport> {
+fn on_scan_thread<T: Send>(scan: impl FnOnce() -> DoctorResult<T> + Send) -> DoctorResult<T> {
     thread::scope(|scope| {
         thread::Builder::new()
             .name("axum-doctor".to_string())
@@ -100,6 +179,7 @@ const PUBLIC_API_SYMBOLS: &[&str] = &[
     "public_api_symbols",
     "run_check",
     "run_editor_check",
+    "EditorWorkspace",
     "run_cli",
     "FileOverlay",
     "SourceRange",
@@ -148,8 +228,9 @@ mod tests {
 
     #[test]
     fn scan_panic_reaches_the_caller_with_its_payload() {
-        let caught =
-            panic::catch_unwind(|| on_scan_thread(|| panic::resume_unwind(Box::new("boom"))));
+        let caught = panic::catch_unwind(|| {
+            on_scan_thread::<ScanReport>(|| panic::resume_unwind(Box::new("boom")))
+        });
 
         assert_eq!(
             caught
@@ -164,6 +245,7 @@ mod tests {
         let symbols = public_api_symbols();
         assert!(symbols.contains(&"run_check"));
         assert!(symbols.contains(&"run_editor_check"));
+        assert!(symbols.contains(&"EditorWorkspace"));
         assert!(symbols.contains(&"run_cli"));
         assert!(symbols.contains(&"ScanOptions"));
         assert!(symbols.contains(&"ScanReport"));

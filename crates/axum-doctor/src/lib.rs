@@ -28,10 +28,11 @@ pub use cli::run_cli_for;
 pub use api::{
     public_api_symbols, run_check, run_cli, run_editor_check, AppType, BaselineConfig, Category,
     ColorChoice, Confidence, ConfigOrigin, DetectConfig, Diagnostic, DiagnosticBuilder,
-    DoctorConfig, Evidence, FailOn, FileOverlay, JsonDiagnostic, JsonDiffMetadata, JsonReport,
-    JsonScanMode, JsonSummary, JsonTool, OutputConfig, OutputFormat, PathsConfig, Profile,
-    ProjectConfig, RuleConfig, RuleSeverity, RuntimeKind, ScanCacheKey, ScanOptions, ScanReport,
-    Severity, SourcePosition, SourceRange, SourceSpan, Summary, SuppressionConfig, ToolInfo,
+    DoctorConfig, EditorWorkspace, Evidence, FailOn, FileOverlay, JsonDiagnostic, JsonDiffMetadata,
+    JsonReport, JsonScanMode, JsonSummary, JsonTool, OutputConfig, OutputFormat, PathsConfig,
+    Profile, ProjectConfig, RuleConfig, RuleSeverity, RuntimeKind, ScanCacheKey, ScanOptions,
+    ScanReport, Severity, SourcePosition, SourceRange, SourceSpan, Summary, SuppressionConfig,
+    ToolInfo,
 };
 
 /// Unstable implementation details exposed for temporary tooling and tests.

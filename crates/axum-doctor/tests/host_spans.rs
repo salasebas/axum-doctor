@@ -1,6 +1,8 @@
 use std::fs;
 
-use axum_doctor::{run_check, run_editor_check, DoctorResult, ScanOptions, ScanReport};
+use axum_doctor::{
+    run_check, run_editor_check, DoctorResult, EditorWorkspace, ScanOptions, ScanReport,
+};
 use proc_macro2::{extra::invalidate_current_thread_spans, Ident, Span};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -46,4 +48,9 @@ fn run_check_leaves_the_host_source_map_untouched() -> TestResult {
 #[test]
 fn run_editor_check_leaves_the_host_source_map_untouched() -> TestResult {
     assert_host_spans_untouched(|options| run_editor_check(options, Vec::new()))
+}
+
+#[test]
+fn editor_workspace_leaves_the_host_source_map_untouched() -> TestResult {
+    assert_host_spans_untouched(|options| EditorWorkspace::load(options)?.check(Vec::new()))
 }

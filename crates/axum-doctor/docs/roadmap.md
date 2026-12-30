@@ -23,8 +23,9 @@ This roadmap covers the Axum analyzer. Shared infrastructure belongs in `web-doc
   fingerprint first. Changed-file and changed-range filters are secondary and
   must not hide route diagnostics with new route identities.
 - The public Rust API is the crate-root facade mirrored by `api`. It includes
-  check/editor entry points, `FileOverlay`, ranges, cache keys, JSON DTOs, and
-  diagnostic/config value types while scanner internals remain private.
+  check/editor entry points, the reusable `EditorWorkspace`, `FileOverlay`,
+  ranges, cache keys, JSON DTOs, and diagnostic/config value types while scanner
+  internals remain private.
 - Fixture coverage is maintained through focused matrix scenarios and inventory
   guards. Prefer current-state guarantees over exact fixture counts in status
   docs.

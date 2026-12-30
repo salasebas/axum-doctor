@@ -18,15 +18,67 @@ copies those overlays into `CheckOptions.overlays`, and then uses the same
 workspace discovery, source index, route index, rule registry, and diagnostic
 pipeline as `run_check`.
 
-Each `run_check` or `run_editor_check` call scans on its own thread and blocks
-until the report is ready. A long-lived process can call them repeatedly without
-accumulating parsed source.
+Each `run_check`, `run_editor_check` or `EditorWorkspace::check` call scans on
+its own thread and blocks until the report is ready. A long-lived process can
+call them repeatedly without accumulating parsed source.
 
 When you select one package, relative overlay paths start at its package root.
 When you select several packages, they start at the workspace root. Use an
 absolute path to target the same file across selections. For example, an
 overlay for `services/api/src/lib.rs` in a multi-package scan affects only
 the package at `services/api`.
+
+### Reuse a loaded workspace
+
+For a single check, call `run_editor_check`. It asks Cargo for the workspace
+on every call.
+
+```rust,ignore
+let report = run_editor_check(&options, overlays)?;
+```
+
+For repeated checks, load the workspace once and call `check` for each edit.
+
+```rust,ignore
+let mut workspace = EditorWorkspace::load(&options)?;
+let report = workspace.check(overlays)?;
+```
+
+Both APIs return the same report while the loaded inputs are current.
+
+| Input | Read by |
+| --- | --- |
+| Overlays, Rust sources, ignore files, `Dockerfile`, baseline | every `check` |
+| `Cargo.toml`, `Cargo.lock`, Cargo configuration and targets | `load` |
+| Doctor configuration, `ScanOptions`, `AXUM_DOCTOR_*` and `WEB_DOCTOR_*` | `load` |
+
+A loaded workspace does not watch files. When an input of `load` changes,
+replace the workspace:
+
+```rust,ignore
+workspace = EditorWorkspace::load(&options)?;
+```
+
+Watch these events:
+
+- a `Cargo.toml`, `Cargo.lock`, `.cargo/config.toml` or doctor configuration
+  file changes,
+- a target file appears or disappears, such as `src/main.rs`, `src/lib.rs` or a
+  file in `src/bin`, `tests`, `examples` or `benches`,
+- the Rust toolchain or the environment changes.
+
+If `load` fails, for example while someone edits `Cargo.toml`, you can keep the
+previous workspace. Its reports describe the Cargo state it was loaded with.
+
+With `locked`, `load` fails when `Cargo.lock` is outdated. `check` does not
+verify the lockfile again, so a report does not prove that the lockfile is still
+current. For that guarantee, load again or use `run_editor_check`.
+
+Without `locked`, `load` can create a missing `Cargo.lock`. Load again when the
+file appears. Until then, checks can still report `AXD0003` for selected Axum
+packages with binary targets.
+
+### Report format
 
 Editor reports set JSON `mode = "editor"` and keep `diff = null`. The entry
 point is intentionally report-oriented rather than LSP-oriented: callers can
