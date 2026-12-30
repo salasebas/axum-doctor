@@ -63,6 +63,10 @@ confidence = "high"
 Some rules are off by default. [Rules](rules.md#configure-a-rule) lists them and
 explains how `enabled`, `severity` and `confidence` interact.
 
+Use the exact route paths in `health_paths`, `readiness_paths`, and
+`public_paths`. For example, `/login` does not cover `/login/`.
+A trailing `*` in `public_paths` matches any path with the given prefix.
+
 Profiles currently tune default exit strictness:
 
 - `dev`: local development defaults

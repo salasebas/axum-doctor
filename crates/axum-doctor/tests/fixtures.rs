@@ -58,6 +58,36 @@ fn fixture_expectations_match() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[cfg(feature = "unstable-api")]
+#[test]
+fn services_count_once_per_layer() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/route_registrations");
+    copy_dir(&fixture, temp.path())?;
+    let (snapshot, _) = axum_doctor::unstable::build_project_snapshot(&ScanOptions {
+        manifest_path: Some(utf8_path(temp.path())?.join("Cargo.toml")),
+        ..ScanOptions::default()
+    })?;
+    let index = snapshot.route_index;
+    assert!(index.unresolved_references.is_empty());
+    let mut route_layers = Vec::new();
+    let mut router_layers = Vec::new();
+    for router in index.routers.iter().filter(|r| !r.route_layers.is_empty()) {
+        assert!(router.routes.is_empty());
+        for layer in &router.route_layers {
+            route_layers.push((layer.routes_before, layer.routes_after));
+        }
+        for layer in &router.router_layers {
+            router_layers.push((layer.routes_before, layer.routes_after));
+        }
+    }
+    route_layers.sort_unstable();
+    router_layers.sort_unstable();
+    assert_eq!(route_layers, [(0, 0), (1, 1), (2, 0)]);
+    assert_eq!(router_layers, [(1, 1), (2, 0), (2, 0)]);
+    Ok(())
+}
+
 #[test]
 fn factory_and_local_bindings_keep_the_extended_router() -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;

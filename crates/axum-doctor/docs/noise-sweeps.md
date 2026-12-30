@@ -86,7 +86,7 @@ default marker.
 ## Opt-in rules
 
 [Issue #55](https://github.com/salasebas/web-doctor/issues/55) makes 14 rules opt-in.
-With the same pinned applications and `prod` profile, the default scan reports
+With the same pinned applications and `prod` profile, the scan at `20931f9` reported
 17 errors and warnings. The previous defaults at `b8fde1b` reported 176.
 
 | Application | Files scanned | Previous errors | Previous warnings | Errors | Warnings | Info |
@@ -102,9 +102,27 @@ Each column reports one scan. Counts matched across five runs per application
 with the release binary and the benchmark flags above. File counts and the three
 informational findings stayed the same. No run reported critical findings.
 
-The remaining errors and warnings come from `AXD3003` (7), `AXD6002` (5),
+The remaining errors and warnings came from `AXD3003` (7), `AXD6002` (5),
 `AXD2003` (3), `AXD2011` (1), and `AXD8002` (1). The change affects which rules
 run. It can hide valid findings too.
+
+## Route registrations
+
+After the [route registration fix](https://github.com/salasebas/web-doctor/issues/56),
+the five pinned projects produced 14 diagnostics per scan, down from 18
+on `14d7149`. Each project produced identical diagnostics across five runs
+on each revision. Both revisions scanned the same number of files per project.
+
+- Chroma went from 5 to 4. Counting `route_service` removed its only
+  `AXD2011` error.
+- Kanidm went from 5 to 2. Distinguishing paths by their trailing slash
+  removed all three `AXD2003` errors.
+- The reports for crates.io, docs.rs, and Atuin stayed at 5, 0, and 3
+  diagnostics respectively.
+
+With `AXD9001` enabled, the fingerprint for `POST /v1/service_account/` now
+includes the trailing slash. Previously, the report counted it as a second
+occurrence of the path without the slash.
 
 ## Review the diagnostics
 

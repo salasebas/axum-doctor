@@ -34,7 +34,7 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 severity: Severity::Error,
                 confidence: Confidence::High,
                 tags: &["router"],
-                explanation: "Reports duplicate routes by package, HTTP method, and canonical path.",
+                explanation: "Reports duplicate routes by router, HTTP method, and canonical path.",
                 remediation: "Remove or rename duplicate route registrations so each method and canonical path is unique.",
             },
             check_duplicate_routes,
@@ -399,7 +399,7 @@ pub(super) fn check_route_layer_empty(
                     base(metadata)
                         .package(package.name.clone())
                         .span(layer.span.clone())
-                        .message("route_layer appears before any route in this file.")
+                        .message("route_layer appears before any route on this router.")
                         .evidence("route_layer", layer.layer.clone())
                         .help("Add routes before route_layer, or use Router::layer if you intend to wrap fallback behavior.")
                         .fingerprint(format!(

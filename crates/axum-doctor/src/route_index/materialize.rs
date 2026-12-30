@@ -24,14 +24,37 @@ pub(super) struct TopologyMaterializer<'a> {
     pub(super) materialized_roots: BTreeSet<String>,
 }
 
+#[derive(Default)]
+struct MaterializedRoutes {
+    methods: Vec<MaterializedRoute>,
+    service_count: usize,
+}
+
+impl MaterializedRoutes {
+    fn len(&self) -> usize {
+        self.methods.len() + self.service_count
+    }
+
+    fn extend(&mut self, child: Self) {
+        self.methods.extend(child.methods);
+        self.service_count += child.service_count;
+    }
+}
+
 impl TopologyMaterializer<'_> {
-    pub(super) fn materialize_summary(
+    pub(super) fn materialize_root(&mut self, root: &RouterSummary) {
+        let routes = self.materialize_summary(root, "", &[]);
+        self.routes
+            .extend(routes.methods.into_iter().map(|route| route.info));
+    }
+
+    fn materialize_summary(
         &mut self,
         summary: &RouterSummary,
         prefix: &str,
         inherited_state: &[String],
-    ) -> Vec<MaterializedRoute> {
-        let mut routes = Vec::<MaterializedRoute>::new();
+    ) -> MaterializedRoutes {
+        let mut routes = MaterializedRoutes::default();
         let mut nested = Vec::new();
         let mut merges = Vec::new();
         let mut fallbacks = Vec::new();
@@ -46,8 +69,15 @@ impl TopologyMaterializer<'_> {
         for operation in &summary.operations {
             match operation {
                 RouterOperation::Route(route) => {
-                    self.materialize_route_call(summary, prefix, route, &active_state, &mut routes);
+                    self.materialize_route_call(
+                        summary,
+                        prefix,
+                        route,
+                        &active_state,
+                        &mut routes.methods,
+                    );
                 }
+                RouterOperation::Service => routes.service_count += 1,
                 RouterOperation::Nest(nest) => {
                     let child_id = nest.router.summary.as_ref().map(|child| child.id.clone());
                     nested.push(NestedRouterEdge {
@@ -121,7 +151,7 @@ impl TopologyMaterializer<'_> {
                 }
                 RouterOperation::RouteLayer(layer) => {
                     let before = routes.len();
-                    for route in &mut routes {
+                    for route in &mut routes.methods {
                         route.info.route_layers.push(layer.layer.clone());
                         route.info.layers.push(layer.layer.clone());
                         push_unique_strings(&mut route.info.auth_markers, &layer.auth_markers);
@@ -143,7 +173,7 @@ impl TopologyMaterializer<'_> {
                 }
                 RouterOperation::RouterLayer(layer) => {
                     let before = routes.len();
-                    for route in &mut routes {
+                    for route in &mut routes.methods {
                         route.info.router_layers.push(layer.layer.clone());
                         route.info.layers.push(layer.layer.clone());
                         push_unique_strings(&mut route.info.auth_markers, &layer.auth_markers);
@@ -159,7 +189,7 @@ impl TopologyMaterializer<'_> {
                 }
                 RouterOperation::State(state_call) => {
                     let state_value = state_call.state.clone();
-                    for route in &mut routes {
+                    for route in &mut routes.methods {
                         push_unique_string(&mut route.info.state, state_value.clone());
                     }
                     push_unique_string(&mut active_state, state_value.clone());
@@ -191,6 +221,7 @@ impl TopologyMaterializer<'_> {
         }
 
         let route_nodes = routes
+            .methods
             .iter()
             .map(|route| RouteNode {
                 id: route.id.clone(),

@@ -146,10 +146,7 @@ impl<'a> FileRouteCollector<'a> {
             {
                 continue;
             }
-            let routes = materializer.materialize_summary(&root, "", &[]);
-            materializer
-                .routes
-                .extend(routes.into_iter().map(|route| route.info));
+            materializer.materialize_root(&root);
         }
 
         let mut seen = BTreeSet::new();
@@ -332,6 +329,8 @@ impl FunctionRouteAnalyzer<'_, '_> {
     fn append_method_call(&mut self, summary: &mut RouterSummary, method_call: &ExprMethodCall) {
         if method_call.method == "route" || method_call.method == "routes" {
             self.append_route_call(summary, method_call);
+        } else if method_call.method == "route_service" || method_call.method == "nest_service" {
+            summary.operations.push(RouterOperation::Service);
         } else if method_call.method == "nest" {
             self.append_nest_call(summary, method_call);
         } else if method_call.method == "merge" {
