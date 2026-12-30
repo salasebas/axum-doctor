@@ -3,14 +3,16 @@ mod dependencies;
 mod deployment;
 mod handlers;
 mod helpers;
+mod inbound;
 mod middleware;
 mod observability;
 mod production;
 mod project;
 mod registry;
-mod request_timeout;
 mod routing;
 mod runtime;
+
+use crate::model::ProjectSnapshot;
 
 pub(crate) use handlers::PANIC_IN_HANDLER;
 pub(crate) use project::UNPARSED_SOURCE;
@@ -23,6 +25,33 @@ pub(crate) fn retired_rule(id: &str) -> Option<&'static str> {
         "AXD1001" => Some(include_str!("../docs/rules/AXD1001.md")),
         "AXD11002" => Some(include_str!("../docs/rules/AXD11002.md")),
         _ => None,
+    }
+}
+
+pub(crate) struct RuleProject {
+    pub(crate) snapshot: ProjectSnapshot,
+    services: std::cell::OnceCell<Vec<inbound::Service>>,
+}
+
+impl RuleProject {
+    pub(crate) fn new(snapshot: ProjectSnapshot) -> Self {
+        Self {
+            snapshot,
+            services: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn services(&self) -> &[inbound::Service] {
+        self.services
+            .get_or_init(|| inbound::inbound_services(&self.snapshot))
+    }
+}
+
+impl std::ops::Deref for RuleProject {
+    type Target = ProjectSnapshot;
+
+    fn deref(&self) -> &Self::Target {
+        &self.snapshot
     }
 }
 
@@ -455,8 +484,8 @@ mod tests {
                 mode: RuleExecutionMode::SourceFileScan,
                 tags: &["middleware", "security"],
                 docs_url_present: true,
-                explanation: "Reports applications that do not appear to install request body limit middleware.",
-                remediation: "Install a request body limit for browser-facing or untrusted request bodies.",
+                explanation: "Reports services where Axum's default body limit is disabled without a replacement or body limit coverage is uncertain.",
+                remediation: "Keep the default extractor limit, set DefaultBodyLimit::max, or apply RequestBodyLimitLayer.",
             },
             ExpectedRule {
                 id: "AXD3005",

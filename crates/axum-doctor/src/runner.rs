@@ -14,7 +14,7 @@ use crate::model::{
 use crate::report_schema::JsonReport;
 use crate::route_index::build_route_index;
 use crate::rule::RuleContext;
-use crate::rules::{built_in_rules, UNPARSED_SOURCE};
+use crate::rules::{built_in_rules, RuleProject, UNPARSED_SOURCE};
 use crate::source_index::build_source_index_with_overlays;
 use crate::workspace::{discover_workspace, DiscoverOptions};
 use crate::{DoctorError, DoctorResult};
@@ -134,17 +134,19 @@ fn configured_baseline(
 
 fn analyze(
     options: &CheckOptions,
-    mut snapshot: ProjectSnapshot,
+    snapshot: ProjectSnapshot,
     config: DoctorConfig,
     baseline: Option<&Baseline>,
 ) -> DoctorResult<CheckRun> {
     let registry = built_in_rules();
+    let project = RuleProject::new(snapshot);
     let context = RuleContext {
-        project: &snapshot,
+        project: &project,
         config: &config,
     };
     let settings = config.rule_settings();
     let raw_diagnostics = registry.run(&context, &settings);
+    let mut snapshot = project.snapshot;
     let stats = crate::model::RunStats {
         packages_selected: snapshot.workspace.selected_packages.len(),
         source_files_scanned: snapshot.source_index.distinct_files().count(),

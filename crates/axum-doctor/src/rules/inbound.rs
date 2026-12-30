@@ -1,3 +1,4 @@
+mod body;
 mod deadline;
 mod evaluate;
 mod exports;
@@ -21,7 +22,7 @@ pub(super) fn inbound_services(project: &ProjectSnapshot) -> Vec<Service> {
         let SourceSpan { file, line, column } = &service.span;
         let key = (service.package.clone(), file.to_string(), *line, *column);
         if let Some(known) = services.get_mut(&key) {
-            value::join_routes(&mut known.routes, service.routes, Coverage::min);
+            value::join_routes(&mut known.routes, service.routes, value::Join::Exposures);
         } else {
             services.insert(key, service);
         }

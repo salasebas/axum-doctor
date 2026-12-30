@@ -110,7 +110,7 @@ struct Frame {
     entry_function: usize,
     function: usize,
     scope: Scope,
-    returned: Value,
+    returned: Option<Value>,
     diverged: bool,
 }
 
@@ -120,7 +120,7 @@ impl Frame {
             entry_function,
             function,
             scope,
-            returned: Value::Opaque,
+            returned: None,
             diverged: false,
         }
     }
@@ -203,9 +203,9 @@ impl<'p> Evaluator<'p> {
         self.active.pop();
         let frame = mem::replace(&mut self.frame, caller);
         if frame.diverged {
-            frame.returned
+            frame.returned.unwrap_or(Value::Opaque)
         } else {
-            frame.returned.join(tail)
+            join_return(frame.returned, tail)
         }
     }
 
@@ -366,8 +366,7 @@ impl<'p> Evaluator<'p> {
             Expr::Return(expr) => {
                 if let Some(expr) = &expr.expr {
                     let value = self.eval(expr);
-                    let returned = mem::replace(&mut self.frame.returned, Value::Opaque);
-                    self.frame.returned = returned.join(value);
+                    self.frame.returned = Some(join_return(self.frame.returned.take(), value));
                 }
                 self.frame.diverged = true;
                 Value::Opaque
@@ -522,12 +521,12 @@ impl<'p> Evaluator<'p> {
     }
 
     fn deferred(&mut self, body: impl FnOnce(&mut Self) -> Value) -> Value {
-        let returned = mem::replace(&mut self.frame.returned, Value::Opaque);
+        let returned = self.frame.returned.take();
         let diverged = mem::replace(&mut self.frame.diverged, false);
         let value = body(self);
         let own = mem::replace(&mut self.frame.returned, returned);
         self.frame.diverged = diverged;
-        own.join(value)
+        join_return(own, value)
     }
 
     fn closure(&mut self, closure: &syn::ExprClosure) -> Value {
@@ -637,11 +636,18 @@ impl<'ast> Visit<'ast> for Evaluator<'_> {
     }
 }
 
+fn join_return(previous: Option<Value>, value: Value) -> Value {
+    match previous {
+        Some(previous) => previous.join(value),
+        None => value,
+    }
+}
+
 fn affects_callee(arg: &Value) -> bool {
     match arg {
         Value::Service(_) | Value::MethodRouter(_) => true,
         Value::Tuple(values) => values.iter().any(affects_callee),
-        Value::Component(coverage) | Value::Builder(coverage) => *coverage != Coverage::Missing,
+        Value::Component(layer) | Value::Builder(layer) => layer.timeout != Coverage::Missing,
         Value::Opaque | Value::Moved => false,
     }
 }

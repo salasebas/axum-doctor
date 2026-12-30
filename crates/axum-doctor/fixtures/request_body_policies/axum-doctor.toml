@@ -1,0 +1,11 @@
+version = 1
+
+[rules]
+AXD2001 = "off"
+AXD2006 = "off"
+AXD2007 = "off"
+AXD3001 = "off"
+AXD3002 = "off"
+AXD3003 = "off"
+AXD4001 = "off"
+AXD9001 = "off"

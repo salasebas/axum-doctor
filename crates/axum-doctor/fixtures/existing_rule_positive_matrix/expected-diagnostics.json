@@ -44,11 +44,6 @@
       "message_contains": "No request timeout"
     },
     {
-      "id": "AXD3004",
-      "severity": "warn",
-      "message_contains": "No request body limit"
-    },
-    {
       "id": "AXD3005",
       "severity": "error",
       "file_suffix": "src/main.rs",

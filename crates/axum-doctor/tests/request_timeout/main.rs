@@ -432,6 +432,22 @@ fn inbound_timeouts_cover_the_service_they_wrap() -> Result<(), Box<dyn std::err
 fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::Error>> {
     assert_severities(&[
         (
+            "a handler in another module shares the factory name",
+            r#"mod pages { pub async fn index() { load().await } }
+            pub fn pages() -> Router { Router::new().route("/", get(pages::index)) }
+            pub fn index() -> Router { Router::new().route("/other", get(handler)) }"#,
+            &[Severity::Warn, Severity::Warn],
+        ),
+        (
+            "opaque stack returned by a local constructor",
+            r#"struct Stack;
+            impl Stack {
+                fn new() -> Self { sdk::base().layer(TraceLayer::new_for_http()) }
+            }
+            pub fn app() -> Router { Router::new().route("/", get(handler)).layer(Stack::new()) }"#,
+            &[Severity::Warn],
+        ),
+        (
             "body timeouts leave the handler unbounded",
             r#"pub fn app() -> Router {
                 Router::new().route("/", get(handler)).layer(RequestBodyTimeoutLayer::new(LIMIT))
@@ -653,6 +669,23 @@ fn services_outside_a_timeout_are_reported() -> Result<(), Box<dyn std::error::E
 #[test]
 fn unresolved_chains_never_claim_a_missing_timeout() -> Result<(), Box<dyn std::error::Error>> {
     assert_severities(&[
+        (
+            "trace layer wraps an opaque service",
+            r#"pub fn app() -> Router {
+                use axum::routing::get_service;
+                use tower_http::trace::TraceLayer;
+                Router::new().route("/", get_service(TraceLayer::new_for_http().layer(sdk::service())))
+            }"#,
+            &[],
+        ),
+        (
+            "identity helper with an extractor limit",
+            r#"fn id<T>(value: T) -> T { value }
+            pub fn app() -> Router {
+                Router::new().route("/", get(handler)).layer(id(axum::extract::DefaultBodyLimit::max(1)))
+            }"#,
+            &[Severity::Info],
+        ),
         (
             "layer from another crate",
             r#"pub fn app() -> Router { Router::new().route("/", get(handler)).layer(sdk::stack()) }"#,

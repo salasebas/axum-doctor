@@ -4,10 +4,10 @@ use crate::model::{Category, Confidence, Diagnostic, Severity};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
 use super::helpers::{
-    active_cors_credentials_wildcard, base, find_lines, missing_package_pattern,
+    active_cors_credentials_wildcard, base, find_lines, missing_package_pattern, package,
     source_file_scan_rule, RuleSpec,
 };
-use super::request_timeout::{inbound_services, Coverage, Service, Wait};
+use super::inbound::{Coverage, Service, Wait};
 
 pub(super) fn rules() -> Vec<RuleDefinition> {
     vec![
@@ -58,8 +58,8 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 severity: Severity::Warn,
                 confidence: Confidence::Medium,
                 tags: &["middleware", "security"],
-                explanation: "Reports applications that do not appear to install request body limit middleware.",
-                remediation: "Install a request body limit for browser-facing or untrusted request bodies.",
+                explanation: "Reports services where Axum's default body limit is disabled without a replacement or body limit coverage is uncertain.",
+                remediation: "Keep the default extractor limit, set DefaultBodyLimit::max, or apply RequestBodyLimitLayer.",
             },
             check_missing_body_limit,
         ).opt_in(),
@@ -126,9 +126,11 @@ pub(super) fn check_missing_timeout(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    inbound_services(context.project)
-        .into_iter()
-        .filter_map(|service| timeout_diagnostic(metadata, &service))
+    context
+        .project
+        .services()
+        .iter()
+        .filter_map(|service| timeout_diagnostic(metadata, service))
         .collect()
 }
 
@@ -136,7 +138,7 @@ fn timeout_diagnostic(metadata: &RuleMetadata, service: &Service) -> Option<Diag
     let (missing, unresolved): (Vec<_>, Vec<_>) = service
         .routes
         .iter()
-        .filter(|route| route.coverage != Coverage::Covered)
+        .filter(|route| route.wait.is_some() && route.coverage != Coverage::Covered)
         .partition(|route| route.coverage == Coverage::Missing);
     let (severity, prefix, routes) = if missing.is_empty() {
         (
@@ -154,10 +156,10 @@ fn timeout_diagnostic(metadata: &RuleMetadata, service: &Service) -> Option<Diag
     let route = routes.iter().copied().min_by_key(|route| {
         (
             !route.label.starts_with('/'),
-            !matches!(route.wait, Wait::Body(_)),
+            !matches!(route.wait, Some(Wait::Body(_))),
         )
     })?;
-    let reason = route.wait.reason();
+    let reason = route.wait.as_ref()?.reason();
     let message = format!(
         "{prefix} `{}`. This route can wait because {reason}.",
         route.label
@@ -210,14 +212,70 @@ pub(super) fn check_missing_body_limit(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    missing_package_pattern(
-        context,
-        metadata,
-        &["DefaultBodyLimit", "RequestBodyLimitLayer", "BodyLimit"],
-        "No request body limit was detected.",
-        "Set a DefaultBodyLimit or RequestBodyLimitLayer for APIs accepting JSON or uploads.",
-        "AXD3004",
-        "missing-body-limit",
+    context
+        .project
+        .services()
+        .iter()
+        .filter_map(|service| {
+            let package =
+                package(context.project, &service.package).filter(|p| p.depends_on_axum)?;
+            body_limit_diagnostic(metadata, service, package.axum_version.as_ref())
+        })
+        .collect()
+}
+
+fn body_limit_diagnostic(
+    metadata: &RuleMetadata,
+    service: &Service,
+    axum: Option<&semver::Version>,
+) -> Option<Diagnostic> {
+    let mut missing = BTreeSet::new();
+    let mut unresolved = BTreeSet::new();
+    for route in &service.routes {
+        for method in &route.methods {
+            let label = || {
+                format!(
+                    "{} {} ({}:{})",
+                    method.name, route.label, route.span.file, route.span.line
+                )
+            };
+            match method.coverage(axum) {
+                Coverage::Missing => {
+                    missing.insert(label());
+                }
+                Coverage::Unresolved(reason) => {
+                    unresolved.insert(format!("{} ({reason})", label().trim_start()));
+                }
+                Coverage::Covered => {}
+            }
+        }
+    }
+    let mut diagnostic = base(metadata)
+        .package(service.package.clone())
+        .span(service.span.clone());
+    if !missing.is_empty() {
+        diagnostic = diagnostic
+            .message("Axum's default request body limit is disabled without a replacement on these routes.")
+            .evidence("routes", listed(missing.into_iter()))
+            .help("Keep the default limit, set `DefaultBodyLimit::max(bytes)`, or apply `RequestBodyLimitLayer`.");
+    } else if !unresolved.is_empty() {
+        diagnostic = diagnostic
+            .severity(Severity::Info)
+            .message("Request body limit coverage could not be confirmed for these routes.")
+            .help("Check how the handler reads the body and whether the service limits it.");
+    } else {
+        return None;
+    }
+    if !unresolved.is_empty() {
+        diagnostic = diagnostic.evidence("unresolved", listed(unresolved.into_iter()));
+    }
+    Some(
+        diagnostic
+            .fingerprint(format!(
+                "AXD3004:{}:{}:{}",
+                service.package, service.span.file, service.span.line
+            ))
+            .build(),
     )
 }
 
