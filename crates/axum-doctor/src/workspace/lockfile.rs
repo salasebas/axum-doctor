@@ -1,10 +1,10 @@
 //! Reads each member's axum version from `Cargo.lock` without resolving the dependency graph.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-use cargo_metadata::{Dependency, Metadata, Package, Source};
+use cargo_metadata::{Dependency, Edition, Metadata, Package, Source};
 use semver::{Version, VersionReq};
 use serde::Deserialize;
 
@@ -13,13 +13,14 @@ struct Lockfile {
     version: u32,
     #[serde(default)]
     package: Vec<LockedPackage>,
+    patch: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Deserialize)]
 struct LockedPackage {
     name: String,
     version: Version,
-    source: Option<String>,
+    source: Option<Source>,
     #[serde(default)]
     dependencies: Vec<String>,
 }
@@ -27,7 +28,7 @@ struct LockedPackage {
 impl LockedPackage {
     /// The source without the commit that Cargo appends to git sources.
     fn declared_source(&self) -> Option<&str> {
-        let source = self.source.as_deref()?;
+        let source = self.source.as_ref()?.repr.as_str();
         Some(source.split_once('#').map_or(source, |(url, _)| url))
     }
 
@@ -53,7 +54,6 @@ impl LockedPackage {
 pub(super) fn axum_versions(members: &Metadata) -> Option<BTreeMap<String, Version>> {
     let root = members.workspace_root.as_std_path();
     if env::var_os("CARGO_RESOLVER_LOCKFILE_PATH").is_some()
-        || !manifest_keeps_sources(&root.join("Cargo.toml"))
         || !cargo_configs().is_some_and(|configs| configs.iter().all(config_keeps_sources))
     {
         return None;
@@ -62,9 +62,6 @@ pub(super) fn axum_versions(members: &Metadata) -> Option<BTreeMap<String, Versi
 }
 
 /// Reads the versions from `lock`, or returns `None` unless it proves every member's.
-///
-/// The number of local packages must match and every locked dependency must still be declared,
-/// so that Cargo refreshes a lock that lists a removed member or dependency.
 ///
 /// A changed feature list on an external dependency is invisible here. It can leave the lock
 /// outdated, but it does not move the versions that members are pinned to.
@@ -80,7 +77,10 @@ fn locked_axum_versions(members: &Metadata, lock: &Lockfile) -> Option<BTreeMap<
         .package
         .iter()
         .filter(|package| package.source.is_none());
-    if local.count() != members.packages.len() {
+    let patch_count = locked_patch_count(members, &packages)?;
+    if local.count() != members.packages.len() + patch_count
+        || (patch_count > 0 && lock.patch.is_some())
+    {
         return None;
     }
 
@@ -96,7 +96,11 @@ fn locked_axum_versions(members: &Metadata, lock: &Lockfile) -> Option<BTreeMap<
         .collect::<Option<HashMap<_, _>>>()?;
     let mut versions = BTreeMap::new();
     for member in &members.packages {
-        let locked = locked_dependencies(member, &packages)?;
+        let entry = packages
+            .get(member.name.as_str())?
+            .iter()
+            .find(|package| package.source.is_none() && package.version == member.version)?;
+        let locked = locked_dependencies(entry, &packages)?;
         if !proves_versions(member, members, &locked, &member_roots) {
             return None;
         }
@@ -161,15 +165,10 @@ fn is_enabled(optional: &Dependency, member: &Package, members: &Metadata) -> bo
         .any(|values| values.contains(&activation))
 }
 
-/// Resolves the names in a member's lock entry, such as `http 0.2.12`.
 fn locked_dependencies<'a>(
-    member: &Package,
+    entry: &LockedPackage,
     packages: &HashMap<&str, Vec<&'a LockedPackage>>,
 ) -> Option<Vec<&'a LockedPackage>> {
-    let entry = packages
-        .get(member.name.as_str())?
-        .iter()
-        .find(|package| package.source.is_none() && package.version == member.version)?;
     entry
         .dependencies
         .iter()
@@ -190,18 +189,192 @@ fn locked_dependencies<'a>(
         .collect()
 }
 
-fn manifest_keeps_sources(path: &Path) -> bool {
-    read_toml::<toml::Table>(path).is_some_and(|manifest| {
-        let patched = manifest
-            .get("patch")
-            .and_then(toml::Value::as_table)
-            .is_some_and(|sources| !sources.values().all(is_empty_table));
-        !patched && manifest.get("replace").is_none_or(is_empty_table)
-    })
+#[derive(Deserialize)]
+struct WorkspaceManifest {
+    #[serde(default)]
+    patch: HashMap<String, HashMap<String, PathPatch>>,
+    #[serde(default)]
+    replace: toml::Table,
 }
 
-fn is_empty_table(value: &toml::Value) -> bool {
-    value.as_table().is_some_and(toml::Table::is_empty)
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PathPatch {
+    path: PathBuf,
+}
+
+fn locked_patch_count(
+    members: &Metadata,
+    packages: &HashMap<&str, Vec<&LockedPackage>>,
+) -> Option<usize> {
+    let root = members.workspace_root.as_std_path();
+    let mut manifest: WorkspaceManifest = read_toml(&root.join("Cargo.toml"))?;
+    let patches = manifest.patch.remove("crates-io").unwrap_or_default();
+    if !manifest.replace.is_empty() || manifest.patch.values().any(|other| !other.is_empty()) {
+        return None;
+    }
+    for (name, patch) in &patches {
+        if name == "axum"
+            || members.packages.iter().any(|member| {
+                member.name.as_str() == name
+                    || member.dependencies.iter().any(|dep| dep.name == *name)
+            })
+        {
+            return None;
+        }
+        let [locked] = packages.get(name.as_str())?.as_slice() else {
+            return None;
+        };
+        let transitive = packages
+            .values()
+            .flatten()
+            .any(|parent| parent.source.is_some() && parent.dependencies.contains(name));
+        if locked.source.is_some() || !transitive {
+            return None;
+        }
+        let path = root.join(&patch.path);
+        let fork: PatchManifest = read_toml(&path.join("Cargo.toml"))?;
+        if fork.package.name != *name
+            || fork.package.version != locked.version
+            || fork.package.edition > Edition::E2024
+            || !path.join("src/lib.rs").is_file()
+        {
+            return None;
+        }
+        patch_dependencies_match(fork, &locked_dependencies(locked, packages)?)?;
+    }
+    Some(patches.len())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatchManifest {
+    package: PatchPackage,
+    #[serde(default)]
+    features: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    dependencies: HashMap<String, RegistryDependency>,
+    #[serde(default, rename = "dev-dependencies")]
+    dev_dependencies: HashMap<String, RegistryDependency>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatchPackage {
+    name: String,
+    version: Version,
+    #[serde(default)]
+    edition: Edition,
+    #[serde(rename = "description")]
+    _description: Option<String>,
+    #[serde(rename = "license")]
+    _license: Option<String>,
+    #[serde(rename = "repository")]
+    _repository: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum RegistryDependency {
+    Simple(VersionReq),
+    Detailed {
+        version: VersionReq,
+        #[serde(default)]
+        optional: bool,
+        #[serde(default)]
+        features: Vec<String>,
+        #[serde(rename = "default-features")]
+        _default_features: Option<bool>,
+    },
+}
+
+impl RegistryDependency {
+    fn optional(&self) -> bool {
+        matches!(self, Self::Detailed { optional: true, .. })
+    }
+}
+
+fn patch_dependencies_match(manifest: PatchManifest, locked: &[&LockedPackage]) -> Option<()> {
+    let required = patch_feature_dependencies(&manifest)?;
+    let mut matched = 0;
+    for (name, spec) in &manifest.dependencies {
+        if name == "axum" {
+            return None;
+        }
+        let req = match spec {
+            RegistryDependency::Simple(req) | RegistryDependency::Detailed { version: req, .. } => {
+                req
+            }
+        };
+        if let Some(dep) = locked.iter().find(|dep| dep.name == *name) {
+            if !dep.source.as_ref().is_some_and(Source::is_crates_io) || !req.matches(&dep.version)
+            {
+                return None;
+            }
+            matched += 1;
+        } else if !spec.optional() || required.contains(name.as_str()) {
+            return None;
+        }
+    }
+    (matched == locked.len()).then_some(())
+}
+
+fn patch_feature_dependencies(manifest: &PatchManifest) -> Option<HashSet<&str>> {
+    let features = &manifest.features;
+    if !features.keys().all(|name| simple_name(name)) {
+        return None;
+    }
+    for (name, spec) in manifest
+        .dependencies
+        .iter()
+        .chain(&manifest.dev_dependencies)
+    {
+        if !simple_name(name) || features.contains_key(name) {
+            return None;
+        }
+        if matches!(spec, RegistryDependency::Detailed { features, .. }
+            if !features.iter().all(|name| simple_name(name)))
+        {
+            return None;
+        }
+    }
+    if manifest
+        .dev_dependencies
+        .values()
+        .any(RegistryDependency::optional)
+    {
+        return None;
+    }
+    let mut required = HashSet::new();
+    let mut pending = vec!["default"];
+    while let Some(feature) = pending.pop() {
+        if !required.insert(feature) {
+            continue;
+        }
+        if let Some(values) = features.get(feature) {
+            pending.extend(values.iter().map(String::as_str));
+        }
+    }
+    for value in features.values().flatten() {
+        if let Some((name, feature)) = value.split_once('/') {
+            if !simple_name(feature) || !manifest.dependencies.contains_key(name) {
+                return None;
+            }
+            required.insert(name);
+        } else if !features.contains_key(value) && !manifest.dependencies.get(value)?.optional() {
+            return None;
+        }
+    }
+    Some(required)
+}
+
+fn simple_name(name: &str) -> bool {
+    name.as_bytes()
+        .first()
+        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
 fn config_keeps_sources(config: &toml::Table) -> bool {

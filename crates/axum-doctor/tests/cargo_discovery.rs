@@ -248,6 +248,16 @@ impl Project {
         )
     }
 
+    fn patch_transitive_helper(&self) -> TestResult {
+        self.require_unlocked_feature()?;
+        self.write_crate("fork", "helper", "1.0.1")?;
+        self.append(
+            "ws/Cargo.toml",
+            "[patch.crates-io]\nhelper = { path = '../fork' }\n",
+        )?;
+        self.lock()
+    }
+
     fn restore_lock(&self, lock: Option<&[u8]>) -> TestResult {
         let path = self.path("ws/Cargo.lock");
         match lock {
@@ -346,6 +356,9 @@ fn current_lock_needs_no_registry() -> TestResult {
     assert_eq!(axum_08_members(&output)?, ["alpha", "zeta"]);
     Ok(())
 }
+
+#[path = "cargo_discovery/patches.rs"]
+mod patches;
 
 struct Case {
     name: &'static str,

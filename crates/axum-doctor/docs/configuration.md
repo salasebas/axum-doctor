@@ -177,19 +177,37 @@ download crates and update `Cargo.lock`, in these cases:
 - `Cargo.lock` is missing, unreadable or not in format version 3 or 4.
 - The packages in the workspace or their dependencies differ from `Cargo.lock`.
   This covers names, version requirements, paths and sources.
-- `Cargo.lock` lists local packages outside the workspace.
+- The workspace uses `[replace]`, `[patch]` or local packages outside the
+  workspace, except for the transitive path patches described below.
 - A package has a dependency that several of its locked versions satisfy, or
   declares one locked version under two names.
 - A package takes `axum` from a path, a Git repository or another registry than
   crates.io.
 - A package makes `axum` optional. The lockfile still answers when another
   workspace package requires that package with a feature that lists `dep:axum`.
-- The workspace manifest patches or replaces a dependency with `[patch]` or
-  `[replace]`.
 - Cargo's configuration uses `include`, `patch`, `paths` or
   `resolver.lockfile-path`, or `CARGO_RESOLVER_LOCKFILE_PATH` is set.
 - You run `inspect deps`. It reports the resolved graph, which can be smaller
   than `Cargo.lock`.
+
+The scanner can read the lockfile with a `[patch.crates-io]` entry such as
+`helper = { path = "vendor/helper" }`. Each patch must specify only a path and
+apply to a transitive dependency. Patches to `axum`, workspace members or their
+direct dependencies always require Cargo. The patched manifest's name and version
+must match the only locked package with that name. That package must be local
+and a nonlocal package must list it as a dependency.
+
+The scanner only handles simple library patches with a `src/lib.rs` target.
+Cargo resolves other layouts, unsupported manifest fields and patches with
+`[[patch.unused]]` entries in the lockfile. The patch's regular dependencies
+must come from crates.io and match the locked versions. A dependency on
+`axum`, a rename, or a build or target-specific dependency requires Cargo.
+
+An optional dependency can be absent from the patch's lock entry. The scanner
+asks Cargo to resolve it if the patch's default features enable it, even
+indirectly, or if any feature forwards `name/feature` to that dependency.
+Cargo also handles patches that use `dep:name` or `name?/feature`, or that
+give a feature and a dependency the same name.
 
 With `--locked`, Cargo verifies the whole lockfile. When none of these cases
 applies, the scanner first runs `cargo metadata --locked --offline`, which works
@@ -199,10 +217,11 @@ registry index. It does not download crates or change the lockfile. If that also
 fails, the scanner runs the full `cargo metadata --locked`, so an outdated
 lockfile fails with Cargo's own error.
 
-A changed feature list on an external dependency can also make `Cargo.lock`
-outdated or ask for a feature that does not exist, but only the registry can
-tell. Without `--locked`, the scan reports as usual and leaves the file as it is.
-With `--locked`, the scan fails.
+`Cargo.lock` does not record which features external crates select. For example,
+an external crate can enable a patch's optional dependency through an implicit
+feature outside the default set. Changes to those features or to the features
+a workspace member requests from an external crate can leave the lock outdated.
+Use `--locked` to have Cargo reject an outdated lock or a missing feature.
 
 Scan commands accept:
 
