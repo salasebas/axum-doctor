@@ -44,7 +44,7 @@ pub(super) struct RouterSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Scope {
-    module_path: Vec<String>,
+    pub(super) module_path: Vec<String>,
     bindings: BTreeMap<String, LocalBinding>,
 }
 
@@ -216,6 +216,7 @@ pub(super) struct UnresolvedCall {
     pub(super) kind: UnresolvedRouteReferenceKind,
     pub(super) reference: String,
     pub(super) span: SourceSpan,
+    pub(super) known_registrations: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

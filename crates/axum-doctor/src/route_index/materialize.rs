@@ -27,17 +27,17 @@ pub(super) struct TopologyMaterializer<'a> {
 #[derive(Default)]
 struct MaterializedRoutes {
     methods: Vec<MaterializedRoute>,
-    service_count: usize,
+    unindexed_count: usize,
 }
 
 impl MaterializedRoutes {
     fn len(&self) -> usize {
-        self.methods.len() + self.service_count
+        self.methods.len() + self.unindexed_count
     }
 
     fn extend(&mut self, child: Self) {
         self.methods.extend(child.methods);
-        self.service_count += child.service_count;
+        self.unindexed_count += child.unindexed_count;
     }
 }
 
@@ -77,7 +77,7 @@ impl TopologyMaterializer<'_> {
                         &mut routes.methods,
                     );
                 }
-                RouterOperation::Service => routes.service_count += 1,
+                RouterOperation::Service => routes.unindexed_count += 1,
                 RouterOperation::Nest(nest) => {
                     let child_id = nest.router.summary.as_ref().map(|child| child.id.clone());
                     nested.push(NestedRouterEdge {
@@ -201,6 +201,7 @@ impl TopologyMaterializer<'_> {
                     });
                 }
                 RouterOperation::Unresolved(unresolved) => {
+                    routes.unindexed_count += unresolved.known_registrations;
                     confidence = Confidence::Low;
                     unresolved_references.push(self.unresolved_reference(
                         summary,
