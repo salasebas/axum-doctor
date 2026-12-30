@@ -4,6 +4,7 @@ use std::fs;
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
 
+use web_doctor_core::RuleSettings;
 pub use web_doctor_core::{ColorChoice, OutputConfig, RuleConfig, RuleSeverity, SuppressionConfig};
 
 use crate::model::{Confidence, FailOn, OutputFormat, Profile, Severity};
@@ -184,9 +185,14 @@ impl DoctorConfig {
         }
     }
 
+    /// Reports whether a rule runs, from its default and the overrides in `rules`.
     #[must_use]
     pub fn rule_enabled(&self, rule_id: &str) -> bool {
-        self.rules.get(rule_id).is_none_or(RuleConfig::is_enabled)
+        self.rule_settings().is_enabled(rule_id)
+    }
+
+    pub(crate) fn rule_settings(&self) -> RuleSettings<'_> {
+        built_in_rules().settings(&self.rules)
     }
 
     #[must_use]
@@ -493,10 +499,10 @@ fn validate_config(
 
     let registry = built_in_rules();
     if let Some((path, table)) = raw_config {
-        validate_raw_config(path, table, &registry)?;
+        validate_raw_config(path, table, registry)?;
     }
     for rule_id in config.rules.keys() {
-        validate_rule_id(origin, rule_id, &registry)?;
+        validate_rule_id(origin, rule_id, registry)?;
     }
     Ok(())
 }
@@ -763,6 +769,43 @@ profile = "ci"
 "#,
         )?;
         assert!(packages.contains("package override config section `[packages]`"));
+        Ok(())
+    }
+
+    #[test]
+    fn rule_tables_resolve_against_the_default_of_each_rule(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for (config, opt_in, on_by_default) in [
+            ("", false, true),
+            ("[rules]\nRULE = 'warn'", true, true),
+            ("[rules]\nRULE = 'off'", false, false),
+            ("[rules.RULE]", false, true),
+            ("[rules.RULE]\nenabled = true", true, true),
+            ("[rules.RULE]\nenabled = false", false, false),
+            ("[rules.RULE]\nseverity = 'warn'", true, true),
+            ("[rules.RULE]\nseverity = 'off'", false, false),
+            ("[rules.RULE]\nconfidence = 'high'", true, true),
+            (
+                "[rules.RULE]\nseverity = 'warn'\nconfidence = 'high'",
+                true,
+                true,
+            ),
+            (
+                "[rules.RULE]\nenabled = false\nseverity = 'error'",
+                false,
+                false,
+            ),
+            (
+                "[rules.RULE]\nenabled = true\nseverity = 'off'",
+                false,
+                false,
+            ),
+        ] {
+            for (rule_id, expected) in [("AXD9001", opt_in), ("AXD2003", on_by_default)] {
+                let config = load_config(&config.replace("RULE", rule_id))??;
+                assert_eq!(config.rule_enabled(rule_id), expected, "{:?}", config.rules);
+            }
+        }
         Ok(())
     }
 

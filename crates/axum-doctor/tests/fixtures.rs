@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -8,6 +8,43 @@ use camino::{Utf8Path, Utf8PathBuf};
 use serde::Deserialize;
 
 const EXPECTATIONS_FILE: &str = "expected-diagnostics.json";
+const OFF_BY_DEFAULT: [&str; 14] = [
+    "AXD0002", "AXD1004", "AXD2001", "AXD2006", "AXD2007", "AXD2010", "AXD3001", "AXD3002",
+    "AXD3004", "AXD3005", "AXD4001", "AXD9001", "AXD11002", "AXD12001",
+];
+
+#[test]
+fn catalog_lists_the_rules_that_are_off_by_default() -> Result<(), Box<dyn std::error::Error>> {
+    let off = built_in_rules()?
+        .into_iter()
+        .filter(|rule| !rule.enabled_by_default)
+        .map(|rule| rule.id)
+        .collect::<BTreeSet<_>>();
+    assert_eq!(off, BTreeSet::from(OFF_BY_DEFAULT.map(String::from)));
+    Ok(())
+}
+
+#[test]
+fn fixtures_report_no_opt_in_rule_by_default() -> Result<(), Box<dyn std::error::Error>> {
+    let fixtures_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    for case in fixture_case_dirs(&fixtures_root)? {
+        let temp = tempfile::tempdir()?;
+        copy_dir(&case, temp.path())?;
+        let report = run_check(&ScanOptions {
+            manifest_path: Some(utf8_path(temp.path())?.join("Cargo.toml")),
+            profile: Some(Profile::Prod),
+            ..ScanOptions::default()
+        })?;
+        let unexpected = report
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| OFF_BY_DEFAULT.contains(&diagnostic.id.as_str()))
+            .map(|diagnostic| diagnostic.id.as_str())
+            .collect::<Vec<_>>();
+        assert!(unexpected.is_empty(), "{}: {unexpected:?}", case.display());
+    }
+    Ok(())
+}
 
 #[test]
 fn fixture_expectations_match() -> Result<(), Box<dyn std::error::Error>> {
@@ -190,6 +227,7 @@ fn endpoint_checks_use_each_packages_route_coverage() -> Result<(), Box<dyn std:
         fs::write(package.join("src/lib.rs"), source)?;
     }
 
+    enable_opt_in_rules(temp.path())?;
     let report = run_check(&ScanOptions {
         manifest_path: Some(root.join("Cargo.toml")),
         workspace: true,
@@ -259,7 +297,10 @@ fn missing_lockfile_fixture_expectation_matches() -> Result<(), Box<dyn std::err
 fn fixture_inventory_covers_built_in_rule_ids() -> Result<(), Box<dyn std::error::Error>> {
     let fixtures_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     let expected_ids = fixture_expected_rule_ids(&fixtures_root)?;
-    let catalog_ids = built_in_rule_ids()?;
+    let catalog_ids = built_in_rules()?
+        .into_iter()
+        .map(|rule| rule.id)
+        .collect::<BTreeSet<_>>();
     let missing_ids = catalog_ids
         .difference(&expected_ids)
         .cloned()
@@ -306,7 +347,7 @@ fn fixture_expected_rule_ids(root: &Path) -> Result<BTreeSet<String>, Box<dyn st
     Ok(ids)
 }
 
-fn built_in_rule_ids() -> Result<BTreeSet<String>, Box<dyn std::error::Error>> {
+fn built_in_rules() -> Result<Vec<RuleCatalogEntry>, Box<dyn std::error::Error>> {
     let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
         .arg("rules")
         .arg("--format")
@@ -319,8 +360,27 @@ fn built_in_rule_ids() -> Result<BTreeSet<String>, Box<dyn std::error::Error>> {
         )));
     }
 
-    let rules = serde_json::from_slice::<Vec<RuleCatalogEntry>>(&output.stdout)?;
-    Ok(rules.into_iter().map(|rule| rule.id).collect())
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+fn enable_opt_in_rules(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let path = root.join("axum-doctor.toml");
+    let mut config = if path.is_file() {
+        toml::from_str::<toml::Table>(&fs::read_to_string(&path)?)?
+    } else {
+        toml::Table::new()
+    };
+    let rules = config
+        .entry("rules")
+        .or_insert_with(|| toml::Table::new().into())
+        .as_table_mut()
+        .ok_or("rules should be a table")?;
+    for id in OFF_BY_DEFAULT {
+        rules
+            .entry(id)
+            .or_insert_with(|| BTreeMap::from([("enabled", true)]).into());
+    }
+    Ok(fs::write(path, toml::to_string(&config)?)?)
 }
 
 fn run_fixture_case(case: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -347,6 +407,7 @@ fn run_fixture_case(case: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let temp_dir = tempfile::tempdir()?;
     let runtime_case = temp_dir.path().join(name);
     copy_dir(case, &runtime_case)?;
+    enable_opt_in_rules(&runtime_case)?;
 
     let fixture_root = utf8_path(&runtime_case)?;
     let report = run_check(&ScanOptions {
@@ -468,6 +529,7 @@ struct FixtureExpectations {
 #[derive(Debug, Deserialize)]
 struct RuleCatalogEntry {
     id: String,
+    enabled_by_default: bool,
 }
 
 #[derive(Debug, Deserialize)]

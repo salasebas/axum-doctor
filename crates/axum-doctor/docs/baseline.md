@@ -24,7 +24,7 @@ Check whether a baseline contains stale entries:
 cargo axum-doctor baseline --check --output axum-doctor-baseline.json
 ```
 
-`baseline --check` exits `0` when every baseline entry still matches a current
+`baseline --check` exits `0` when every entry for an enabled rule matches a current
 diagnostic fingerprint. It exits `1` when stale entries exist. Current
 unbaselined diagnostics do not make `baseline --check` fail.
 
@@ -36,6 +36,13 @@ cargo axum-doctor baseline --prune --output axum-doctor-baseline.json
 
 `baseline --prune` removes entries whose fingerprints no longer match current
 diagnostics. Matching entries are kept as-is, including their `reason` values.
+
+For disabled rules, `--check` skips their entries and `--prune` keeps them.
+They apply again when you turn the rule on. `--write` replaces the
+whole file and records only rules that are on.
+
+An unused suppression warning belongs to `AXD0007`. If you disable the
+suppressed rule, the warning disappears and its `AXD0007` entry can go stale.
 
 All three operations exit `2` without changing the file when a scanned source
 file cannot be parsed, because its findings are unknown. Fix or exclude the
@@ -51,7 +58,7 @@ Baseline entries are matched by stable diagnostic fingerprint. Findings in the
 baseline do not affect the exit code; new findings still do.
 
 Run summaries include `baseline_ignored`, the number of current diagnostics
-hidden by the baseline, and `baseline_stale`, the number of baseline entries
+hidden by the baseline, and `baseline_stale`, the number of entries for enabled rules
 that did not match current diagnostics. `baseline_stale` is `0` when a scanned
 file cannot be parsed.
 

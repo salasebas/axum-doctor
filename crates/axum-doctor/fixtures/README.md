@@ -59,7 +59,8 @@ Fields:
 - `summary.suppressed`: optional count for suppression regression cases.
 
 Add a positive fixture when a rule should fire and a negative fixture for likely
-false positives. Clean fixtures should set `allow_extra_diagnostics` to `false`
+false positives. The matrix turns on every rule that is off by default, unless the
+fixture's `axum-doctor.toml` configures it. Clean fixtures should set `allow_extra_diagnostics` to `false`
 so any unexpected diagnostic fails the matrix.
 
 The fixture test suite includes an inventory guard for built-in rule ids. Add a

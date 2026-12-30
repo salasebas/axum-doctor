@@ -25,7 +25,7 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 remediation: "Register a fallback handler that returns a controlled 404 or error response.",
             },
             check_missing_fallback,
-        ),
+        ).opt_in(),
         route_index_rule(
             RuleSpec {
                 id: "AXD2003",
@@ -51,7 +51,7 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 remediation: "Add a health endpoint or configure the rule off when another health signal is used.",
             },
             check_missing_health,
-        ),
+        ).opt_in(),
         route_index_rule(
             RuleSpec {
                 id: "AXD2007",
@@ -64,7 +64,7 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 remediation: "Add a readiness endpoint or configure the rule off when readiness is handled outside Axum.",
             },
             check_missing_readiness,
-        ),
+        ).opt_in(),
         route_index_rule(
             RuleSpec {
                 id: "AXD2009",
@@ -90,7 +90,7 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 remediation: "Move route-specific layers after the routes they should wrap or apply middleware at the intended router scope.",
             },
             check_layer_before_later_routes,
-        ),
+        ).opt_in(),
         route_tree_rule(
             RuleSpec {
                 id: "AXD2011",
@@ -120,7 +120,8 @@ pub(super) fn security_rules() -> Vec<RuleDefinition> {
             remediation: "Add a configured auth extractor or auth middleware to mutating routes.",
         },
         check_mutating_route_without_auth,
-    )]
+    )
+    .opt_in()]
 }
 
 pub(super) fn check_missing_fallback(

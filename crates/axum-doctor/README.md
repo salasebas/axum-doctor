@@ -65,9 +65,9 @@ points to a call site. For example, `.routes(routes!(list, create))` is one
 registration. The analyzer does not expand the macro or infer an endpoint
 count from its arguments.
 
-Checks on observed routes still run. AXD2006 and AXD2007 skip packages with
-partial coverage because an unresolved registration could provide a health
-or readiness endpoint.
+Checks on observed routes still run. When you turn on AXD2006 and AXD2007, they
+skip packages with partial coverage because an unresolved registration could
+provide a health or readiness endpoint.
 
 ## Current MVP
 
@@ -115,6 +115,8 @@ stay unchanged. The `ci` subcommand passes `--locked` by default; add
 
 ## Example Output
 
+With `AXD3005 = "error"` in the config:
+
 ```txt
 error[AXD3005] Permissive CORS in production
   --> src/main.rs:12:1
@@ -154,8 +156,11 @@ uses_browser_clients = false
 
 [rules]
 AXD3005 = "error"
-AXD11002 = "off"
+AXD1003 = "off"
 ```
+
+Some rules, such as AXD3005, are off by default. Run `cargo axum-doctor rules`
+to see the default for each rule.
 
 See [design](https://github.com/salasebas/web-doctor/blob/main/docs/design.md), [configuration](https://github.com/salasebas/web-doctor/blob/main/crates/axum-doctor/docs/configuration.md),
 [rules](https://github.com/salasebas/web-doctor/blob/main/crates/axum-doctor/docs/rules.md), [writing rules](https://github.com/salasebas/web-doctor/blob/main/crates/axum-doctor/docs/writing-rules.md),

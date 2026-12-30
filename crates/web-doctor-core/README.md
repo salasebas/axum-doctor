@@ -4,7 +4,9 @@ Shared rule definitions, diagnostic filtering, and reporting for Rust web
 analyzers. This library has no dependency on a particular framework.
 
 Register checks against your project facts with `RuleRegistry`. Use
-`DiagnosticPolicy` for overrides, suppressions, and baselines. Implement
+`let settings = registry.settings(&overrides);` to resolve the catalog defaults.
+Pass `&settings` to `registry.run(&context, &settings)` and to
+`DiagnosticPolicy` for suppressions and baselines. Implement
 `Tool` to identify your analyzer in human, JSON, and SARIF reports.
 
 ## Reuse Rust checks

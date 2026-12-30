@@ -37,7 +37,7 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 remediation: "Run a focused package scan or keep workspace scanning only when multiple Axum apps are intentional.",
             },
             check_multiple_axum_apps,
-        ),
+        ).opt_in(),
         workspace_rule(
             missing_lockfile::spec("AXD0003"),
             check_missing_lockfile,

@@ -80,29 +80,35 @@ pub fn render_github_annotations<T>(report: &DoctorReport<T>) -> String {
 pub fn render_rule_catalog_json<'a, M: std::fmt::Display + 'a>(
     rules: impl IntoIterator<Item = &'a RuleMetadata<M>>,
 ) -> serde_json::Result<String> {
-    let value = rules
-        .into_iter()
-        .map(|rule| {
-            json!({
-                "id": rule.id,
-                "title": rule.title,
-                "category": rule.category.as_str(),
-                "default_severity": rule.default_severity.as_str(),
-                "default_confidence": rule.default_confidence,
-                "execution_mode": rule.execution_mode.to_string(),
-                "tags": rule.tags,
-                "docs": {
-                    "kind": rule.docs.kind(),
-                    "path": rule.required_docs_path(),
-                    "url": rule.docs_url(),
-                    "missing_reason": rule.docs_missing_reason(),
-                },
-                "explanation": rule.explanation,
-                "remediation": rule.remediation,
-            })
-        })
-        .collect::<Vec<_>>();
-    serde_json::to_string_pretty(&value)
+    serde_json::to_string_pretty(&rules.into_iter().map(rule_json).collect::<Vec<_>>())
+}
+
+/// Render one rule in the same format as a JSON catalog entry.
+pub fn render_rule_json<M: std::fmt::Display>(
+    rule: &RuleMetadata<M>,
+) -> serde_json::Result<String> {
+    serde_json::to_string_pretty(&rule_json(rule))
+}
+
+fn rule_json<M: std::fmt::Display>(rule: &RuleMetadata<M>) -> serde_json::Value {
+    json!({
+        "id": rule.id,
+        "title": rule.title,
+        "category": rule.category.as_str(),
+        "enabled_by_default": rule.enabled_by_default,
+        "default_severity": rule.default_severity.as_str(),
+        "default_confidence": rule.default_confidence,
+        "execution_mode": rule.execution_mode.to_string(),
+        "tags": rule.tags,
+        "docs": {
+            "kind": rule.docs.kind(),
+            "path": rule.required_docs_path(),
+            "url": rule.docs_url(),
+            "missing_reason": rule.docs_missing_reason(),
+        },
+        "explanation": rule.explanation,
+        "remediation": rule.remediation,
+    })
 }
 
 /// Render rule metadata as a SARIF rule catalog with no results.
@@ -401,6 +407,7 @@ fn sarif_rule_from_metadata<M>(metadata: &RuleMetadata<M>) -> serde_json::Value 
     let mut descriptor = json!({
         "id": metadata.id,
         "name": metadata.title,
+        "defaultConfiguration": { "enabled": metadata.enabled_by_default },
         "shortDescription": { "text": metadata.title },
         "fullDescription": { "text": metadata.explanation },
         "help": { "text": metadata.remediation }

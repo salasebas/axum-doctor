@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::diff::diagnostic_matches_changed_range;
 use crate::{
-    Baseline, Confidence, Diagnostic, RuleConfig, SourceRange, Summary, SuppressionConfig,
+    Baseline, Confidence, Diagnostic, RuleSettings, SourceRange, Summary, SuppressionConfig,
 };
 
 /// Inline suppression.
@@ -32,7 +32,7 @@ impl Suppression {
 /// Overrides and filters resolved by the calling framework.
 #[derive(Debug)]
 pub struct DiagnosticPolicy<'a> {
-    pub rules: &'a BTreeMap<String, RuleConfig>,
+    pub rules: &'a RuleSettings<'a>,
     pub include_low_confidence: bool,
     pub suppression: &'a SuppressionConfig,
     pub baseline: Option<&'a Baseline>,
@@ -50,7 +50,8 @@ pub struct ProcessedDiagnostics {
 
 impl DiagnosticPolicy<'_> {
     /// Apply overrides before computing identity, then suppress, filter, and sort findings.
-    /// The framework decides whether an unused directive should produce a diagnostic.
+    /// The framework decides whether an unused directive should produce a diagnostic. It is not
+    /// asked about directives for rules that are off.
     ///
     /// `fingerprint` may return the same value for identical findings at different locations.
     /// The first keeps that value and later ones get an `:occurrence-N` suffix. Findings outside
@@ -65,10 +66,10 @@ impl DiagnosticPolicy<'_> {
         unused: impl Fn(&Suppression) -> Option<Diagnostic>,
     ) -> ProcessedDiagnostics {
         let apply_policy = |mut diagnostic: Diagnostic| {
+            if !self.rules.is_enabled(&diagnostic.id) {
+                return None;
+            }
             if let Some(rule) = self.rules.get(&diagnostic.id) {
-                if !rule.is_enabled() {
-                    return None;
-                }
                 diagnostic.severity = rule.severity_or(diagnostic.severity);
                 diagnostic.confidence = rule.confidence_or(diagnostic.confidence);
             }
@@ -87,6 +88,7 @@ impl DiagnosticPolicy<'_> {
             suppressions
                 .iter()
                 .filter(|suppression| !suppression.used)
+                .filter(|suppression| self.rules.is_enabled(&suppression.rule_id))
                 .filter(|suppression| {
                     !self.suppression.require_reason || suppression.reason.is_some()
                 })
@@ -105,7 +107,7 @@ impl DiagnosticPolicy<'_> {
         let before_baseline = diagnostics.len();
         let mut stale = 0;
         if let Some(baseline) = self.baseline {
-            stale = baseline.stale_count(&diagnostics);
+            stale = baseline.stale_count(&diagnostics, self.rules);
             baseline.filter(&mut diagnostics);
         }
         sort_diagnostics(&mut diagnostics);

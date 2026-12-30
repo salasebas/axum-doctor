@@ -112,3 +112,5 @@ identity.
 
 SARIF output follows the SARIF 2.1.0 format and uses the same processed
 diagnostic stream and rule metadata as JSON output.
+The SARIF rule descriptor records the catalog default in
+`defaultConfiguration.enabled`, even when a local override enables the rule.

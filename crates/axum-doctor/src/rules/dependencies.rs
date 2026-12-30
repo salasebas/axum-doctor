@@ -9,7 +9,8 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
     vec![dependency_graph_rule(
         duplicate_runtime_crates::spec("AXD12001"),
         check_duplicate_runtime_crates,
-    )]
+    )
+    .opt_in()]
 }
 
 pub(super) fn check_duplicate_runtime_crates(

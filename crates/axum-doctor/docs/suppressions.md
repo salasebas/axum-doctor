@@ -10,8 +10,8 @@ strings, raw strings, names, or macro token arguments is ignored.
 Suppress the next line or current line:
 
 ```rust
-// web-doctor: ignore AXD3005 reason="public demo app"
-let cors = CorsLayer::permissive();
+// web-doctor: ignore AXD4004 reason="local debugging tool"
+dbg!(&config);
 ```
 
 Suppress a block:
@@ -22,6 +22,6 @@ Suppress a block:
 // web-doctor: end-ignore AXD7002
 ```
 
-Reasons are required by default in configuration. A suppression that no longer
-matches any diagnostic is reported as `AXD0007` so stale suppressions can be
-removed before they hide future findings.
+By default, a directive without a reason triggers `AXD0006` even if the
+suppressed rule is off. When reasons are required, `AXD0007` skips directives
+without one. It reports unused directives only for enabled rules.

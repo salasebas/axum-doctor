@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::Diagnostic;
+use crate::{Diagnostic, RuleSettings};
 
 /// Baseline file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,22 +22,22 @@ pub struct BaselineItem {
 }
 
 impl Baseline {
-    /// Count entries that no longer match any diagnostic.
+    /// Count entries that no longer match any diagnostic. Entries for rules that are off never
+    /// count, because the scan did not look for them.
     #[must_use]
-    pub fn stale_count(&self, diagnostics: &[Diagnostic]) -> usize {
+    pub fn stale_count(&self, diagnostics: &[Diagnostic], rules: &RuleSettings<'_>) -> usize {
         let current = fingerprints(diagnostics);
         self.items
             .iter()
-            .filter(|item| !current.contains(item.fingerprint.as_str()))
+            .filter(|item| item.is_stale(&current, rules))
             .count()
     }
 
-    /// Keep matching entries in their original order and return the number removed.
-    pub fn prune(&mut self, diagnostics: &[Diagnostic]) -> usize {
+    /// Remove stale entries, keep the rest in order and return the number removed.
+    pub fn prune(&mut self, diagnostics: &[Diagnostic], rules: &RuleSettings<'_>) -> usize {
         let current = fingerprints(diagnostics);
         let before = self.items.len();
-        self.items
-            .retain(|item| current.contains(item.fingerprint.as_str()));
+        self.items.retain(|item| !item.is_stale(&current, rules));
         before - self.items.len()
     }
 
@@ -48,6 +48,12 @@ impl Baseline {
             .map(|item| item.fingerprint.as_str())
             .collect::<BTreeSet<_>>();
         diagnostics.retain(|diagnostic| !ignored.contains(diagnostic.fingerprint.as_str()));
+    }
+}
+
+impl BaselineItem {
+    fn is_stale(&self, current: &BTreeSet<&str>, rules: &RuleSettings<'_>) -> bool {
+        rules.is_enabled(&self.rule_id) && !current.contains(self.fingerprint.as_str())
     }
 }
 

@@ -15,7 +15,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const RULE: &str = "AXD0008";
 const ADMIN: &str = "fn show_key() { dbg!(1); }\n";
 const LIB: &str = "mod admin;\n\
-                   // axum-doctor: ignore AXD9001 reason=\"left over\"\n\
+                   // axum-doctor: ignore AXD7003 reason=\"left over\"\n\
                    fn f() {}\n";
 
 struct Project {

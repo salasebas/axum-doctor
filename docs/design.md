@@ -62,10 +62,10 @@ decides when a new route matters outside the changed lines of a diff.
 3. Load and merge configuration.
 4. Scan Rust source files.
 5. Build Axum route topology and flattened effective route index.
-6. Execute built-in rules.
+6. Execute the built-in rules that are on.
 7. Apply rule overrides and confidence filters, compute fingerprints, and
    deduplicate findings by fingerprint and span.
-8. Match inline suppressions and report unused directives.
+8. Match inline suppressions and report unused directives for rules that are on.
 9. Number findings that share a fingerprint. Start with those outside the
    changed ranges.
 10. Apply the baseline, sort findings, and compute the summary.

@@ -226,6 +226,7 @@ fn cli_json_reports_axum_findings() -> Result<(), Box<dyn std::error::Error>> {
 fn introduced_only_cli_reports_fingerprints_missing_from_base_report(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("minimal_ok")?;
+    enable_permissive_cors_rule(fixture.path())?;
     let manifest = fixture.path().join("Cargo.toml");
     let base_report = fixture.path().join("base-report.json");
 
@@ -303,7 +304,7 @@ format = "json"
 
     assert!(!output.status.success());
     let value = parse_json_stdout(output)?;
-    assert_json_diagnostic_id(&value, "AXD3005")?;
+    assert_json_diagnostic_id(&value, "AXD6001")?;
     Ok(())
 }
 
@@ -321,7 +322,7 @@ fn output_format_uses_env_when_cli_format_absent() -> Result<(), Box<dyn std::er
 
     assert!(!output.status.success());
     let value = parse_json_stdout(output)?;
-    assert_json_diagnostic_id(&value, "AXD3005")?;
+    assert_json_diagnostic_id(&value, "AXD6001")?;
     Ok(())
 }
 
@@ -513,7 +514,7 @@ fn fail_on_cli_overrides_env_and_allows_findings() -> Result<(), Box<dyn std::er
     );
     let value = parse_json_stdout(output)?;
     assert_eq!(value["fail_on"].as_str(), Some("off"));
-    assert_json_diagnostic_id(&value, "AXD3005")?;
+    assert_json_diagnostic_id(&value, "AXD6001")?;
     Ok(())
 }
 
@@ -1202,6 +1203,7 @@ fn scanner_reads_symlink_targets_inside_workspace() -> Result<(), Box<dyn std::e
 fn editor_check_uses_overlays_and_reports_editor_json_mode(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("minimal_ok")?;
+    enable_permissive_cors_rule(fixture.path())?;
     let manifest = path(fixture.path().join("Cargo.toml"))?;
     let source = fs::read_to_string(fixture.path().join("src/main.rs"))?;
     let overlaid_source = source
@@ -1660,6 +1662,7 @@ fn baseline_prune_removes_stale_entries_and_preserves_reasons(
 fn baseline_matches_after_line_movement_with_symbol_anchor(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("permissive_cors")?;
+    enable_permissive_cors_rule(fixture.path())?;
     let manifest = path(fixture.path().join("Cargo.toml"))?;
 
     let initial_report = run_check(&ScanOptions {
@@ -2048,6 +2051,13 @@ AXD4001 = "off"
 severity = "warn"
 confidence = "low"
 "#
+}
+
+fn enable_permissive_cors_rule(root: &Path) -> std::io::Result<()> {
+    fs::write(
+        root.join("axum-doctor.toml"),
+        "[rules]\nAXD3005 = 'error'\n",
+    )
 }
 
 fn copy_fixture(name: &str) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
