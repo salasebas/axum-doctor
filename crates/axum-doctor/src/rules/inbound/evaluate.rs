@@ -18,9 +18,23 @@ use super::value::{handed_over, Coverage, Service, Value};
 const MAX_CALL_DEPTH: usize = 32;
 const MAX_INLINED_CALLS: usize = 10_000;
 
-pub(super) fn exposed_services(index: &FunctionIndex<'_>) -> Vec<Service> {
+#[derive(Clone, Copy)]
+pub(super) enum Exposure<'a> {
+    Inbound,
+    Clients(&'a BTreeSet<usize>),
+}
+
+impl Exposure<'_> {
+    fn tracks_clients(self) -> bool {
+        matches!(self, Self::Clients(_))
+    }
+}
+
+pub(super) fn exposed_services(index: &FunctionIndex<'_>, exposure: Exposure<'_>) -> Vec<Service> {
     let mut evaluator = Evaluator {
         index,
+        exposure,
+        standalone_calls: BTreeMap::new(),
         standalone_results: BTreeMap::new(),
         called: BTreeSet::new(),
         inlined: BTreeSet::new(),
@@ -37,6 +51,7 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>) -> Vec<Service> {
 
     let mut services = Vec::new();
     let mut factories = Vec::new();
+    let mut roots = Vec::new();
     for (id, function) in index.functions.iter().enumerate() {
         let Some(value) = evaluator.standalone_results.remove(&id) else {
             continue;
@@ -57,7 +72,14 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>) -> Vec<Service> {
         } else {
             value
         };
-        collect_services(value, &mut |service| {
+        if let Exposure::Clients(escaped) = exposure {
+            if !evaluator.called.contains(&id) || may_have_caller || escaped.contains(&id) {
+                roots.push(id);
+                collect_services(index, value, &mut |service| services.push(service));
+            }
+            continue;
+        }
+        collect_services(index, value, &mut |service| {
             if evaluator.called.contains(&id) {
                 if function.exported || evaluator.indirect.contains(&id) {
                     factories.push((id, service));
@@ -66,6 +88,23 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>) -> Vec<Service> {
                 services.push(service);
             }
         });
+    }
+    if exposure.tracks_clients() {
+        let mut reachable = BTreeSet::new();
+        while let Some(root) = roots.pop() {
+            if reachable.insert(root) {
+                if let Some(calls) = evaluator.standalone_calls.remove(&root) {
+                    roots.extend(calls);
+                }
+            }
+        }
+        services.extend(
+            evaluator
+                .exposed
+                .into_iter()
+                .filter_map(|(root, service)| reachable.contains(&root).then_some(service)),
+        );
+        return services;
     }
     let inlined = evaluator.inlined;
     services.extend(
@@ -92,12 +131,25 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>) -> Vec<Service> {
     services
 }
 
-fn collect_services(value: Value, emit: &mut impl FnMut(Service)) {
+fn collect_services(index: &FunctionIndex<'_>, value: Value, emit: &mut impl FnMut(Service)) {
     match value {
         Value::Service(service) if !service.routes.is_empty() => emit(service),
+        Value::MethodRouter(routes) => {
+            if let Some((site, span)) = routes
+                .iter()
+                .find_map(|route| Some((route.handler?, route.span.clone())))
+            {
+                emit(Service {
+                    package: index.functions[site.caller].file.package.clone(),
+                    span,
+                    routes,
+                    handed_over: false,
+                });
+            }
+        }
         Value::Tuple(values) => {
             for value in values {
-                collect_services(value, emit);
+                collect_services(index, value, emit);
             }
         }
         _ => {}
@@ -128,6 +180,8 @@ impl Frame {
 
 struct Evaluator<'p> {
     index: &'p FunctionIndex<'p>,
+    exposure: Exposure<'p>,
+    standalone_calls: BTreeMap<usize, BTreeSet<usize>>,
     standalone_results: BTreeMap<usize, Value>,
     called: BTreeSet<usize>,
     inlined: BTreeSet<usize>,
@@ -172,7 +226,7 @@ impl<'p> Evaluator<'p> {
             || (affects_callee && self.inlined_calls == MAX_INLINED_CALLS);
         if !known && exhausted {
             let name = self.index.functions[id].signature.ident.to_string();
-            let value = handed_over(args, &format!("`{name}`"));
+            let value = self.hand_over(args, &format!("`{name}`"));
             self.indirect.insert(id);
             return value;
         }
@@ -182,6 +236,12 @@ impl<'p> Evaluator<'p> {
             self.inlined_calls += 1;
             self.run(id, self.frame.entry_function, args)
         } else {
+            if self.exposure.tracks_clients() {
+                self.standalone_calls
+                    .entry(self.frame.entry_function)
+                    .or_default()
+                    .insert(id);
+            }
             self.standalone(id)
         };
         value.returned_by(id);
@@ -286,7 +346,7 @@ impl<'p> Evaluator<'p> {
     }
 
     fn discard(&mut self, value: Value) {
-        collect_services(value, &mut |service| {
+        collect_services(self.index, value, &mut |service| {
             if service.handed_over {
                 self.exposed.push((self.frame.entry_function, service));
             }
@@ -294,9 +354,19 @@ impl<'p> Evaluator<'p> {
     }
 
     fn expose(&mut self, value: Value) {
-        collect_services(value, &mut |service| {
+        collect_services(self.index, value, &mut |service| {
             self.exposed.push((self.frame.entry_function, service));
         });
+    }
+
+    fn hand_over(&mut self, args: Vec<Value>, callee: &str) -> Value {
+        if self.exposure.tracks_clients() {
+            for arg in args {
+                self.expose(arg.unresolved(callee));
+            }
+            return Value::Opaque;
+        }
+        handed_over(args, callee)
     }
 
     fn eval(&mut self, expr: &Expr) -> Value {
@@ -325,7 +395,11 @@ impl<'p> Evaluator<'p> {
                     if expr.mutability.is_some() {
                         self.mutably_borrowed(&expr.expr);
                     }
-                    Value::Opaque
+                    if self.exposure.tracks_clients() {
+                        value
+                    } else {
+                        Value::Opaque
+                    }
                 }
                 Some(value) => value,
                 None => self.eval(&expr.expr),
@@ -554,7 +628,10 @@ impl<'p> Evaluator<'p> {
             return;
         };
         for arg in &args {
-            if !matches!(arg, Expr::Path(_)) || item.path.is_ident("vec") {
+            if self.exposure.tracks_clients()
+                || !matches!(arg, Expr::Path(_))
+                || item.path.is_ident("vec")
+            {
                 self.visit_expr(arg);
             }
         }

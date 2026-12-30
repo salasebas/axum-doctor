@@ -1,4 +1,5 @@
 use proc_macro2::Span;
+use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
@@ -9,11 +10,12 @@ use crate::route_index::route_path_literal;
 
 use super::super::body::{Method, Policy};
 use super::super::deadline::{closure_coverage, function_coverage};
+use super::super::functions::CallTarget;
 use super::super::known_calls::{
     describe, keeps_receiver, known_call, last_segment, registers_method, segments, KnownCall,
 };
 use super::super::value::{
-    cover_routes, handed_over, join_routes, wrap, Coverage, Join, Layer, Route, Service, Value,
+    cover_routes, join_routes, wrap, Coverage, HandlerUse, Join, Layer, Route, Service, Value,
 };
 use super::super::wait::handler_wait;
 use super::Evaluator;
@@ -22,12 +24,19 @@ impl Evaluator<'_> {
     pub(super) fn call(&mut self, call: &ExprCall) -> Value {
         let Expr::Path(function) = call.func.as_ref() else {
             self.visit_expr(&call.func);
-            return handed_over(self.arguments(&call.args), "a call");
+            let args = self.arguments(&call.args);
+            return self.hand_over(args, "a call");
         };
         let caller = self.function();
         let path = self.index.canonical_path(caller, &function.path);
+        let target = self.call_target(&function.path);
+        if matches!(target, CallTarget::Ambiguous) {
+            let args = self.arguments(&call.args);
+            self.indirect_call(&function.path);
+            return self.hand_over(args, "an ambiguous call");
+        }
         let known = known_call(&path);
-        if let Some(id) = self.index.resolve(caller, &function.path) {
+        if let CallTarget::Local(id) = target {
             let mut args = self.arguments(&call.args);
             if self.index.functions[id].signature.receiver().is_some() && !args.is_empty() {
                 args.remove(0);
@@ -74,12 +83,23 @@ impl Evaluator<'_> {
             }
             Some(KnownCall::ServiceBuilder) => Value::Builder(Layer::timeout(Coverage::Missing)),
             Some(KnownCall::EmptyMethodRouter) => Value::MethodRouter(Vec::new()),
-            Some(KnownCall::MiddlewareFn) => self.middleware(call.args.last()),
-            Some(KnownCall::MethodRouter) => Value::MethodRouter(vec![self.handler_route(
-                path.last().cloned().unwrap_or_default(),
-                function.span(),
-                &call.args,
-            )]),
+            Some(KnownCall::MiddlewareFn) => {
+                self.visit_client_arguments(&call.args);
+                self.middleware(call.args.last())
+            }
+            Some(KnownCall::MethodRouter) => {
+                if self.exposure.tracks_clients()
+                    && matches!(path.as_slice(), [root, _, ..] if root != "axum")
+                {
+                    let args = self.arguments(&call.args);
+                    return self.hand_over(args, "an unknown method router");
+                }
+                Value::MethodRouter(self.handler_routes(
+                    path.last().cloned().unwrap_or_default(),
+                    function.span(),
+                    &call.args,
+                ))
+            }
             Some(KnownCall::Constructor) if !args.iter().any(Value::holds_service) => {
                 self.indirect_call(&function.path);
                 self.unresolved_method(last_segment(&function.path));
@@ -90,19 +110,46 @@ impl Evaluator<'_> {
             }
             Some(KnownCall::Constructor | KnownCall::Wrapper) | None => {
                 self.indirect_call(&function.path);
-                handed_over(args, &format!("`{}`", segments(&function.path).join("::")))
+                self.hand_over(args, &format!("`{}`", segments(&function.path).join("::")))
             }
         }
+    }
+
+    fn call_target(&self, path: &syn::Path) -> CallTarget {
+        if !self.exposure.tracks_clients() {
+            return self
+                .index
+                .resolve(self.function(), path)
+                .map_or(CallTarget::Unindexed, CallTarget::Local);
+        }
+        if path.get_ident().is_some_and(|name| {
+            let name = name.unraw();
+            self.frame
+                .scope
+                .iter()
+                .any(|(binding, _)| name == binding.trim_start_matches("r#"))
+        }) {
+            return CallTarget::Ambiguous;
+        }
+        self.index.client_target(self.function(), path)
     }
 
     fn arguments(&mut self, args: &Punctuated<Expr, Token![,]>) -> Vec<Value> {
         args.iter().map(|arg| self.eval(arg)).collect()
     }
 
+    fn visit_client_arguments(&mut self, args: &Punctuated<Expr, Token![,]>) {
+        if self.exposure.tracks_clients() {
+            for arg in args {
+                self.visit_expr(arg);
+            }
+        }
+    }
+
     fn middleware(&self, function: Option<&Expr>) -> Value {
         let coverage = match function {
             Some(Expr::Closure(closure)) => closure_coverage(self.index, self.function(), closure),
-            Some(Expr::Path(path)) => match self.index.resolve(self.function(), &path.path) {
+            Some(Expr::Path(path)) => match self.call_target(&path.path).local() {
                 Some(id) => function_coverage(self.index, id),
                 None => Coverage::Unresolved(format!("`{}`", segments(&path.path).join("::"))),
             },
@@ -186,7 +233,10 @@ impl Evaluator<'_> {
                         Value::Component(stack.outside(self.layer(inner.as_slice(), &call.args)))
                     }
                 },
-                _ => Value::Builder(stack),
+                _ => {
+                    self.visit_client_arguments(&call.args);
+                    Value::Builder(stack)
+                }
             },
             Value::MethodRouter(methods) => self.method_router_method(methods, name, call),
             Value::Component(component) => {
@@ -200,7 +250,7 @@ impl Evaluator<'_> {
                     return Value::Component(layer.outside(component));
                 }
                 if args.iter().any(Value::holds_service) {
-                    return handed_over(args, &format!("`.{name}(..)`"));
+                    return self.hand_over(args, &format!("`.{name}(..)`"));
                 }
                 Value::Component(component)
             }
@@ -217,7 +267,7 @@ impl Evaluator<'_> {
         call: &ExprMethodCall,
     ) -> Value {
         if registers_method(&name) {
-            methods.push(self.handler_route(name, call.method.span(), &call.args));
+            methods.extend(self.handler_routes(name, call.method.span(), &call.args));
             return Value::MethodRouter(methods);
         }
         let mut args = self.arguments(&call.args);
@@ -237,6 +287,10 @@ impl Evaluator<'_> {
                     "unresolved method router",
                 )),
             },
+            _ if self.exposure.tracks_clients() => {
+                args.push(Value::MethodRouter(methods));
+                return self.hand_over(args, &format!("`.{name}(..)`"));
+            }
             _ => {}
         }
         Value::MethodRouter(methods)
@@ -270,7 +324,7 @@ impl Evaluator<'_> {
             }
             _ => {
                 args.push(receiver);
-                handed_over(args, &format!("`.{name}(..)`"))
+                self.hand_over(args, &format!("`.{name}(..)`"))
             }
         }
     }
@@ -310,18 +364,19 @@ impl Evaluator<'_> {
                 }
             }
             _ if name.starts_with("typed_") => {
-                let mut route = self.handler_route(
+                for mut route in self.handler_routes(
                     name.trim_start_matches("typed_").to_owned(),
                     call.method.span(),
                     &call.args,
-                );
-                route.label = format!(".{name}(..)");
-                service.routes.push(route);
+                ) {
+                    route.label = format!(".{name}(..)");
+                    service.routes.push(route);
+                }
             }
             _ => {
                 let mut values = self.arguments(&call.args);
                 values.push(Value::Service(service));
-                return handed_over(values, &format!("`.{name}(..)`"));
+                return self.hand_over(values, &format!("`.{name}(..)`"));
             }
         }
         Value::Service(service)
@@ -346,12 +401,12 @@ impl Evaluator<'_> {
             .unwrap_or_else(|| self.unknown_argument(args))
     }
 
-    fn handler_route(
+    fn handler_routes(
         &mut self,
         name: String,
         span: Span,
         args: &Punctuated<Expr, Token![,]>,
-    ) -> Route {
+    ) -> Vec<Route> {
         let name = if name == "on"
             && matches!(args.first(), Some(Expr::Path(filter)) if last_segment(&filter.path) == "GET")
         {
@@ -385,16 +440,30 @@ impl Evaluator<'_> {
             Some(Expr::Path(_)) | None => Value::Opaque,
             Some(expr) => self.eval(expr),
         };
+        if self.exposure.tracks_clients() {
+            if let Value::MethodRouter(mut routes) | Value::Service(Service { mut routes, .. }) =
+                value
+            {
+                cover_routes(&mut routes, &layers);
+                return routes;
+            }
+        }
         if let Value::Component(_) | Value::MethodRouter(_) = value {
             layers.body = layers.body.outside(value.body_policy());
         }
         if let Some(coverage) = value.coverage() {
             layers.timeout = layers.timeout.max(coverage);
         }
-        self.registration(name, span, handler, layers)
+        vec![self.registration(name, span, handler, layers)]
     }
 
     pub(super) fn routes_macro(&self, item: &syn::Macro) -> Value {
+        if self.exposure.tracks_clients() {
+            let path = self.index.canonical_path(self.function(), &item.path);
+            if path != ["routes"] && path != ["utoipa_axum", "routes"] {
+                return Value::Opaque;
+            }
+        }
         let Ok(args) = item.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) else {
             return Value::Opaque;
         };
@@ -419,16 +488,25 @@ impl Evaluator<'_> {
         handler: Option<&Expr>,
         layers: Layer,
     ) -> Route {
-        let wait = handler
-            .filter(|_| !name.ends_with("_service"))
-            .and_then(|expr| {
-                handler_wait(self.index, self.function(), expr, &name, |name| {
-                    self.frame.scope.iter().any(|(binding, _)| binding == name)
-                })
-            });
         let method = Method::handler(self.index, self.function(), &name, handler, layers.body);
+        let handler = handler.filter(|_| !name.ends_with("_service"));
+        let shadowed = |name: &str| self.frame.scope.iter().any(|(binding, _)| binding == name);
+        let wait = handler
+            .and_then(|expr| handler_wait(self.index, self.function(), expr, &name, shadowed));
+        let site = handler.and_then(|expr| {
+            let Expr::Path(path) = expr else { return None };
+            if !self.exposure.tracks_clients() {
+                return None;
+            }
+            Some(HandlerUse {
+                caller: self.frame.function,
+                position: path.path.span().start(),
+                handler: self.call_target(&path.path).local()?,
+            })
+        });
         Route {
             label: name,
+            handler: site,
             factories: Default::default(),
             registration: (self.frame.function, span.start()),
             span: self.span(span),
@@ -447,6 +525,7 @@ impl Evaluator<'_> {
     ) -> Route {
         Route {
             label,
+            handler: None,
             factories: Default::default(),
             registration: (self.frame.function, span.start()),
             span: self.span(span),

@@ -151,6 +151,18 @@ diagnostics on both versions. We repeated the benchmark with `AXD1004`,
 changed, from 8 to 5. One test route triggered `AXD9001` and two test
 listeners triggered `AXD1004`.
 
+## Request timeouts and reqwest clients
+
+For [#59](https://github.com/salasebas/web-doctor/issues/59), we compared
+`6e8d29c` with the fix on the same five pinned projects. [AXD6002](rules/AXD6002.md)
+went from five warnings to four warnings and one informational finding.
+Only the crates.io session handler changed. It awaits the OAuth exchange
+under a request timeout, but its client lacks a total timeout of its own.
+
+The crates.io worker and both Kanidm login helpers still warn. The crates.io
+startup client also warns because the analyzer cannot follow it through shared
+application state. The other three projects have no AXD6002 findings.
+
 ## Review the diagnostics
 
 Classify each finding as `true_positive`, `false_positive`, or

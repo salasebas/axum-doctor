@@ -5,6 +5,13 @@ use crate::model::SourceSpan;
 
 use super::wait::Wait;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct HandlerUse {
+    pub(super) caller: usize,
+    pub(super) position: proc_macro2::LineColumn,
+    pub(super) handler: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::rules) enum Coverage {
     Missing,
@@ -18,6 +25,7 @@ pub(in crate::rules) struct Route {
     pub(in crate::rules) span: SourceSpan,
     pub(super) factories: BTreeSet<usize>,
     pub(super) registration: (usize, proc_macro2::LineColumn),
+    pub(super) handler: Option<HandlerUse>,
     pub(in crate::rules) wait: Option<Wait>,
     pub(in crate::rules) coverage: Coverage,
     pub(in crate::rules) methods: Vec<Method>,
@@ -82,6 +90,7 @@ pub(super) fn join_routes(routes: &mut Vec<Route>, other: Vec<Route>, join: Join
             known.span == route.span
                 && known.label == route.label
                 && known.registration == route.registration
+                && known.handler == route.handler
                 && known.wait == route.wait
         });
         if let Some(known) = known {

@@ -3,11 +3,12 @@ use std::iter::successors;
 use std::ops::Range;
 
 use proc_macro2::LineColumn;
+use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{
     Block, GenericArgument, GenericParam, Generics, ImplItem, Item, ItemFn, Path, PathArguments,
-    Signature, TraitItem, Type,
+    Signature, Stmt, TraitItem, Type,
 };
 use web_doctor_core::rust_rules::is_test_only;
 
@@ -31,6 +32,7 @@ pub(super) struct Function<'p> {
     pub(super) signature: &'p Signature,
     pub(super) block: &'p Block,
     imports: Vec<LocalImport>,
+    local_modules: Vec<(Range<LineColumn>, syn::Ident)>,
     nested: BTreeMap<String, usize>,
     enclosing: Option<usize>,
 }
@@ -48,6 +50,21 @@ impl Function<'_> {
 struct LocalImport {
     block: Range<LineColumn>,
     import: UseImport,
+}
+
+pub(super) enum CallTarget {
+    Local(usize),
+    Ambiguous,
+    Unindexed,
+}
+
+impl CallTarget {
+    pub(super) fn local(self) -> Option<usize> {
+        match self {
+            Self::Local(id) => Some(id),
+            Self::Ambiguous | Self::Unindexed => None,
+        }
+    }
 }
 
 enum ExtractorKind {
@@ -232,6 +249,7 @@ impl<'p> FunctionIndex<'p> {
             file,
             block: block_range(block),
             imports: Vec::new(),
+            modules: Vec::new(),
             functions: Vec::new(),
         };
         local.visit_block(block);
@@ -244,6 +262,7 @@ impl<'p> FunctionIndex<'p> {
             signature,
             block,
             imports: local.imports,
+            local_modules: local.modules,
             nested: BTreeMap::new(),
             enclosing: None,
         });
@@ -268,6 +287,55 @@ impl<'p> FunctionIndex<'p> {
         let name = path.segments.first()?.ident.to_string();
         self.enclosing_scopes(caller)
             .find_map(|scope| scope.nested.get(&name).copied())
+    }
+
+    pub(super) fn client_target(&self, caller: &Function<'p>, path: &Path) -> CallTarget {
+        let Some(first) = path.segments.first() else {
+            return CallTarget::Ambiguous;
+        };
+        let name = first.ident.unraw();
+        let position = path.span().start();
+        let relative = path.leading_colon.is_none()
+            && !matches!(
+                name.to_string().as_str(),
+                "crate" | "self" | "super" | "Self"
+            );
+        if relative
+            && path.segments.len() > 1
+            && self
+                .enclosing_scopes(caller)
+                .flat_map(|scope| &scope.local_modules)
+                .any(|(block, module)| block.contains(&position) && module.unraw() == name)
+        {
+            return CallTarget::Ambiguous;
+        }
+        let nested = self.nested(caller, path);
+        let mut glob = false;
+        if relative {
+            for import in self.imports_at(caller, position) {
+                glob |= import.is_glob;
+                if name == import.alias.trim_start_matches("r#")
+                    && (nested.is_some() || first.ident != import.alias)
+                {
+                    return CallTarget::Ambiguous;
+                }
+            }
+        }
+        if let Some(id) = nested {
+            let block = self.functions[id].block;
+            let direct = caller.block.stmts.iter().any(|stmt| {
+                matches!(stmt, Stmt::Item(Item::Fn(item)) if std::ptr::eq(item.block.as_ref(), block))
+            });
+            return if direct && !glob {
+                CallTarget::Local(id)
+            } else {
+                CallTarget::Ambiguous
+            };
+        }
+        match self.module_target(caller, path) {
+            CallTarget::Local(_) if glob => CallTarget::Ambiguous,
+            target => target,
+        }
     }
 
     fn index_extractor(
@@ -317,16 +385,20 @@ impl<'p> FunctionIndex<'p> {
     }
 
     pub(super) fn resolve(&self, caller: &Function<'p>, path: &Path) -> Option<usize> {
-        let names = rooted_segments(path);
-        if self.imports_conflicting_modules(caller, &names) {
-            return None;
-        }
         if self.nested(caller, path).is_some() {
             return None;
         }
+        self.module_target(caller, path).local()
+    }
+
+    fn module_target(&self, caller: &Function<'p>, path: &Path) -> CallTarget {
+        if self.imports_conflicting_modules(caller, &rooted_segments(path)) {
+            return CallTarget::Ambiguous;
+        }
         match self.candidates(caller, path).as_slice() {
-            [id] => Some(*id),
-            _ => None,
+            [] => CallTarget::Unindexed,
+            [id] => CallTarget::Local(*id),
+            _ => CallTarget::Ambiguous,
         }
     }
 
@@ -402,13 +474,21 @@ impl<'p> FunctionIndex<'p> {
         path
     }
 
+    fn imports_at<'a>(
+        &'a self,
+        caller: &'a Function<'p>,
+        position: LineColumn,
+    ) -> impl Iterator<Item = &'a UseImport> {
+        self.enclosing_scopes(caller)
+            .flat_map(|scope| &scope.imports)
+            .filter(move |local| local.block.contains(&position))
+            .map(|local| &local.import)
+    }
+
     fn rooted_path(&self, caller: &Function<'p>, path: &Path) -> Vec<String> {
         let names = rooted_segments(path);
         let mut imports = self
-            .enclosing_scopes(caller)
-            .flat_map(|scope| &scope.imports)
-            .filter(|local| local.block.contains(&path.span().start()))
-            .map(|local| &local.import)
+            .imports_at(caller, path.span().start())
             .filter(|import| import.binds(&names))
             .collect::<Vec<_>>();
         imports.extend(module_imports(caller.file, &caller.module, &names).next());
@@ -504,6 +584,7 @@ struct LocalItems<'p> {
     file: &'p SourceFile,
     block: Range<LineColumn>,
     imports: Vec<LocalImport>,
+    modules: Vec<(Range<LineColumn>, syn::Ident)>,
     functions: Vec<&'p ItemFn>,
 }
 
@@ -519,6 +600,9 @@ impl<'p> Visit<'p> for LocalItems<'p> {
     fn visit_item(&mut self, item: &'p Item) {
         match item {
             Item::Fn(function) => self.functions.push(function),
+            Item::Mod(module) => self
+                .modules
+                .push((self.block.clone(), module.ident.clone())),
             Item::Use(item) => {
                 let imports = imports_of(item, &[], false, self.file.span_at(1, 1));
                 let block = &self.block;
