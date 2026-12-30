@@ -154,8 +154,10 @@ impl<'a> FileRouteCollector<'a> {
 
     fn resolve_router(&mut self, scope: &Scope, path: &Path) -> Option<RouterSummary> {
         let segments = rooted_segments(path);
-        let caller = scope.caller(&self.file.package, &segments);
-        let (key, _) = self.symbols.resolve_function_path(caller, &segments)?;
+        let caller = scope.caller(&segments);
+        let key = self
+            .symbols
+            .local_function_path(self.file, caller, &segments)?;
         self.collect_function(&key);
         self.function_routers.get(&key).cloned()
     }

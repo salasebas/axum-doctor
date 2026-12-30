@@ -23,20 +23,23 @@ pub(in crate::rules) fn classify_clients(project: &ProjectSnapshot, findings: &m
             line: span.line,
             column: span.column - 1,
         };
-        let mut candidates = index.functions.iter().enumerate().filter(|(_, function)| {
+        let mut candidates = index.functions.iter().filter(|function| {
             function.file.package == *package
                 && function.file.relative_path == span.file
                 && function.signature.asyncness.is_some()
                 && function.owner.is_none()
                 && block_range(function.block).contains(&position)
         });
-        let (Some((id, function)), None) = (candidates.next(), candidates.next()) else {
+        let Some(function) = candidates.next() else {
             continue;
         };
         if local_client(project, &index, function, span)
+            && candidates.all(|other| {
+                other.site() == function.site() && local_client(project, &index, other, span)
+            })
             && handlers
                 .get_or_insert_with(|| covered_handlers(project, &index))
-                .contains(&id)
+                .contains(&function.site())
         {
             finding.severity = Severity::Info;
             finding.message = "Visible routes to this handler have request timeout middleware. This reqwest client has no total timeout of its own.".into();

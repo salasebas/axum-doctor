@@ -13,7 +13,7 @@ use super::model::{
 use super::paths::{
     canonicalize_route, join_paths, min_confidence, push_unique_string, push_unique_strings,
 };
-use super::symbols::FunctionSymbolIndex;
+use super::symbols::{FunctionSymbolIndex, HandlerResolution};
 
 pub(super) struct TopologyMaterializer<'a> {
     pub(super) symbols: &'a FunctionSymbolIndex,
@@ -135,19 +135,15 @@ impl TopologyMaterializer<'_> {
                     }
                 }
                 RouterOperation::Fallback(fallback) => {
-                    let (handler_name, handler_qualified_path, handler_key, handler_confidence) =
-                        self.resolve_handler(summary, fallback.handler.as_ref());
-                    if let Some(handler_key) = handler_key {
-                        self.push_handler_key(handler_key);
-                    }
+                    let resolution = self.resolve_handler(fallback.handler.as_ref());
                     fallbacks.push(FallbackInfo {
                         router_id: summary.id.clone(),
-                        handler: handler_name,
-                        handler_qualified_path,
+                        handler: resolution.name,
+                        handler_qualified_path: resolution.qualified_path,
                         span: fallback.span.clone(),
-                        confidence: handler_confidence,
+                        confidence: resolution.confidence,
                     });
-                    confidence = min_confidence(confidence, handler_confidence);
+                    confidence = min_confidence(confidence, resolution.confidence);
                 }
                 RouterOperation::RouteLayer(layer) => {
                     let before = routes.len();
@@ -263,11 +259,9 @@ impl TopologyMaterializer<'_> {
         let effective_path = join_paths(prefix, &route.path);
         let canonical_path = canonicalize_route(&effective_path);
         for method_call in &route.methods {
-            let (handler_name, handler_qualified_path, handler_key, handler_confidence) =
-                self.resolve_handler(summary, method_call.handler.as_ref());
-            if let Some(handler_key) = handler_key {
-                self.push_handler_key(handler_key);
-            }
+            let resolution = self.resolve_handler(method_call.handler.as_ref());
+            let mut auth_markers = method_call.auth_markers.clone();
+            push_unique_strings(&mut auth_markers, &resolution.auth_markers);
 
             let route_id = format!(
                 "{}:{}:{}:{}",
@@ -285,48 +279,26 @@ impl TopologyMaterializer<'_> {
                     declared_path: route.path.clone(),
                     path: effective_path.clone(),
                     canonical_path: canonical_path.clone(),
-                    handler_name,
-                    handler_qualified_path,
+                    handler_name: resolution.name,
+                    handler_qualified_path: resolution.qualified_path,
                     span: route.span.clone(),
                     layers: Vec::new(),
                     route_layers: Vec::new(),
                     router_layers: Vec::new(),
                     state: active_state.to_vec(),
-                    auth_markers: method_call.auth_markers.clone(),
-                    confidence: handler_confidence,
+                    auth_markers,
+                    confidence: resolution.confidence,
                 },
             });
         }
     }
 
-    fn resolve_handler(
-        &self,
-        summary: &RouterSummary,
-        handler: Option<&HandlerReference>,
-    ) -> (
-        Option<String>,
-        Option<String>,
-        Option<FunctionSymbolKey>,
-        Confidence,
-    ) {
-        if let Some(handler) = handler {
-            let resolution = self.symbols.resolve(
-                handler.scope.caller(&summary.package, &handler.segments),
-                handler,
-            );
-            (
-                Some(handler.display_name.clone()),
-                Some(
-                    resolution
-                        .qualified_path
-                        .unwrap_or_else(|| handler.source_path.clone()),
-                ),
-                resolution.key,
-                resolution.confidence,
-            )
-        } else {
-            (None, None, None, Confidence::Low)
+    fn resolve_handler(&mut self, handler: Option<&HandlerReference>) -> HandlerResolution {
+        let mut resolution = self.symbols.resolve(handler);
+        if let Some(key) = resolution.key.take() {
+            self.push_handler_key(key);
         }
+        resolution
     }
 
     fn unresolved_reference(

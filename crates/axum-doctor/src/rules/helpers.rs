@@ -1,11 +1,8 @@
-use std::collections::BTreeSet;
-
 use syn::visit::Visit;
 use syn::{Expr, ExprCall, ExprMethodCall, Lit};
 
 use crate::model::{
-    Confidence, Diagnostic, DiagnosticBuilder, FunctionInfo, PackageInfo, ProjectSnapshot,
-    RouteInfo, SourceFile, SourceRange,
+    Diagnostic, DiagnosticBuilder, PackageInfo, ProjectSnapshot, SourceFile, SourceRange,
 };
 use crate::rule::{
     built_in_metadata, RuleCheck, RuleContext, RuleDefinition, RuleExecutionMode, RuleMetadata,
@@ -268,40 +265,6 @@ fn credentials_range(file: &SourceFile, call: &ExprMethodCall) -> SourceRange {
         end.column + 1,
         Some("allow_credentials(true)".to_string()),
     )
-}
-
-pub(super) fn functions_with_auth_extractor<'a>(
-    context: &RuleContext<'a>,
-) -> BTreeSet<(&'a str, String)> {
-    let markers = &context.config.detect.auth_extractors;
-    let mut marked = BTreeSet::new();
-    for file in context.project.source_index.production_files() {
-        for function in file.production_functions() {
-            let is_marked = markers
-                .iter()
-                .any(|marker| function.identifiers.contains(marker));
-            if is_marked {
-                marked.insert((file.package.as_str(), function_qualified_path(function)));
-            }
-        }
-    }
-    marked
-}
-
-pub(super) fn handler_has_auth_marker(
-    marked: &BTreeSet<(&str, String)>,
-    route: &RouteInfo,
-) -> bool {
-    route.handler_qualified_path.as_ref().is_some_and(|path| {
-        let is_unresolved_name = route.confidence == Confidence::Low && !path.contains("::");
-        !is_unresolved_name && marked.contains(&(route.package.as_str(), path.clone()))
-    })
-}
-
-fn function_qualified_path(function: &FunctionInfo) -> String {
-    let mut path = function.module_path.clone();
-    path.push(function.name.clone());
-    path.join("::")
 }
 
 pub(super) fn path_matches_public(path: &str, public_path: &str) -> bool {

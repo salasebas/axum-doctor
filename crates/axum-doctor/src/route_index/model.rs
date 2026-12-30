@@ -6,7 +6,7 @@ use syn::spanned::Spanned;
 use syn::{Block, Expr, ExprPath, Item, ItemFn, Stmt, Type};
 
 use crate::model::{
-    Confidence, HttpMethod, RouteInfo, RouterTopology, SourceFile, SourceSpan,
+    Confidence, HttpMethod, RouteInfo, RouterTopology, SourceFile, SourceSpan, SourceTarget,
     UnresolvedRouteReference, UnresolvedRouteReferenceKind,
 };
 use crate::source_index::imports_of;
@@ -44,6 +44,7 @@ pub(super) struct RouterSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Scope {
+    target: SourceTarget,
     pub(super) module_path: Vec<String>,
     bindings: BTreeMap<String, LocalBinding>,
 }
@@ -74,6 +75,7 @@ impl Scope {
             .map(|param| (param.ident.to_string(), LocalBinding::LocalType))
             .collect();
         let mut scope = Self {
+            target: file.target.clone(),
             module_path,
             bindings,
         };
@@ -142,9 +144,9 @@ impl Scope {
         }
     }
 
-    pub(super) fn caller<'a>(&'a self, package: &'a str, path: &[String]) -> Caller<'a> {
+    pub(super) fn caller(&self, path: &[String]) -> Caller<'_> {
         Caller {
-            package,
+            target: &self.target,
             module: &self.module_path,
             is_shadowed: path
                 .first()
@@ -291,5 +293,21 @@ impl HandlerReference {
 pub(crate) struct FunctionSymbolKey {
     pub(crate) package: String,
     pub(crate) file: Utf8PathBuf,
+    pub(crate) view: usize,
     pub(crate) start: LineColumn,
+}
+
+impl FunctionSymbolKey {
+    pub(crate) fn new(file: &SourceFile, start: LineColumn) -> Self {
+        Self {
+            package: file.package.clone(),
+            file: file.scanned_path.clone(),
+            view: file.view,
+            start,
+        }
+    }
+
+    pub(super) fn in_file(&self, file: &SourceFile) -> bool {
+        self.package == file.package && self.file == file.scanned_path && self.view == file.view
+    }
 }

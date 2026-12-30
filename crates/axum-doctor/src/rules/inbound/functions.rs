@@ -37,10 +37,14 @@ pub(super) struct Function<'p> {
     enclosing: Option<usize>,
 }
 
-impl Function<'_> {
+impl<'p> Function<'p> {
+    pub(super) fn site(&self) -> (&'p camino::Utf8Path, LineColumn) {
+        (&self.file.path, self.block.brace_token.span.open().start())
+    }
+
     fn position(&self) -> Caller<'_> {
         Caller {
-            package: &self.file.package,
+            target: &self.file.target,
             module: &self.module,
             is_shadowed: false,
         }
@@ -72,32 +76,27 @@ enum ExtractorKind {
     MayReadBody,
 }
 
+struct TypeAlias<'p> {
+    target: &'p SourceTarget,
+    module: Vec<String>,
+    path: Vec<String>,
+}
+
 pub(super) struct FunctionIndex<'p> {
     pub(super) functions: Vec<Function<'p>>,
     symbols: FunctionSymbolIndex,
     free: BTreeMap<FunctionSymbolKey, usize>,
-    methods: BTreeMap<(&'p str, String, String), Vec<usize>>,
-    type_aliases: BTreeMap<(&'p str, Vec<String>), Vec<Vec<String>>>,
-    extractors: BTreeMap<(&'p str, Vec<String>), ExtractorKind>,
+    methods: BTreeMap<(&'p SourceTarget, String, String), Vec<usize>>,
+    type_aliases: BTreeMap<(&'p SourceTarget, Vec<String>), Vec<TypeAlias<'p>>>,
+    extractors: BTreeMap<(&'p SourceTarget, Vec<String>), ExtractorKind>,
     names: BTreeSet<String>,
 }
 
 impl<'p> FunctionIndex<'p> {
     pub(super) fn new(project: &'p ProjectSnapshot) -> Self {
-        let crates = project
-            .workspace
-            .selected()
-            .flat_map(|package| {
-                package
-                    .targets
-                    .iter()
-                    .filter(|target| target.kind.iter().any(|kind| kind.contains("lib")))
-                    .map(|target| (target.name.replace('-', "_"), package.name.clone()))
-            })
-            .collect();
         let mut index = Self {
             functions: Vec::new(),
-            symbols: FunctionSymbolIndex::new(&project.source_index).with_crates(crates),
+            symbols: FunctionSymbolIndex::new(&project.source_index, &project.workspace, &[]),
             free: BTreeMap::new(),
             methods: BTreeMap::new(),
             type_aliases: BTreeMap::new(),
@@ -106,26 +105,17 @@ impl<'p> FunctionIndex<'p> {
         };
         let mut libraries = BTreeMap::<_, Vec<_>>::new();
         for file in project.source_index.production_files() {
-            if file.target == SourceTarget::Library {
-                libraries
-                    .entry(file.package.as_str())
-                    .or_default()
-                    .push(file);
+            if matches!(file.target, SourceTarget::Library { .. }) {
+                libraries.entry(&file.target).or_default().push(file);
             }
         }
         let exports = libraries
             .into_iter()
-            .map(|(package, files)| (package, Exports::library(&files)))
+            .map(|(target, files)| (target, Exports::library(&files)))
             .collect::<BTreeMap<_, _>>();
-        let private = BTreeMap::new();
         for file in project.source_index.production_files() {
-            let public = if file.target == SourceTarget::Library {
-                &exports
-            } else {
-                &private
-            };
             if let Some(syntax) = file.parsed() {
-                index.add_items(public, file, &syntax.items, &mut file.module_path.clone());
+                index.add_items(&exports, file, &syntax.items, &mut file.module_path.clone());
             }
         }
         index
@@ -133,21 +123,17 @@ impl<'p> FunctionIndex<'p> {
 
     fn add_items(
         &mut self,
-        exports: &BTreeMap<&str, Exports>,
+        exports: &BTreeMap<&SourceTarget, Exports>,
         file: &'p SourceFile,
         items: &'p [Item],
         module: &mut Vec<String>,
     ) {
         let private = Exports::default();
-        let public = exports.get(file.package.as_str()).unwrap_or(&private);
+        let public = exports.get(&file.target).unwrap_or(&private);
         for item in items {
             match item {
                 Item::Fn(function) if !is_test_only(&function.attrs) => {
-                    let key = FunctionSymbolKey {
-                        package: file.package.clone(),
-                        file: file.scanned_path.clone(),
-                        start: function_start(function).start(),
-                    };
+                    let key = FunctionSymbolKey::new(file, function_start(function).start());
                     let id = self.push(file, module, None, &function.sig, &function.block);
                     self.functions[id].exported = public.function(module, function);
                     self.free.insert(key, id);
@@ -166,8 +152,8 @@ impl<'p> FunctionIndex<'p> {
                             return false;
                         };
                         self.symbols
-                            .package_of_crate(root)
-                            .and_then(|package| exports.get(package))
+                            .library(&file.target, root)
+                            .and_then(|target| exports.get(target))
                             .is_some_and(|library| library.contains(path))
                     });
                     self.index_extractor(file, module, item, owner);
@@ -182,11 +168,7 @@ impl<'p> FunctionIndex<'p> {
                             continue;
                         }
                         let owner = owner.ident.to_string();
-                        let key = (
-                            file.package.as_str(),
-                            owner.clone(),
-                            method.sig.ident.to_string(),
-                        );
+                        let key = (&file.target, owner.clone(), method.sig.ident.to_string());
                         let id = self.push(file, module, Some(owner), &method.sig, &method.block);
                         self.functions[id].exported = reachable
                             && public_trait
@@ -217,9 +199,13 @@ impl<'p> FunctionIndex<'p> {
                         alias.push(item.ident.to_string());
                         let target = module_path(file, module, &target.path);
                         self.type_aliases
-                            .entry((&file.package, alias))
+                            .entry((&file.target, alias))
                             .or_default()
-                            .push(target);
+                            .push(TypeAlias {
+                                target: &file.target,
+                                module: module.clone(),
+                                path: target,
+                            });
                     }
                 }
                 Item::Mod(item) if !is_test_only(&item.attrs) => {
@@ -365,7 +351,7 @@ impl<'p> FunctionIndex<'p> {
         };
         let target = module_path(file, module, &owner.path);
         if let Some(target) = candidate_paths(module, &target).into_iter().next() {
-            let key = (file.package.as_str(), target);
+            let key = (&file.target, target);
             match kind {
                 ExtractorKind::PartsOnly => {
                     self.extractors.entry(key).or_insert(kind);
@@ -380,7 +366,7 @@ impl<'p> FunctionIndex<'p> {
     pub(super) fn is_parts_extractor(&self, scope: &Function<'_>, path: &[String]) -> bool {
         let kind = candidate_paths(&scope.module, path)
             .into_iter()
-            .find_map(|path| self.extractors.get(&(scope.file.package.as_str(), path)));
+            .find_map(|path| self.extractors.get(&(&scope.file.target, path)));
         matches!(kind, Some(ExtractorKind::PartsOnly))
     }
 
@@ -407,10 +393,8 @@ impl<'p> FunctionIndex<'p> {
     }
 
     pub(super) fn candidates(&self, caller: &Function<'p>, path: &Path) -> Vec<usize> {
-        let canonical = self.rooted_path(caller, path);
-        let keys = self
-            .symbols
-            .function_candidates(caller.position(), &canonical);
+        let (position, canonical) = self.rooted_path(caller, path);
+        let keys = self.symbols.function_candidates(position, &canonical);
         if !keys.is_empty() {
             return keys
                 .into_iter()
@@ -420,7 +404,7 @@ impl<'p> FunctionIndex<'p> {
         let [prefix @ .., owner, name] = canonical.as_slice() else {
             return Vec::new();
         };
-        let Some(package) = self.symbols.module_package(caller.position(), prefix) else {
+        let Some(target) = self.symbols.module_target(position, prefix) else {
             return Vec::new();
         };
         let owner = if owner == "Self" {
@@ -432,7 +416,7 @@ impl<'p> FunctionIndex<'p> {
             owner
         };
         self.methods
-            .get(&(package, owner.clone(), name.clone()))
+            .get(&(target, owner.clone(), name.clone()))
             .cloned()
             .unwrap_or_default()
     }
@@ -472,7 +456,7 @@ impl<'p> FunctionIndex<'p> {
     }
 
     pub(super) fn canonical_path(&self, caller: &Function<'p>, path: &Path) -> Vec<String> {
-        let mut path = self.rooted_path(caller, path);
+        let (_, mut path) = self.rooted_path(caller, path);
         if path.first().is_some_and(|name| name == ABSOLUTE) {
             path.remove(0);
         }
@@ -490,7 +474,11 @@ impl<'p> FunctionIndex<'p> {
             .map(|local| &local.import)
     }
 
-    fn rooted_path(&self, caller: &Function<'p>, path: &Path) -> Vec<String> {
+    fn rooted_path<'a>(
+        &'a self,
+        caller: &'a Function<'p>,
+        path: &Path,
+    ) -> (Caller<'a>, Vec<String>) {
         let names = rooted_segments(path);
         let mut binding: Option<&UseImport> = None;
         for import in self
@@ -499,7 +487,7 @@ impl<'p> FunctionIndex<'p> {
             .chain(module_imports(caller.file, &caller.module, &names).take(1))
         {
             if binding.is_some_and(|other| other.target != import.target) {
-                return Vec::new();
+                return (caller.position(), Vec::new());
             }
             binding.get_or_insert(import);
         }
@@ -508,36 +496,39 @@ impl<'p> FunctionIndex<'p> {
             None => names,
         };
         let Some((name, owner)) = path.split_last() else {
-            return path;
+            return (caller.position(), path);
         };
         if owner.is_empty() || self.type_aliases.is_empty() {
-            return path;
+            return (caller.position(), path);
         }
-        let package = caller.file.package.as_str();
+        let target = &caller.file.target;
         let alias = candidate_paths(&caller.module, owner)
             .into_iter()
-            .find_map(|owner| self.type_aliases.get(&(package, owner)))
+            .find_map(|owner| self.type_aliases.get(&(target, owner)))
             .or_else(|| {
                 let is_absolute = owner.first().is_some_and(|name| name == ABSOLUTE);
                 let (root, owner) = owner.split_at_checked(1 + usize::from(is_absolute))?;
-                let package = self.symbols.package_of_crate(root.last()?)?;
-                if self.symbols.module_package(caller.position(), root)? != package {
+                let target = self.symbols.library(target, root.last()?)?;
+                if self.symbols.module_target(caller.position(), root)? != target {
                     return None;
                 }
-                self.type_aliases.get(&(package, owner.to_vec()))
+                self.type_aliases.get(&(target, owner.to_vec()))
             });
         match alias.map(Vec::as_slice) {
-            Some([target]) => target.iter().chain([name]).cloned().collect(),
-            _ => path,
+            Some([alias]) => (
+                Caller {
+                    target: alias.target,
+                    module: &alias.module,
+                    is_shadowed: false,
+                },
+                alias.path.iter().chain([name]).cloned().collect(),
+            ),
+            _ => (caller.position(), path),
         }
     }
 
     pub(super) fn method(&self, caller: &Function<'p>, owner: &str, name: &str) -> Option<usize> {
-        let key = (
-            caller.file.package.as_str(),
-            owner.to_owned(),
-            name.to_owned(),
-        );
+        let key = (&caller.file.target, owner.to_owned(), name.to_owned());
         match self.methods.get(&key)?.as_slice() {
             [id] => Some(*id),
             _ => None,

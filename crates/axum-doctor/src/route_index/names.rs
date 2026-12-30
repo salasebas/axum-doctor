@@ -99,7 +99,7 @@ impl<'a> NameResolver<'a> {
         let mut names = path;
         let is_absolute = path.first().is_some_and(|name| name == ABSOLUTE);
         if let ([_, name, rest @ ..], true) = (path, is_absolute) {
-            let Some(root) = self.index.crate_root(name) else {
+            let Some(root) = self.index.crate_root(from, name) else {
                 return Binding::Unbound;
             };
             module = root;
@@ -124,7 +124,7 @@ impl<'a> NameResolver<'a> {
             };
             let mut binding = self.lookup(module, name, wanted, Some(from));
             if index == 0 && is_bare && binding == Binding::Unbound && wanted == Namespace::Module {
-                if let Some(root) = self.index.crate_root(name) {
+                if let Some(root) = self.index.crate_root(from, name) {
                     binding = Binding::Item(Item::Module(root), Confidence::High);
                 }
             }
@@ -193,7 +193,7 @@ impl<'a> NameResolver<'a> {
             Namespace::Function => {
                 for symbol in self.index.functions(owner, name) {
                     let item = Binding::Item(Item::Function(symbol), Confidence::High);
-                    declare(symbol.file.as_path(), &symbol.visibility, item);
+                    declare(symbol.key.file.as_path(), &symbol.visibility, item);
                 }
                 for (file, constant) in scope.constants.get(name).into_iter().flatten() {
                     declare(file, &constant.visibility, Binding::Unresolved);

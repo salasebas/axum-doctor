@@ -41,7 +41,6 @@ pub(crate) fn build_source_index_with_overlays(
             &mut index,
         )?;
     }
-    production::classify_targets(workspace, &mut index.files);
     index.files.sort_by(|left, right| {
         left.package
             .cmp(&right.package)

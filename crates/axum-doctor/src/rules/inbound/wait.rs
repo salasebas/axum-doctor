@@ -22,13 +22,7 @@ impl Wait {
     }
 }
 
-pub(super) fn handler_wait(
-    index: &FunctionIndex<'_>,
-    caller: &Function<'_>,
-    mut handler: &Expr,
-    method: &str,
-    shadowed: impl Fn(&str) -> bool,
-) -> Option<Wait> {
+pub(super) fn handler_expr(mut handler: &Expr) -> &Expr {
     loop {
         handler = match handler {
             Expr::Group(expr) => &expr.expr,
@@ -40,37 +34,47 @@ pub(super) fn handler_wait(
             {
                 &call.receiver
             }
-            Expr::Path(path) => {
-                if path
-                    .path
-                    .get_ident()
-                    .is_some_and(|name| shadowed(&name.to_string()))
-                {
-                    return None;
-                }
-                let id = index.resolve(caller, &path.path)?;
-                let function = &index.functions[id];
-                for arg in &function.signature.inputs {
-                    if let FnArg::Typed(input) = arg {
-                        if let Some(wait) = extractor(index, function, input, method) {
-                            return Some(wait);
-                        }
+            _ => return handler,
+        };
+    }
+}
+
+pub(super) fn handler_wait(
+    index: &FunctionIndex<'_>,
+    caller: &Function<'_>,
+    handler: &Expr,
+    method: &str,
+    shadowed: impl Fn(&str) -> bool,
+) -> Option<Wait> {
+    match handler {
+        Expr::Path(path) => {
+            if path
+                .path
+                .get_ident()
+                .is_some_and(|name| shadowed(&name.to_string()))
+            {
+                return None;
+            }
+            let id = index.resolve(caller, &path.path)?;
+            let function = &index.functions[id];
+            for arg in &function.signature.inputs {
+                if let FnArg::Typed(input) = arg {
+                    if let Some(wait) = extractor(index, function, input, method) {
+                        return Some(wait);
                     }
                 }
-                let mut visitor = Awaits::new(index, function);
-                if function.signature.asyncness.is_none() {
-                    for input in &function.signature.inputs {
-                        visitor.locals.visit_fn_arg(input);
-                    }
+            }
+            let mut visitor = Awaits::new(index, function);
+            if function.signature.asyncness.is_none() {
+                for input in &function.signature.inputs {
+                    visitor.locals.visit_fn_arg(input);
                 }
-                visitor.block(function.block, function.signature.asyncness.is_none());
-                return visitor.wait;
             }
-            Expr::Closure(closure) => {
-                return closure_wait(index, caller, closure, method, &shadowed)
-            }
-            _ => return None,
+            visitor.block(function.block, function.signature.asyncness.is_none());
+            visitor.wait
         }
+        Expr::Closure(closure) => closure_wait(index, caller, closure, method, &shadowed),
+        _ => None,
     }
 }
 

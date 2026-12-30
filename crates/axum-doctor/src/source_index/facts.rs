@@ -18,14 +18,24 @@ use crate::model::{
 };
 use crate::{DoctorError, DoctorResult};
 
-pub(super) fn read_source_views(
+pub(super) struct ParsedSource {
+    pub(super) relative_path: Utf8PathBuf,
+    pub(super) text: Rc<str>,
+    pub(super) test_only: bool,
+    pub(super) test_code: Rc<TestCode>,
+    pub(super) syntax: Rc<syn::Result<syn::File>>,
+    masked_text: Option<Rc<str>>,
+    real_module_path: Vec<String>,
+    overlay_version: Option<String>,
+    content_hash: String,
+}
+
+pub(super) fn read_source(
     package: &PackageInfo,
     workspace_root: &Utf8Path,
     real_path: &Utf8Path,
-    paths: BTreeSet<Utf8PathBuf>,
     overlay: Option<&FileOverlay>,
-    collect_identifiers: bool,
-) -> DoctorResult<Vec<SourceFile>> {
+) -> DoctorResult<ParsedSource> {
     let text = if let Some(overlay) = overlay {
         overlay.text.clone()
     } else {
@@ -36,18 +46,17 @@ pub(super) fn read_source_views(
     };
     let content_hash = stable_hash(&text);
     let overlay_version = overlay.map(|overlay| overlay.version.clone());
-    let relative_to_package = |path: &Utf8Path| {
-        path.strip_prefix(&package.package_root)
-            .unwrap_or(path)
-            .to_path_buf()
-    };
     let relative_path = real_path.strip_prefix(workspace_root).unwrap_or(real_path);
     #[expect(
         clippy::disallowed_methods,
         reason = "the source index owns the only parse of each file"
     )]
     let syntax = Rc::new(syn::parse_file(&text));
-    let real_module_path = file_module_path(&relative_to_package(real_path));
+    let real_module_path = file_module_path(
+        real_path
+            .strip_prefix(&package.package_root)
+            .unwrap_or(real_path),
+    );
     let (test_only, test_code) = match syntax.as_ref() {
         Ok(file) => (is_test_only(&file.attrs), TestCode::find(file)),
         Err(_) => (false, TestCode::default()),
@@ -58,54 +67,74 @@ pub(super) fn read_source_views(
         Cow::Owned(masked) => Some(Rc::<str>::from(masked)),
     };
 
-    Ok(paths
-        .into_iter()
-        .map(|path| {
-            let scanned_path = relative_to_package(&path);
-            let module_path = file_module_path(&scanned_path);
-            let (facts, server_ranges) = match syntax.as_ref() {
-                Ok(file) => {
-                    let mut collector = SourceCollector {
-                        collect_identifiers,
-                        test_code: &test_code,
-                        relative_path: relative_path.to_owned(),
-                        module_path: module_path.clone(),
-                        facts: SourceFacts::default(),
-                    };
-                    collector.visit_file(file);
-                    let ranges =
-                        server_ranges(file, &text, &module_path, &collector.facts.uses, &test_code);
-                    (collector.facts, ranges)
-                }
-                Err(_) => (SourceFacts::default(), Vec::new()),
-            };
-            SourceFile {
-                package: package.name.clone(),
-                path,
-                scanned_path,
-                relative_path: relative_path.to_path_buf(),
-                module_path,
-                text: text.clone(),
-                target: if test_only {
-                    SourceTarget::Test
-                } else {
-                    SourceTarget::Binary
-                },
-                test_code: Rc::clone(&test_code),
-                masked_text: masked_text.clone(),
-                syntax: Rc::clone(&syntax),
-                modules: facts.modules,
-                uses: facts.uses,
-                functions: facts.functions,
-                constants: facts.constants,
-                real_module_path: real_module_path.clone(),
-                diagnostic_scopes: Default::default(),
-                server_ranges,
-                overlay_version: overlay_version.clone(),
-                content_hash: content_hash.clone(),
-            }
-        })
-        .collect())
+    Ok(ParsedSource {
+        relative_path: relative_path.to_owned(),
+        text: text.into(),
+        test_only,
+        test_code,
+        syntax,
+        masked_text,
+        real_module_path,
+        overlay_version,
+        content_hash,
+    })
+}
+
+impl ParsedSource {
+    pub(super) fn view(
+        &self,
+        package: &PackageInfo,
+        path: &Utf8Path,
+        target: SourceTarget,
+        module_path: Vec<String>,
+        view: usize,
+        collect_identifiers: bool,
+    ) -> SourceFile {
+        let mut collector = SourceCollector {
+            collect_identifiers,
+            test_code: &self.test_code,
+            relative_path: self.relative_path.clone(),
+            module_path: module_path.clone(),
+            facts: SourceFacts::default(),
+        };
+        let mut ranges = Vec::new();
+        if let Ok(file) = self.syntax.as_ref() {
+            collector.visit_file(file);
+            ranges = server_ranges(
+                file,
+                &self.text,
+                &module_path,
+                &collector.facts.uses,
+                &self.test_code,
+            );
+        }
+        let facts = collector.facts;
+        SourceFile {
+            package: package.name.clone(),
+            path: path.to_owned(),
+            scanned_path: path
+                .strip_prefix(&package.package_root)
+                .unwrap_or(path)
+                .to_owned(),
+            relative_path: self.relative_path.clone(),
+            module_path,
+            text: self.text.clone(),
+            target,
+            view,
+            test_code: Rc::clone(&self.test_code),
+            masked_text: self.masked_text.clone(),
+            syntax: Rc::clone(&self.syntax),
+            modules: facts.modules,
+            uses: facts.uses,
+            functions: facts.functions,
+            constants: facts.constants,
+            real_module_path: self.real_module_path.clone(),
+            diagnostic_scopes: Default::default(),
+            server_ranges: ranges,
+            overlay_version: self.overlay_version.clone(),
+            content_hash: self.content_hash.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -335,7 +364,7 @@ fn import_target(prefix: &[String], name: &syn::Ident) -> Vec<String> {
     target
 }
 
-fn file_module_path(relative_path: &Utf8Path) -> Vec<String> {
+pub(super) fn file_module_path(relative_path: &Utf8Path) -> Vec<String> {
     let Some(source_path) = relative_path.as_str().strip_prefix("src/") else {
         return Vec::new();
     };
@@ -343,6 +372,10 @@ fn file_module_path(relative_path: &Utf8Path) -> Vec<String> {
         return Vec::new();
     }
 
+    module_segments(source_path)
+}
+
+pub(super) fn module_segments(source_path: &str) -> Vec<String> {
     let mut segments = source_path.split('/').collect::<Vec<_>>();
     if segments.last() == Some(&"mod.rs") {
         segments.pop();

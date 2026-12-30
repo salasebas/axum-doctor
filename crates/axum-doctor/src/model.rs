@@ -154,28 +154,30 @@ impl SourceIndex {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum SourceTarget {
     Test,
-    Binary,
-    Library,
+    Binary(Utf8PathBuf),
+    Library { package: String, name: String },
+    Detached(String),
 }
 
 /// One source file as the module at one of its paths.
 ///
-/// A file with symlinks to it has one entry per scanned path. The entries share a single parse.
+/// Each production target and module path has its own view. All views share one parse.
 pub struct SourceFile {
     pub package: String,
     /// Absolute path the scan found, which can be a symlink.
     pub path: Utf8PathBuf,
-    /// `path` from the package root. It identifies the entry within the package.
+    /// `path` from the package root.
     pub scanned_path: Utf8PathBuf,
     /// Path of the real file from the workspace root, even for a single selected package.
     /// Findings and suppressions use this path.
     pub relative_path: Utf8PathBuf,
     pub module_path: Vec<String>,
-    pub text: String,
+    pub text: Rc<str>,
     pub(crate) target: SourceTarget,
+    pub(crate) view: usize,
     pub(crate) test_code: Rc<TestCode>,
     pub(crate) masked_text: Option<Rc<str>>,
     pub(crate) syntax: Rc<syn::Result<syn::File>>,

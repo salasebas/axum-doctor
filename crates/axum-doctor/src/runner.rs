@@ -469,7 +469,7 @@ fn scan_sources(
 ) -> DoctorResult<ProjectSnapshot> {
     let mut source_index =
         build_source_index_with_overlays(&workspace, config, include_base, overlays)?;
-    let route_index = build_route_index(&mut source_index, config);
+    let route_index = build_route_index(&mut source_index, &workspace, config);
     let cache_key = build_cache_key(&source_index, config, &workspace, &dependencies)?;
     Ok(ProjectSnapshot {
         workspace,
@@ -529,6 +529,7 @@ fn build_cache_key(
             .then_with(|| left.path.cmp(&right.path))
     });
 
+    files.dedup();
     Ok(ScanCacheKey {
         files,
         config_hash: stable_hash(&config_json),
