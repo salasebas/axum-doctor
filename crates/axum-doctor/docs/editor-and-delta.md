@@ -18,6 +18,10 @@ copies those overlays into `CheckOptions.overlays`, and then uses the same
 workspace discovery, source index, route index, rule registry, and diagnostic
 pipeline as `run_check`.
 
+Each `run_check` or `run_editor_check` call scans on its own thread and blocks
+until the report is ready. A long-lived process can call them repeatedly without
+accumulating parsed source.
+
 When you select one package, relative overlay paths start at its package root.
 When you select several packages, they start at the workspace root. Use an
 absolute path to target the same file across selections. For example, an
