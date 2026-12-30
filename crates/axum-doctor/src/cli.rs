@@ -616,9 +616,14 @@ fn run_inspect(args: InspectArgs) -> DoctorResult<ExitCode> {
 }
 
 fn inspect_config(args: ScanArgs) -> DoctorResult<ExitCode> {
-    let workspace = discover_workspace(discover_options_from_scan_args(&args))?;
+    let options = discover_options_from_scan_args(&args);
+    let root = if options.locked || options.package.is_some() {
+        discover_workspace(options)?.root
+    } else {
+        crate::workspace::Discovery::new(options)?.root().to_owned()
+    };
     let (config, include_base) = DoctorConfig::load_with_include_base(
-        &workspace.root,
+        &root,
         args.config.as_deref(),
         args.profile.map(Profile::from),
         None,

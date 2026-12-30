@@ -543,6 +543,67 @@ fn config_and_baseline_errors_come_before_resolution_errors() -> TestResult {
 }
 
 #[test]
+fn inspect_config_reads_the_workspace_root_without_resolving_dependencies() -> TestResult {
+    let project = Project::new()?;
+    fs::remove_file(project.path("ws/Cargo.lock"))?;
+    project.write("ws/web-doctor.toml", "max_warnings = 17\n")?;
+    let mut inspect = Command::cargo_bin("cargo-axum-doctor")?;
+    inspect
+        .current_dir(project.dir.path())
+        .env("CARGO_HOME", project.path("home"))
+        .env_remove("CARGO_RESOLVER_LOCKFILE_PATH")
+        .args([
+            "inspect",
+            "config",
+            "--offline",
+            "--manifest-path",
+            "ws/alpha/Cargo.toml",
+        ]);
+    let output = inspect.output()?;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!project.path("ws/Cargo.lock").exists());
+    let stdout = std::str::from_utf8(&output.stdout)?;
+    let root = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("workspace_root: "))
+        .ok_or("missing workspace root")?;
+    assert_eq!(fs::canonicalize(root)?, project.path("ws").canonicalize()?);
+    assert!(stdout.contains("max_warnings: 17\n"), "{stdout}");
+
+    project.disconnect()?;
+    let offline = inspect.output()?;
+    assert!(offline.status.success(), "{}", stderr(&offline));
+    assert_eq!(offline.stdout, output.stdout);
+    assert!(!project.path("ws/Cargo.lock").exists());
+    Ok(())
+}
+
+#[test]
+fn inspect_config_validates_lock_and_package_before_loading_config() -> TestResult {
+    let project = Project::new()?;
+    project.write("ws/web-doctor.toml", "unknown = true\n")?;
+    let missing = ["inspect", "config", "--offline", "--package", "missing"];
+    let output = project.doctor(&missing)?;
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains("package `missing` was not found"));
+
+    fs::remove_file(project.path("ws/Cargo.lock"))?;
+    let output = project.doctor(&["inspect", "config", "--offline", "--locked"])?;
+    assert_cargo_error(
+        &project,
+        &output,
+        &["--offline", "--locked"],
+        "missing lock",
+    )?;
+    assert_eq!(project.lock_bytes(), None);
+
+    project.disconnect()?;
+    let output = project.doctor(&missing)?;
+    assert_cargo_error(&project, &output, &["--offline"], "missing dependency")?;
+    Ok(())
+}
+
+#[test]
 fn locked_rejects_stale_locks_like_cargo() -> TestResult {
     for (name, from, to) in [
         ("requirement", "axum = '0.7'", "axum = '0.8'"),
