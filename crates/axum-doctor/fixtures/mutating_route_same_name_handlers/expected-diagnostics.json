@@ -6,28 +6,21 @@
       "severity": "warn",
       "file_suffix": "api/src/lib.rs",
       "line": 18,
-      "message_contains": "POST /items has no visible auth"
+      "message_contains": "POST /marked-in-other-package has no visible auth"
     },
     {
       "id": "AXD9001",
       "severity": "warn",
       "file_suffix": "api/src/lib.rs",
       "line": 20,
-      "message_contains": "POST /reports has no visible auth"
-    },
-    {
-      "id": "AXD9001",
-      "severity": "warn",
-      "file_suffix": "api/src/lib.rs",
-      "line": 21,
-      "message_contains": "POST /archive has no visible auth"
+      "message_contains": "POST /marked-in-test-module has no visible auth"
     },
     {
       "id": "AXD9001",
       "severity": "warn",
       "file_suffix": "api/src/webhooks.rs",
       "line": 5,
-      "message_contains": "POST /webhooks has no visible auth"
+      "message_contains": "POST /unresolved-import has no visible auth"
     }
   ],
   "allow_extra_diagnostics": false

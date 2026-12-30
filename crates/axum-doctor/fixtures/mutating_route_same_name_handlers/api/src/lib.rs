@@ -15,18 +15,11 @@ pub struct AuthUser;
 
 pub fn app() -> Router {
     Router::new()
-        .route("/items", post(items::create))
-        .route("/users", post(users::create))
-        .route("/reports", post(reports::create))
-        .route("/archive", post(archive))
-        .route("/root", post(create))
+        .route("/marked-in-other-package", post(items::create))
+        .route("/marked-in-module", post(users::create))
+        .route("/marked-in-test-module", post(reports::create))
+        .route("/marked-at-root", post(create))
         .merge(webhooks::app())
 }
 
 async fn create(_user: AuthUser) {}
-
-#[cfg(not(test))]
-async fn archive() {}
-
-#[cfg(test)]
-async fn archive(_user: AuthUser) {}
