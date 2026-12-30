@@ -1,3 +1,4 @@
+mod branch_joins;
 mod modules_and_packages;
 mod waits;
 

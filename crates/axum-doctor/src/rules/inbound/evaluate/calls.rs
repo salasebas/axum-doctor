@@ -169,7 +169,7 @@ impl Evaluator<'_> {
             .last()
             .is_some_and(|call| call.method == "clone" || call.method == "as_ref");
         let mut value = match self.peek(receiver) {
-            Some(value) if cloned => value,
+            Some(value) if cloned => value.clone(),
             _ if is_self(receiver) => match calls.pop().map(|call| self.own_method(call)) {
                 Some(value) => value,
                 None => Value::Opaque,

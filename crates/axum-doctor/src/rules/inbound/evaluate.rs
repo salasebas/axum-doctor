@@ -390,7 +390,7 @@ impl<'p> Evaluator<'p> {
             Expr::Group(expr) => self.eval(&expr.expr),
             Expr::Try(expr) => self.eval(&expr.expr),
             Expr::Await(expr) => self.eval(&expr.base),
-            Expr::Reference(expr) => match self.peek(&expr.expr) {
+            Expr::Reference(expr) => match self.peek(&expr.expr).cloned() {
                 Some(value) if value.holds_service() => {
                     if expr.mutability.is_some() {
                         self.mutably_borrowed(&expr.expr);
@@ -502,12 +502,12 @@ impl<'p> Evaluator<'p> {
         }
     }
 
-    fn peek(&mut self, expr: &Expr) -> Option<Value> {
+    fn peek(&mut self, expr: &Expr) -> Option<&mut Value> {
         let Expr::Path(path) = expr else {
             return None;
         };
         let name = path.path.get_ident()?.to_string();
-        self.variable(&name).map(|value| value.clone())
+        self.variable(&name)
     }
 
     fn mutably_borrowed(&mut self, expr: &Expr) {

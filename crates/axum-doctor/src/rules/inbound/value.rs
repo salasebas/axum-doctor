@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::body::{Method, Policy};
 use crate::model::SourceSpan;
@@ -85,15 +85,26 @@ pub(super) enum Join {
 }
 
 pub(super) fn join_routes(routes: &mut Vec<Route>, other: Vec<Route>, join: Join) {
+    let mut registered = other
+        .iter()
+        .map(|route| (route.registration, Vec::new()))
+        .collect::<BTreeMap<_, _>>();
+    for (position, route) in routes.iter().enumerate() {
+        if let Some(positions) = registered.get_mut(&route.registration) {
+            positions.push(position);
+        }
+    }
     for route in other {
-        let known = routes.iter_mut().find(|known| {
+        let positions = registered.entry(route.registration).or_default();
+        let known = positions.iter().copied().find(|&position| {
+            let known = &routes[position];
             known.span == route.span
                 && known.label == route.label
-                && known.registration == route.registration
                 && known.handler == route.handler
                 && known.wait == route.wait
         });
-        if let Some(known) = known {
+        if let Some(position) = known {
+            let known = &mut routes[position];
             known.factories.extend(route.factories);
             match join {
                 Join::Branches => {
@@ -110,6 +121,7 @@ pub(super) fn join_routes(routes: &mut Vec<Route>, other: Vec<Route>, join: Join
                 }
             }
         } else {
+            positions.push(routes.len());
             routes.push(route);
         }
     }

@@ -1,6 +1,7 @@
 use camino::Utf8PathBuf;
 use proc_macro2::LineColumn;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use syn::{Expr, ExprPath, Item, ItemFn, Stmt};
 
 use crate::model::{
@@ -80,7 +81,7 @@ impl Scope {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum RouterOperation {
-    Route(RouteCall),
+    Route(Rc<RouteCall>),
     Service,
     Nest(NestCall),
     Merge(MergeCall),
