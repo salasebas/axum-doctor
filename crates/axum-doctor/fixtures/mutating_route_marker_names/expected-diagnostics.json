@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD9001",
+      "severity": "warn",
+      "file_suffix": "src/lib.rs",
+      "line": 17,
+      "message_contains": "POST /author has no visible auth"
+    },
+    {
+      "id": "AXD9001",
+      "severity": "warn",
+      "file_suffix": "src/lib.rs",
+      "line": 18,
+      "message_contains": "POST /comment has no visible auth"
+    },
+    {
+      "id": "AXD9001",
+      "severity": "warn",
+      "file_suffix": "src/lib.rs",
+      "line": 19,
+      "message_contains": "POST /doc-comment has no visible auth"
+    },
+    {
+      "id": "AXD9001",
+      "severity": "warn",
+      "file_suffix": "src/lib.rs",
+      "line": 20,
+      "message_contains": "POST /string has no visible auth"
+    },
+    {
+      "id": "AXD9001",
+      "severity": "warn",
+      "file_suffix": "src/lib.rs",
+      "line": 21,
+      "message_contains": "POST /error-type has no visible auth"
+    },
+    {
+      "id": "AXD9001",
+      "severity": "warn",
+      "file_suffix": "src/lib.rs",
+      "line": 22,
+      "message_contains": "POST /test-only has no visible auth"
+    },
+    {
+      "id": "AXD9001",
+      "severity": "warn",
+      "file_suffix": "src/lib.rs",
+      "line": 23,
+      "message_contains": "POST /plain has no visible auth"
+    },
+    {
+      "id": "AXD9001",
+      "severity": "warn",
+      "file_suffix": "src/lib.rs",
+      "line": 28,
+      "message_contains": "POST /logging-layer has no visible auth"
+    }
+  ],
+  "allow_extra_diagnostics": false
+}

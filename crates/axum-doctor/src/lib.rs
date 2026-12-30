@@ -7,6 +7,7 @@ mod cache;
 mod cli;
 mod config;
 mod diagnostic_pipeline;
+mod identifiers;
 mod model;
 mod output;
 mod report_schema;

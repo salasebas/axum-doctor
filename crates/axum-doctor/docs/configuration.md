@@ -33,8 +33,6 @@ behind_proxy = true
 uses_browser_clients = false
 
 [detect]
-auth_extractors = ["Auth", "CurrentUser", "SessionUser"]
-auth_middleware = ["auth_layer", "RequireAuthorizationLayer"]
 public_paths = ["/health", "/ready", "/metrics", "/login", "/signup"]
 health_paths = ["/health", "/healthz"]
 readiness_paths = ["/ready", "/readyz"]
@@ -67,6 +65,9 @@ Use the exact route paths in `health_paths`, `readiness_paths`, and
 `public_paths`. For example, `/login` does not cover `/login/`.
 A trailing `*` in `public_paths` matches any path with the given prefix.
 
+`auth_extractors` and `auth_middleware` list exact Rust names, without a path.
+[AXD9001](rules/AXD9001.md) shows the defaults and how names match.
+
 Profiles currently tune default exit strictness:
 
 - `dev`: local development defaults
@@ -95,7 +96,8 @@ Config files are validated before source scanning starts. Unsupported schema
 versions, unknown top-level fields, unknown nested section fields, and unknown
 rule IDs fail as configuration errors with exit code 2. Error messages include
 the config path and the specific field or rule ID, but they do not print the
-full TOML source.
+full TOML source. Entries in `auth_extractors` and `auth_middleware` must be
+Rust identifiers.
 
 Only `version = 1` is supported. Missing fields use documented defaults, but
 typoed fields are rejected instead of being ignored.

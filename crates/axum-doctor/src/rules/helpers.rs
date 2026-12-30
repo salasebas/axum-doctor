@@ -262,7 +262,7 @@ pub(super) fn handler_has_auth_marker(context: &RuleContext<'_>, route: &RouteIn
                 .detect
                 .auth_extractors
                 .iter()
-                .any(|marker| function.signature.contains(marker) || function.body.contains(marker))
+                .any(|marker| function.identifiers.contains(marker))
         })
 }
 

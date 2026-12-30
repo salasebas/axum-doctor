@@ -3,6 +3,7 @@ use syn::spanned::Spanned;
 use syn::{Expr, ExprCall, ExprMethodCall, Lit, Pat, Path};
 
 use crate::config::DoctorConfig;
+use crate::identifiers::production_identifiers;
 use crate::model::{Confidence, HttpMethod, SourceFile, SourceSpan, UseImport};
 use crate::source_index::production_args;
 
@@ -253,13 +254,13 @@ fn qualified_path_key(path: &[String]) -> String {
 }
 
 pub(super) fn auth_markers(expr: &Expr, config: &DoctorConfig, file: &SourceFile) -> Vec<String> {
-    let source = span_snippet(file, expr.span());
+    let names = production_identifiers(expr, &file.test_code);
     config
         .detect
         .auth_extractors
         .iter()
         .chain(config.detect.auth_middleware.iter())
-        .filter(|marker| source.contains(marker.as_str()))
+        .filter(|marker| names.contains(*marker))
         .cloned()
         .collect()
 }
