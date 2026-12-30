@@ -3,6 +3,7 @@ use std::fs;
 
 use camino::{Utf8Path, Utf8PathBuf};
 
+use crate::baseline::read_baseline;
 use crate::cache::{stable_hash, ROUTE_MODULE_GRAPH_VERSION};
 use crate::config::{DoctorConfig, RuleSeverity};
 use crate::diagnostic_pipeline::{apply_introduced_only, process_diagnostics};
@@ -83,6 +84,36 @@ pub(crate) fn run_for_baseline(
     on_retired_rule: fn(&str),
 ) -> DoctorResult<CheckRun> {
     let (snapshot, config) = build_snapshot_with_warnings(options, on_retired_rule)?;
+    analyze_for_baseline(options, snapshot, config)
+}
+
+/// Reads a baseline, relative to the workspace root, and runs the diagnostics it is compared with.
+pub(crate) fn run_against_baseline(
+    options: &CheckOptions,
+    path: &Utf8Path,
+    on_retired_rule: fn(&str),
+) -> DoctorResult<(Utf8PathBuf, Baseline, CheckRun)> {
+    let absolute_baseline = path
+        .is_absolute()
+        .then(|| read_baseline(path))
+        .transpose()?;
+    let (workspace, dependencies) = discover_workspace(&discover_options(options))?;
+    let path = workspace.root.join(path);
+    let baseline = match absolute_baseline {
+        Some(baseline) => baseline,
+        None => read_baseline(&path)?,
+    };
+    let (snapshot, config) =
+        build_workspace_snapshot(options, workspace, dependencies, on_retired_rule)?;
+    let run = analyze_for_baseline(options, snapshot, config)?;
+    Ok((path, baseline, run))
+}
+
+fn analyze_for_baseline(
+    options: &CheckOptions,
+    snapshot: ProjectSnapshot,
+    config: DoctorConfig,
+) -> DoctorResult<CheckRun> {
     let unparsed = unparsed_files(&snapshot);
     if !unparsed.is_empty() {
         return Err(DoctorError::Cli {
@@ -129,7 +160,7 @@ fn configured_baseline(
     } else {
         return Ok(None);
     };
-    crate::baseline::read_baseline(&path).map(Some)
+    read_baseline(&path).map(Some)
 }
 
 fn analyze(
@@ -254,7 +285,12 @@ pub(crate) fn build_snapshot_with_warnings(
     options: &CheckOptions,
     on_retired_rule: fn(&str),
 ) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
-    let discover_options = DiscoverOptions {
+    let (workspace, dependencies) = discover_workspace(&discover_options(options))?;
+    build_workspace_snapshot(options, workspace, dependencies, on_retired_rule)
+}
+
+fn discover_options(options: &CheckOptions) -> DiscoverOptions {
+    DiscoverOptions {
         manifest_path: options.manifest_path.clone(),
         package: options.package.clone(),
         workspace: options.workspace,
@@ -262,8 +298,15 @@ pub(crate) fn build_snapshot_with_warnings(
         exclude: options.exclude.clone(),
         locked: options.locked,
         offline: options.offline,
-    };
-    let (workspace, dependencies) = discover_workspace(&discover_options)?;
+    }
+}
+
+fn build_workspace_snapshot(
+    options: &CheckOptions,
+    workspace: WorkspaceInfo,
+    dependencies: DependencyIndex,
+    on_retired_rule: fn(&str),
+) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
     let (mut config, include_base) = DoctorConfig::load_with_include_base(
         &workspace.root,
         options.config_path.as_deref(),
