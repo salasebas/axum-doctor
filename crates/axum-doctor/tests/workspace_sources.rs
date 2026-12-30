@@ -90,7 +90,7 @@ fn selecting_one_member_keeps_workspace_relative_findings() -> TestResult {
     options.overlays = vec![FileOverlay::new("src/nested.rs", SOURCE, "1")];
     let report = run_check(&options)?;
     let expected =
-        "AXD3005:child:crates/child/src/nested.rs:symbol-nested-app:permissive-cors-in-production";
+        "AXD4004:child:crates/child/src/nested.rs:symbol-nested-app:dbg-in-production-code";
     assert!(report.diagnostics.iter().any(|d| d.fingerprint == expected));
     Ok(())
 }
@@ -100,7 +100,7 @@ fn an_ignore_only_suppresses_the_finding_in_its_own_member() -> TestResult {
     let (dir, options) = workspace()?;
     fs::write(
         dir.path().join("crates/child/src/lib.rs"),
-        format!(r#"{SOURCE} // web-doctor: ignore AXD3005 reason="local test""#),
+        format!(r#"{SOURCE} // web-doctor: ignore AXD4004 reason="local test""#),
     )?;
     assert_eq!(findings(&options)?, [API, ROOT]);
     Ok(())
@@ -186,7 +186,7 @@ fn sarif_locations_distinguish_members_with_the_same_source_layout() -> TestResu
         .as_array()
         .ok_or("missing SARIF results")?
         .iter()
-        .filter(|result| result["ruleId"] == "AXD3005")
+        .filter(|result| result["ruleId"] == "AXD4004")
         .map(|result| {
             result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
                 .as_str()
