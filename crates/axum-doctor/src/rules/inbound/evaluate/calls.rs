@@ -28,15 +28,17 @@ impl Evaluator<'_> {
         let caller = self.function();
         let path = self.index.canonical_path(caller, &function.path);
         let known = known_call(&path);
-        let target = self.index.resolve(caller, &function.path).or_else(|| {
-            let name = function.path.get_ident()?;
-            if !self.exposure.tracks_clients()
-                || self.frame.scope.iter().any(|(binding, _)| name == binding)
-            {
-                return None;
-            }
-            self.index.direct_nested(caller, &function.path)
-        });
+        let target = if !self.exposure.tracks_clients() {
+            self.index.resolve(caller, &function.path)
+        } else if function
+            .path
+            .get_ident()
+            .is_some_and(|name| self.frame.scope.iter().any(|(binding, _)| name == binding))
+        {
+            None
+        } else {
+            self.index.client_target(caller, &function.path)
+        };
         if let Some(id) = target {
             let mut args = self.arguments(&call.args);
             if self.index.functions[id].signature.receiver().is_some() && !args.is_empty() {
@@ -488,7 +490,7 @@ impl Evaluator<'_> {
             Some(HandlerUse {
                 caller: self.frame.function,
                 position: path.path.span().start(),
-                handler: self.index.resolve(self.function(), &path.path)?,
+                handler: self.index.client_target(self.function(), &path.path)?,
             })
         });
         Route {

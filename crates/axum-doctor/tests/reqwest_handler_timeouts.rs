@@ -221,6 +221,48 @@ fn method_routers_can_be_served_without_the_outer_router() -> TestResult {
 }
 
 #[test]
+fn a_block_import_can_shadow_a_local_function() -> TestResult {
+    for (usage, expected) in [
+        ("fetch().await;", Severity::Info),
+        ("{ use crate::fetch; } fetch().await;", Severity::Info),
+        ("{ use crate::*; } fetch().await;", Severity::Info),
+        ("{ use crate::fetch; fetch().await; }", Severity::Warn),
+        ("{ fetch().await; use crate::fetch; }", Severity::Warn),
+        ("{ use crate::r#fetch; fetch().await; }", Severity::Warn),
+        ("{ use crate::*; fetch().await; }", Severity::Warn),
+    ] {
+        let source = format!(
+            "{HANDLER}{ROUTER} async fn worker() {{ async fn fetch() {{}} fetch().await; {usage} }}"
+        );
+        assert_eq!(scan(&source, "")?.severity, expected, "{usage}");
+    }
+    let qualified = ROUTER
+        .replace("Router::new()", "use axum::routing::*; Router::new()")
+        .replace("get(fetch)", "get(crate::fetch)");
+    assert_eq!(
+        scan(&format!("{HANDLER}{qualified}"), "")?.severity,
+        Severity::Info
+    );
+    Ok(())
+}
+
+#[test]
+fn a_worker_can_import_the_handler_over_a_module_function() -> TestResult {
+    for usage in [
+        "use crate::*; fetch().await;",
+        "use crate::*; spawn(fetch);",
+        "use crate::*; async fn inner() { fetch().await; } inner().await;",
+        "use crate::r#fetch; fetch().await;",
+    ] {
+        let source = format!(
+            "{HANDLER}{ROUTER} mod jobs {{ async fn fetch() {{}} async fn worker() {{ {usage} }} }}"
+        );
+        assert_eq!(scan(&source, "")?.severity, Severity::Warn, "{usage}");
+    }
+    Ok(())
+}
+
+#[test]
 fn direct_calls_to_local_router_functions_forward_the_layer() -> TestResult {
     let source = format!(
         r#"{HANDLER}

@@ -3,6 +3,7 @@ use std::iter::successors;
 use std::ops::Range;
 
 use proc_macro2::LineColumn;
+use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{
@@ -270,8 +271,27 @@ impl<'p> FunctionIndex<'p> {
             .find_map(|scope| scope.nested.get(&name).copied())
     }
 
-    pub(super) fn direct_nested(&self, caller: &Function<'p>, path: &Path) -> Option<usize> {
-        let id = self.nested(caller, path)?;
+    pub(super) fn client_target(&self, caller: &Function<'p>, path: &Path) -> Option<usize> {
+        let first = &path.segments.first()?.ident;
+        let name = first.unraw();
+        if path.leading_colon.is_some()
+            || matches!(
+                name.to_string().as_str(),
+                "crate" | "self" | "super" | "Self"
+            )
+        {
+            return self.resolve(caller, path);
+        }
+        let nested = self.nested(caller, path);
+        for import in self.imports_at(caller, path.span().start()) {
+            let same_name = name == import.alias.trim_start_matches("r#");
+            if import.is_glob || (same_name && (nested.is_some() || first != &import.alias)) {
+                return None;
+            }
+        }
+        let Some(id) = nested else {
+            return self.resolve(caller, path);
+        };
         let block = self.functions[id].block;
         caller.block.stmts.iter().any(|stmt| {
             matches!(stmt, Stmt::Item(Item::Fn(item)) if std::ptr::eq(item.block.as_ref(), block))
@@ -410,13 +430,21 @@ impl<'p> FunctionIndex<'p> {
         path
     }
 
+    fn imports_at<'a>(
+        &'a self,
+        caller: &'a Function<'p>,
+        position: LineColumn,
+    ) -> impl Iterator<Item = &'a UseImport> {
+        self.enclosing_scopes(caller)
+            .flat_map(|scope| &scope.imports)
+            .filter(move |local| local.block.contains(&position))
+            .map(|local| &local.import)
+    }
+
     fn rooted_path(&self, caller: &Function<'p>, path: &Path) -> Vec<String> {
         let names = rooted_segments(path);
         let mut imports = self
-            .enclosing_scopes(caller)
-            .flat_map(|scope| &scope.imports)
-            .filter(|local| local.block.contains(&path.span().start()))
-            .map(|local| &local.import)
+            .imports_at(caller, path.span().start())
             .filter(|import| import.binds(&names))
             .collect::<Vec<_>>();
         imports.extend(module_imports(caller.file, &caller.module, &names).next());
