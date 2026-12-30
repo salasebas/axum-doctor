@@ -62,7 +62,7 @@ fn config_env(key: &str) -> Option<String> {
         .find_map(|prefix| std::env::var(format!("{prefix}_{key}")).ok())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum IncludeBase {
     Package,
     Workspace,

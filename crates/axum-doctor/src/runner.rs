@@ -69,7 +69,49 @@ pub fn run(options: &CheckOptions) -> DoctorResult<DoctorReport> {
 
 /// Runs diagnostics for editor integrations using the same scanner and rules as `check`.
 pub fn run_editor(options: &CheckOptions) -> DoctorResult<DoctorReport> {
-    let (snapshot, mut config) = build_snapshot_with_warnings(options, |_| {})?;
+    let (snapshot, config) = build_snapshot_with_warnings(options, |_| {})?;
+    analyze_for_editor(options, snapshot, config)
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LoadedWorkspace {
+    options: CheckOptions,
+    config: DoctorConfig,
+    include_base: IncludeBase,
+    workspace: WorkspaceInfo,
+}
+
+impl LoadedWorkspace {
+    pub fn load(options: CheckOptions) -> DoctorResult<Self> {
+        let discovery = Discovery::new(discover_options(&options))?;
+        let (config, include_base) = load_config(&options, &discovery, |_| {})?;
+        let workspace = discovery.workspace()?;
+        validate_path_globs(&workspace, &config, include_base)?;
+        Ok(Self {
+            options,
+            config,
+            include_base,
+            workspace,
+        })
+    }
+
+    pub fn run_editor(&self, overlays: &[FileOverlay]) -> DoctorResult<DoctorReport> {
+        let snapshot = scan_sources(
+            self.workspace.clone(),
+            DependencyIndex::default(),
+            &self.config,
+            self.include_base,
+            overlays,
+        )?;
+        analyze_for_editor(&self.options, snapshot, self.config.clone())
+    }
+}
+
+fn analyze_for_editor(
+    options: &CheckOptions,
+    snapshot: ProjectSnapshot,
+    mut config: DoctorConfig,
+) -> DoctorResult<DoctorReport> {
     config
         .rules
         .entry(UNPARSED_SOURCE.to_string())
@@ -301,10 +343,19 @@ pub(crate) fn resolve_dependencies(
     let discovery = Discovery::new(discover_options(options))?;
     let (config, include_base) = load_config(options, &discovery, on_retired_rule)?;
     let (workspace, dependencies) = discovery.resolved()?;
-    if let Some(package) = workspace.selected().next() {
-        PathFilter::for_package(package, &config, include_base)?;
-    }
+    validate_path_globs(&workspace, &config, include_base)?;
     Ok(dependencies)
+}
+
+fn validate_path_globs(
+    workspace: &WorkspaceInfo,
+    config: &DoctorConfig,
+    include_base: IncludeBase,
+) -> DoctorResult<()> {
+    if let Some(package) = workspace.selected().next() {
+        PathFilter::for_package(package, config, include_base)?;
+    }
+    Ok(())
 }
 
 /// Builds the snapshot for the enabled rules.
@@ -382,18 +433,13 @@ fn with_snapshot<T>(
     };
     let scan = |workspace, dependencies, config: DoctorConfig| {
         let started = Instant::now();
-        let mut source_index =
-            build_source_index_with_overlays(&workspace, &config, include_base, &options.overlays)?;
-        let route_index = build_route_index(&mut source_index, &config);
-        let cache_key = build_cache_key(&source_index, &config, &workspace, &dependencies)?;
-        let snapshot = ProjectSnapshot {
+        let snapshot = scan_sources(
             workspace,
-            #[cfg(feature = "unstable-api")]
             dependencies,
-            source_index,
-            route_index,
-            cache_key,
-        };
+            &config,
+            include_base,
+            &options.overlays,
+        )?;
         let result = finish(snapshot, config)?;
         Ok((result, started.elapsed()))
     };
@@ -412,6 +458,27 @@ fn with_snapshot<T>(
     } else {
         scan(discovery.workspace()?, DependencyIndex::default(), config)
     }
+}
+
+fn scan_sources(
+    workspace: WorkspaceInfo,
+    dependencies: DependencyIndex,
+    config: &DoctorConfig,
+    include_base: IncludeBase,
+    overlays: &[FileOverlay],
+) -> DoctorResult<ProjectSnapshot> {
+    let mut source_index =
+        build_source_index_with_overlays(&workspace, config, include_base, overlays)?;
+    let route_index = build_route_index(&mut source_index, config);
+    let cache_key = build_cache_key(&source_index, config, &workspace, &dependencies)?;
+    Ok(ProjectSnapshot {
+        workspace,
+        #[cfg(feature = "unstable-api")]
+        dependencies,
+        source_index,
+        route_index,
+        cache_key,
+    })
 }
 
 fn apply_check_option_overrides(config: &mut DoctorConfig, options: &CheckOptions) {

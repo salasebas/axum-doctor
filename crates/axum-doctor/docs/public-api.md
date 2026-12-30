@@ -8,6 +8,7 @@ The stable library entry point is the crate-root facade, mirrored by the
 - `run_cli`
 - `run_check`
 - `run_editor_check`
+- `EditorWorkspace`
 - `FileOverlay`
 - `SourceRange`
 - `SourcePosition`
