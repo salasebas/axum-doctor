@@ -1,4 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+use proc_macro2::LineColumn;
 
 use super::body::{Method, Policy};
 use crate::model::SourceSpan;
@@ -8,7 +10,7 @@ use super::wait::Wait;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct HandlerUse {
     pub(super) caller: usize,
-    pub(super) position: proc_macro2::LineColumn,
+    pub(super) position: LineColumn,
     pub(super) handler: usize,
 }
 
@@ -24,11 +26,37 @@ pub(in crate::rules) struct Route {
     pub(in crate::rules) label: String,
     pub(in crate::rules) span: SourceSpan,
     pub(super) factories: BTreeSet<usize>,
-    pub(super) registration: (usize, proc_macro2::LineColumn),
+    pub(super) registration: (usize, LineColumn),
     pub(super) handler: Option<HandlerUse>,
     pub(in crate::rules) wait: Option<Wait>,
     pub(in crate::rules) coverage: Coverage,
     pub(in crate::rules) methods: Vec<Method>,
+}
+
+type Site = ((usize, LineColumn), usize, usize);
+
+impl Route {
+    fn site(&self) -> Site {
+        (self.registration, self.span.line, self.span.column)
+    }
+
+    fn is_same_mount(&self, other: &Self) -> bool {
+        let Self {
+            label,
+            span,
+            registration,
+            handler,
+            wait,
+            factories: _,
+            coverage: _,
+            methods: _,
+        } = self;
+        *registration == other.registration
+            && *span == other.span
+            && *label == other.label
+            && *handler == other.handler
+            && *wait == other.wait
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,15 +113,23 @@ pub(super) enum Join {
 }
 
 pub(super) fn join_routes(routes: &mut Vec<Route>, other: Vec<Route>, join: Join) {
+    let mut positions_by_site = other
+        .iter()
+        .map(|route| (route.site(), Vec::new()))
+        .collect::<BTreeMap<_, _>>();
+    for (position, route) in routes.iter().enumerate() {
+        if let Some(positions) = positions_by_site.get_mut(&route.site()) {
+            positions.push(position);
+        }
+    }
     for route in other {
-        let known = routes.iter_mut().find(|known| {
-            known.span == route.span
-                && known.label == route.label
-                && known.registration == route.registration
-                && known.handler == route.handler
-                && known.wait == route.wait
-        });
-        if let Some(known) = known {
+        let positions = positions_by_site.entry(route.site()).or_default();
+        let known = positions
+            .iter()
+            .copied()
+            .find(|&position| routes[position].is_same_mount(&route));
+        if let Some(position) = known {
+            let known = &mut routes[position];
             known.factories.extend(route.factories);
             match join {
                 Join::Branches => {
@@ -110,6 +146,7 @@ pub(super) fn join_routes(routes: &mut Vec<Route>, other: Vec<Route>, join: Join
                 }
             }
         } else {
+            positions.push(routes.len());
             routes.push(route);
         }
     }

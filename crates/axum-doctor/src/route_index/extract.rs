@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use proc_macro2::Span;
 use syn::spanned::Spanned;
@@ -403,11 +404,13 @@ impl FunctionRouteAnalyzer<'_, '_> {
             left.method == right.method && left.handler_path() == right.handler_path()
         });
 
-        summary.operations.push(RouterOperation::Route(RouteCall {
-            path,
-            methods: method_calls,
-            span,
-        }));
+        summary
+            .operations
+            .push(RouterOperation::Route(Rc::new(RouteCall {
+                path,
+                methods: method_calls,
+                span,
+            })));
     }
 
     fn append_nest_call(&mut self, summary: &mut RouterSummary, method_call: &ExprMethodCall) {
