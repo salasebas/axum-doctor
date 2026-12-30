@@ -103,9 +103,14 @@ pub(super) fn method_router_calls(
             .into_iter()
             .collect(),
         Expr::MethodCall(method_call) => {
+            let name = method_call.method.to_string();
+            let method = http_method(&name);
+            if method.is_none() && !preserves_method_router(&name) {
+                return Vec::new();
+            }
             let mut calls = method_router_calls(&method_call.receiver, scope, config, file);
             let argument = production_args(&method_call.args, &file.test_code).next();
-            if let Some(method) = http_method_ident(&method_call.method) {
+            if let Some(method) = method {
                 calls.push(method_router_call(method, argument, scope, config, file));
             } else if method_call.method == "layer" || method_call.method == "route_layer" {
                 let markers = argument
@@ -123,6 +128,16 @@ pub(super) fn method_router_calls(
     }
 }
 
+fn preserves_method_router(name: &str) -> bool {
+    let base = name.strip_suffix("_service").unwrap_or(name);
+    http_method(base).is_some()
+        || matches!(base, "connect" | "fallback" | "on")
+        || matches!(
+            name,
+            "layer" | "route_layer" | "with_state" | "handle_error" | "merge" | "clone"
+        )
+}
+
 fn method_router_function_call(
     call: &ExprCall,
     scope: &Scope,
@@ -132,7 +147,7 @@ fn method_router_function_call(
     let Expr::Path(function) = call.func.as_ref() else {
         return None;
     };
-    let method = http_method_ident(&function.path.segments.last()?.ident)?;
+    let method = http_method(&function.path.segments.last()?.ident.to_string())?;
     Some(method_router_call(
         method,
         production_args(&call.args, &file.test_code).next(),
@@ -158,27 +173,18 @@ fn method_router_call(
     }
 }
 
-fn http_method_ident(ident: &proc_macro2::Ident) -> Option<HttpMethod> {
-    if ident == "get" {
-        Some(HttpMethod::Get)
-    } else if ident == "post" {
-        Some(HttpMethod::Post)
-    } else if ident == "put" {
-        Some(HttpMethod::Put)
-    } else if ident == "patch" {
-        Some(HttpMethod::Patch)
-    } else if ident == "delete" {
-        Some(HttpMethod::Delete)
-    } else if ident == "head" {
-        Some(HttpMethod::Head)
-    } else if ident == "options" {
-        Some(HttpMethod::Options)
-    } else if ident == "trace" {
-        Some(HttpMethod::Trace)
-    } else if ident == "any" {
-        Some(HttpMethod::Any)
-    } else {
-        None
+fn http_method(name: &str) -> Option<HttpMethod> {
+    match name {
+        "get" => Some(HttpMethod::Get),
+        "post" => Some(HttpMethod::Post),
+        "put" => Some(HttpMethod::Put),
+        "patch" => Some(HttpMethod::Patch),
+        "delete" => Some(HttpMethod::Delete),
+        "head" => Some(HttpMethod::Head),
+        "options" => Some(HttpMethod::Options),
+        "trace" => Some(HttpMethod::Trace),
+        "any" => Some(HttpMethod::Any),
+        _ => None,
     }
 }
 

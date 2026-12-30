@@ -6,13 +6,14 @@ use syn::spanned::Spanned;
 use syn::{Expr, ExprCall, ExprMethodCall, ExprPath, Item, ItemFn, Path, Stmt};
 
 use crate::config::DoctorConfig;
-use crate::model::{Confidence, SourceFile, SourceSpan, UnresolvedRouteReferenceKind};
+use crate::model::{Confidence, HttpMethod, SourceFile, SourceSpan, UnresolvedRouteReferenceKind};
 use crate::source_index::production_args;
 
 use super::materialize::TopologyMaterializer;
 use super::model::{
-    ExtractedTopology, FallbackCall, HandlerReference, LayerCall, MergeCall, NestCall, RouteCall,
-    RouterOperation, RouterReference, RouterSummary, Scope, StateCall, UnresolvedCall,
+    ExtractedTopology, FallbackCall, HandlerReference, LayerCall, MergeCall, MethodRouterCall,
+    NestCall, RouteCall, RouterOperation, RouterReference, RouterSummary, Scope, StateCall,
+    UnresolvedCall,
 };
 use super::paths::{
     auth_markers, expr_path_ident, expr_reference, is_router_constructor, method_router_calls,
@@ -35,6 +36,7 @@ pub(super) fn extract_topology(
         config,
         symbols,
         pending: BTreeMap::new(),
+        router_extensions: BTreeMap::new(),
         function_routers: BTreeMap::new(),
         candidate_roots: Vec::new(),
         referenced_router_ids: BTreeSet::new(),
@@ -57,6 +59,7 @@ struct FileRouteCollector<'a> {
     config: &'a DoctorConfig,
     symbols: &'a FunctionSymbolIndex,
     pending: BTreeMap<String, Vec<RouterFunction<'a>>>,
+    router_extensions: BTreeMap<Vec<String>, BTreeSet<String>>,
     function_routers: BTreeMap<String, RouterSummary>,
     candidate_roots: Vec<RouterSummary>,
     referenced_router_ids: BTreeSet<String>,
@@ -78,6 +81,31 @@ impl<'a> FileRouteCollector<'a> {
                         module_path: module_path.clone(),
                         function,
                     });
+                }
+                Item::Impl(item) if item.trait_.is_some() => {
+                    let syn::Type::Path(owner) = item.self_ty.as_ref() else {
+                        continue;
+                    };
+                    if !owner
+                        .path
+                        .segments
+                        .last()
+                        .is_some_and(|s| s.ident == "Router")
+                    {
+                        continue;
+                    }
+                    let methods = self
+                        .router_extensions
+                        .entry(module_path.clone())
+                        .or_default();
+                    for member in &item.items {
+                        let syn::ImplItem::Fn(method) = member else {
+                            continue;
+                        };
+                        if !self.file.test_code.contains(method.sig.ident.span()) {
+                            methods.insert(method.sig.ident.to_string());
+                        }
+                    }
                 }
                 Item::Mod(module) if !self.file.test_code.contains(module.ident.span()) => {
                     let Some((_, items)) = &module.content else {
@@ -358,22 +386,38 @@ impl FunctionRouteAnalyzer<'_, '_> {
         operations: &mut Vec<RouterOperation>,
         method_call: &ExprMethodCall,
     ) {
-        if method_call.method == "route" || method_call.method == "routes" {
-            self.append_route_call(operations, method_call);
-        } else if method_call.method == "route_service" || method_call.method == "nest_service" {
-            operations.push(RouterOperation::Service);
-        } else if method_call.method == "nest" {
-            self.append_nest_call(operations, method_call);
-        } else if method_call.method == "merge" {
-            self.append_merge_call(operations, method_call);
-        } else if method_call.method == "fallback" {
-            self.append_fallback_call(operations, method_call);
-        } else if method_call.method == "layer" {
-            self.append_router_layer_call(operations, method_call);
-        } else if method_call.method == "route_layer" {
-            self.append_route_layer_call(operations, method_call);
-        } else if method_call.method == "with_state" {
-            self.append_state_call(operations, method_call);
+        let name = method_call.method.to_string();
+        match name.as_str() {
+            "route" | "routes" => self.append_route_call(operations, method_call),
+            "route_service" | "nest_service" => operations.push(RouterOperation::Service),
+            "nest" => self.append_nest_call(operations, method_call),
+            "merge" => self.append_merge_call(operations, method_call),
+            "fallback" => self.append_fallback_call(operations, method_call),
+            "layer" => self.append_router_layer_call(operations, method_call),
+            "route_layer" => self.append_route_layer_call(operations, method_call),
+            "with_state" => self.append_state_call(operations, method_call),
+            _ if self
+                .collector
+                .router_extensions
+                .get(&self.scope.module_path)
+                .is_some_and(|methods| methods.contains(&name)) => {}
+            "route_with_tsr" | "route_service_with_tsr" => {
+                self.append_route_call(operations, method_call);
+            }
+            "typed_get" | "typed_post" | "typed_put" | "typed_patch" | "typed_delete"
+            | "typed_head" | "typed_options" | "typed_trace" | "typed_connect" => {
+                let mut args = production_args(&method_call.args, &self.file.test_code);
+                if let (Some(handler), None) = (args.next(), args.next()) {
+                    let handler = compact_reference(handler, self.file);
+                    operations.push(RouterOperation::Unresolved(UnresolvedCall {
+                        kind: UnresolvedRouteReferenceKind::Route,
+                        reference: format!("{}({handler})", method_call.method),
+                        span: method_span(self.file, method_call),
+                        known_registrations: 1,
+                    }));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -387,35 +431,75 @@ impl FunctionRouteAnalyzer<'_, '_> {
             return;
         };
         let span = method_span(self.file, method_call);
-        let unresolved = |kind, argument| {
+        let unresolved = |kind, argument, known_registrations| {
             RouterOperation::Unresolved(UnresolvedCall {
                 kind,
-                reference: expr_reference(argument, self.file)
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" "),
+                reference: compact_reference(argument, self.file),
                 span: span.clone(),
+                known_registrations,
             })
         };
         if method_call.method == "routes" {
-            operations.push(unresolved(UnresolvedRouteReferenceKind::Routes, first));
+            operations.push(unresolved(UnresolvedRouteReferenceKind::Routes, first, 0));
             return;
         }
         let Some(method_router) = args.next() else {
             return;
         };
+        let with_tsr = method_call.method == "route_with_tsr"
+            || method_call.method == "route_service_with_tsr";
+        if with_tsr && args.next().is_some() {
+            return;
+        }
         let Some(path) = route_path_literal(first) else {
-            operations.push(unresolved(UnresolvedRouteReferenceKind::Route, first));
+            operations.push(unresolved(
+                UnresolvedRouteReferenceKind::Route,
+                first,
+                if with_tsr { 2 } else { 0 },
+            ));
             return;
         };
-        let mut method_calls =
-            method_router_calls(method_router, &self.scope, self.config, self.file);
-        if method_calls.is_empty() {
+        if with_tsr && path == "/" {
+            return;
+        }
+        let redirect = with_tsr.then(|| {
+            path.strip_suffix('/')
+                .map_or_else(|| format!("{path}/"), str::to_owned)
+        });
+        if method_call.method == "route_service_with_tsr" {
+            operations.push(unresolved(UnresolvedRouteReferenceKind::Route, first, 1));
+        } else if let Some(route) = self.method_route(path, method_router, span.clone()) {
+            operations.push(route);
+        } else {
             operations.push(unresolved(
                 UnresolvedRouteReferenceKind::Route,
                 method_router,
+                usize::from(with_tsr),
             ));
-            return;
+        }
+        if let Some(path) = redirect {
+            operations.push(RouterOperation::Route(Rc::new(RouteCall {
+                path,
+                methods: vec![MethodRouterCall {
+                    method: HttpMethod::Any,
+                    handler: None,
+                    auth_markers: Vec::new(),
+                }],
+                span,
+            })));
+        }
+    }
+
+    fn method_route(
+        &self,
+        path: String,
+        method_router: &Expr,
+        span: SourceSpan,
+    ) -> Option<RouterOperation> {
+        let mut method_calls =
+            method_router_calls(method_router, &self.scope, self.config, self.file);
+        if method_calls.is_empty() {
+            return None;
         }
         method_calls.sort_by(|left, right| {
             left.method
@@ -426,11 +510,11 @@ impl FunctionRouteAnalyzer<'_, '_> {
             left.method == right.method && left.handler_path() == right.handler_path()
         });
 
-        operations.push(RouterOperation::Route(Rc::new(RouteCall {
+        Some(RouterOperation::Route(Rc::new(RouteCall {
             path,
             methods: method_calls,
             span,
-        })));
+        })))
     }
 
     fn append_nest_call(
@@ -452,6 +536,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
                 kind: UnresolvedRouteReferenceKind::Nest,
                 reference,
                 span,
+                known_registrations: 0,
             }));
             return;
         };
@@ -581,6 +666,13 @@ fn ok_argument<'a>(expr: &'a Expr, file: &'a SourceFile) -> Option<&'a Expr> {
     let mut args = production_args(&call.args, &file.test_code);
     let inner = args.next()?;
     args.next().is_none().then_some(inner)
+}
+
+fn compact_reference(expr: &Expr, file: &SourceFile) -> String {
+    expr_reference(expr, file)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn method_chain(mut expr: &Expr) -> (&Expr, Vec<&ExprMethodCall>) {
