@@ -353,6 +353,19 @@ fn a_route_added_to_another_router_uses_the_names_where_it_is_written(
 }
 
 #[test]
+fn an_unbound_name_matches_the_only_function_that_has_it() -> Result<(), Box<dyn std::error::Error>>
+{
+    assert_handlers(&[
+        ("mod a { pub async fn once() {} }", "once", Some("a::once")),
+        (
+            "mod a { pub async fn twice() {} } mod b { pub async fn twice() {} }",
+            "twice",
+            None,
+        ),
+    ])
+}
+
+#[test]
 fn globs_that_provide_different_functions_stay_unresolved() -> Result<(), Box<dyn std::error::Error>>
 {
     assert_handlers(&[(
@@ -393,6 +406,38 @@ fn globs_of_unknown_modules_do_not_multiply_the_search() -> Result<(), Box<dyn s
         resolved_handlers(&[("src/lib.rs", &source)])?,
         [("src/lib.rs".to_owned(), Some("users::list".to_owned()))]
     );
+    Ok(())
+}
+
+#[test]
+fn a_reexport_cycle_resolves_from_any_module_in_any_order() -> Result<(), Box<dyn std::error::Error>>
+{
+    let cycle = "
+        mod items { pub async fn list() {} pub mod nested { pub async fn show() {} } }
+        mod unrelated { pub async fn index() {} }
+        mod a { pub use super::b::*; pub use super::items::*; }
+        mod b { pub use super::c::*; }
+        mod c { pub use super::d::*; pub use super::a::*; pub use super::unrelated::*; }
+        mod d { pub use super::c::*; }";
+    let mut source = String::new();
+    let mut expected = Vec::new();
+    for first in ["a", "b", "c", "d"] {
+        for second in ["a", "b", "c", "d"] {
+            let order = format!("{first}_then_{second}");
+            let mut routes = String::new();
+            for name in ["list", "nested::show"] {
+                for module in [first, second] {
+                    routes += &format!(".route(\"/\", axum::routing::get({module}::{name}))");
+                    let handler = format!("{order}::items::{name}");
+                    expected.push(("src/lib.rs".to_owned(), Some(handler)));
+                }
+            }
+            source += &format!(
+                "mod {order} {{ {cycle} fn app() -> axum::Router {{ axum::Router::new(){routes} }} }}"
+            );
+        }
+    }
+    assert_eq!(resolved_handlers(&[("src/lib.rs", &source)])?, expected);
     Ok(())
 }
 
