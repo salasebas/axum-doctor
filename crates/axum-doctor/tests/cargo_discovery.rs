@@ -563,6 +563,47 @@ fn locked_rejects_stale_locks_like_cargo() -> TestResult {
 }
 
 #[test]
+fn locked_checks_ignore_binary_only_axum_like_cargo() -> TestResult {
+    let project = Project::new()?;
+    fs::rename(
+        project.path("vendor/axum-0.8.9/src/lib.rs"),
+        project.path("vendor/axum-0.8.9/src/main.rs"),
+    )?;
+    project.append("ws/zeta/Cargo.toml", &windows_axum("version = '0.8'"))?;
+    project.lock()?;
+    let flags = ["--locked", "--offline"];
+    let resolved = project.check_with_graph(&flags)?;
+    assert!(axum_08_members(&resolved)?.is_empty());
+    assert_same(&project.check(&flags)?, &resolved, "binary-only axum");
+    Ok(())
+}
+
+#[test]
+fn stale_lock_takes_precedence_over_analysis_and_output() -> TestResult {
+    let project = Project::new()?;
+    project.require_unlocked_feature()?;
+    let lock = project.lockfile()?;
+    let flags = ["--locked", "--offline"];
+    let output =
+        project.check(&[&flags[..], &["--output", "report.json", "--benchmark"]].concat())?;
+    assert_cargo_error(&project, &output, &flags, "valid source")?;
+    assert!(output.stdout.is_empty());
+    assert!(!project.path("ws/report.json").exists());
+
+    fs::write(project.path("ws/zeta/src/lib.rs"), [0xff])?;
+    let output = project.check(&flags)?;
+    assert_cargo_error(&project, &output, &flags, "unreadable source")?;
+    assert!(output.stdout.is_empty());
+    assert_eq!(project.lockfile()?, lock);
+
+    project.lock()?;
+    let output = project.check(&flags)?;
+    assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
+    assert!(stderr(&output).contains("failed to read source file"));
+    Ok(())
+}
+
+#[test]
 fn locked_verifies_the_lock_without_crates() -> TestResult {
     let project = Project::new()?;
     project.write_crate("repo", "remote", "1.0.0")?;

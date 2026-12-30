@@ -106,7 +106,7 @@ pub(crate) fn run_against_baseline(
         Some(baseline) => baseline,
         None => read_baseline(&path)?,
     };
-    let (snapshot, config, _) =
+    let (snapshot, config) =
         build_snapshot(options, &discovery, on_retired_rule, GraphUse::EnabledRules)?;
     let run = analyze_for_baseline(options, snapshot, config)?;
     Ok((path, baseline, run))
@@ -134,11 +134,16 @@ pub(crate) fn run_with_config(
     on_retired_rule: fn(&str),
 ) -> DoctorResult<(CheckRun, Duration)> {
     let discovery = Discovery::new(discover_options(options))?;
-    let (snapshot, config, started) =
-        build_snapshot(options, &discovery, on_retired_rule, GraphUse::EnabledRules)?;
-    let baseline = configured_baseline(options, &config)?;
-    let run = analyze(options, snapshot, config, baseline.as_ref())?;
-    Ok((run, started.elapsed()))
+    with_snapshot(
+        options,
+        &discovery,
+        on_retired_rule,
+        GraphUse::EnabledRules,
+        |snapshot, config| {
+            let baseline = configured_baseline(options, &config)?;
+            analyze(options, snapshot, config, baseline.as_ref())
+        },
+    )
 }
 
 /// Lists each file that failed to parse with its position and parser message.
@@ -294,9 +299,7 @@ pub(crate) fn build_resolved_snapshot(
     on_retired_rule: fn(&str),
 ) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
     let discovery = Discovery::new(discover_options(options))?;
-    let (snapshot, config, _) =
-        build_snapshot(options, &discovery, on_retired_rule, GraphUse::Always)?;
-    Ok((snapshot, config))
+    build_snapshot(options, &discovery, on_retired_rule, GraphUse::Always)
 }
 
 /// Builds the snapshot for the enabled rules.
@@ -305,9 +308,7 @@ pub(crate) fn build_snapshot_with_warnings(
     on_retired_rule: fn(&str),
 ) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
     let discovery = Discovery::new(discover_options(options))?;
-    let (snapshot, config, _) =
-        build_snapshot(options, &discovery, on_retired_rule, GraphUse::EnabledRules)?;
-    Ok((snapshot, config))
+    build_snapshot(options, &discovery, on_retired_rule, GraphUse::EnabledRules)
 }
 
 fn discover_options(options: &CheckOptions) -> DiscoverOptions {
@@ -334,7 +335,24 @@ fn build_snapshot(
     discovery: &Discovery,
     on_retired_rule: fn(&str),
     graph_use: GraphUse,
-) -> DoctorResult<(ProjectSnapshot, DoctorConfig, Instant)> {
+) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
+    let (snapshot, _) = with_snapshot(
+        options,
+        discovery,
+        on_retired_rule,
+        graph_use,
+        |snapshot, config| Ok((snapshot, config)),
+    )?;
+    Ok(snapshot)
+}
+
+fn with_snapshot<T>(
+    options: &CheckOptions,
+    discovery: &Discovery,
+    on_retired_rule: fn(&str),
+    graph_use: GraphUse,
+    finish: impl Fn(ProjectSnapshot, DoctorConfig) -> DoctorResult<T>,
+) -> DoctorResult<(T, Duration)> {
     let (mut config, include_base) = DoctorConfig::load_with_include_base(
         discovery.root(),
         options.config_path.as_deref(),
@@ -347,24 +365,37 @@ fn build_snapshot(
         GraphUse::Always => true,
         GraphUse::EnabledRules => reads_dependency_graph(&config),
     };
-    let (workspace, dependencies) = if needs_graph {
-        discovery.resolved()?
+    let scan = |workspace, dependencies, config: DoctorConfig| {
+        let started = Instant::now();
+        let mut source_index =
+            build_source_index_with_overlays(&workspace, &config, include_base, &options.overlays)?;
+        let route_index = build_route_index(&mut source_index, &config);
+        let cache_key = build_cache_key(&source_index, &config, &workspace, &dependencies)?;
+        let snapshot = ProjectSnapshot {
+            workspace,
+            dependencies,
+            source_index,
+            route_index,
+            cache_key,
+        };
+        let result = finish(snapshot, config)?;
+        Ok((result, started.elapsed()))
+    };
+    if needs_graph {
+        let (workspace, dependencies) = discovery.resolved()?;
+        scan(workspace, dependencies, config)
+    } else if options.locked
+        && options.baseline.is_none()
+        && !config.baseline.enabled
+        && !options.introduced_only
+        && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1)
+    {
+        discovery.analyze_workspace(|workspace| {
+            scan(workspace, DependencyIndex::default(), config.clone())
+        })
     } else {
-        (discovery.workspace()?, DependencyIndex::default())
-    };
-    let started = Instant::now();
-    let mut source_index =
-        build_source_index_with_overlays(&workspace, &config, include_base, &options.overlays)?;
-    let route_index = build_route_index(&mut source_index, &config);
-    let cache_key = build_cache_key(&source_index, &config, &workspace, &dependencies)?;
-    let snapshot = ProjectSnapshot {
-        workspace,
-        dependencies,
-        source_index,
-        route_index,
-        cache_key,
-    };
-    Ok((snapshot, config, started))
+        scan(discovery.workspace()?, DependencyIndex::default(), config)
+    }
 }
 
 fn reads_dependency_graph(config: &DoctorConfig) -> bool {
