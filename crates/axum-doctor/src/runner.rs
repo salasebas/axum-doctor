@@ -388,6 +388,7 @@ fn with_snapshot<T>(
         && options.baseline.is_none()
         && !config.baseline.enabled
         && !options.introduced_only
+        && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1)
     {
         discovery.analyze_workspace(|workspace| {
             scan(workspace, DependencyIndex::default(), config.clone())
