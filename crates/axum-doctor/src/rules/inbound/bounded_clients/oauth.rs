@@ -100,7 +100,11 @@ struct AdapterUses<'a> {
 
 impl<'ast> Visit<'ast> for AdapterUses<'_> {
     fn visit_item_impl(&mut self, item: &'ast ItemImpl) {
-        if matches!(item.self_ty.as_ref(), Type::Path(ty) if ty.path.segments.last().is_some_and(|s| s.ident.unraw() == self.name))
+        let mut owner = item.self_ty.as_ref();
+        while let Type::Paren(paren) = owner {
+            owner = &paren.elem;
+        }
+        if matches!(owner, Type::Path(ty) if ty.path.segments.last().is_some_and(|s| s.ident.unraw() == self.name))
         {
             self.implementations += 1;
         }

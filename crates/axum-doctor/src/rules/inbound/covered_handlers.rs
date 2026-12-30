@@ -96,7 +96,11 @@ impl ReferenceVisitor<'_> {
             self.references.unknown.insert(plain.to_owned());
             return;
         };
-        let Some(handler) = self.index.resolve(&self.index.functions[caller], path) else {
+        let function = &self.index.functions[caller];
+        if matches!(usage, Usage::Call) && self.index.direct_nested(function, path).is_some() {
+            return;
+        }
+        let Some(handler) = self.index.resolve(function, path) else {
             self.references.unknown.insert(plain.to_owned());
             return;
         };

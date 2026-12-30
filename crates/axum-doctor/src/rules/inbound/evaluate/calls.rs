@@ -28,7 +28,16 @@ impl Evaluator<'_> {
         let caller = self.function();
         let path = self.index.canonical_path(caller, &function.path);
         let known = known_call(&path);
-        if let Some(id) = self.index.resolve(caller, &function.path) {
+        let target = self.index.resolve(caller, &function.path).or_else(|| {
+            let name = function.path.get_ident()?;
+            if !self.exposure.tracks_clients()
+                || self.frame.scope.iter().any(|(binding, _)| name == binding)
+            {
+                return None;
+            }
+            self.index.direct_nested(caller, &function.path)
+        });
+        if let Some(id) = target {
             let mut args = self.arguments(&call.args);
             if self.index.functions[id].signature.receiver().is_some() && !args.is_empty() {
                 args.remove(0);
@@ -75,7 +84,10 @@ impl Evaluator<'_> {
             }
             Some(KnownCall::ServiceBuilder) => Value::Builder(Layer::timeout(Coverage::Missing)),
             Some(KnownCall::EmptyMethodRouter) => Value::MethodRouter(Vec::new()),
-            Some(KnownCall::MiddlewareFn) => self.middleware(call.args.last()),
+            Some(KnownCall::MiddlewareFn) => {
+                self.visit_client_arguments(&call.args);
+                self.middleware(call.args.last())
+            }
             Some(KnownCall::MethodRouter) => {
                 if self.exposure.tracks_clients()
                     && matches!(path.as_slice(), [root, _, ..] if root != "axum")
@@ -106,6 +118,14 @@ impl Evaluator<'_> {
 
     fn arguments(&mut self, args: &Punctuated<Expr, Token![,]>) -> Vec<Value> {
         args.iter().map(|arg| self.eval(arg)).collect()
+    }
+
+    fn visit_client_arguments(&mut self, args: &Punctuated<Expr, Token![,]>) {
+        if self.exposure.tracks_clients() {
+            for arg in args {
+                self.visit_expr(arg);
+            }
+        }
     }
 
     fn middleware(&self, function: Option<&Expr>) -> Value {
@@ -195,7 +215,10 @@ impl Evaluator<'_> {
                         Value::Component(stack.outside(self.layer(inner.as_slice(), &call.args)))
                     }
                 },
-                _ => Value::Builder(stack),
+                _ => {
+                    self.visit_client_arguments(&call.args);
+                    Value::Builder(stack)
+                }
             },
             Value::MethodRouter(methods) => self.method_router_method(methods, name, call),
             Value::Component(component) => {

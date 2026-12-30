@@ -7,7 +7,7 @@ use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{
     Block, GenericArgument, GenericParam, Generics, ImplItem, Item, ItemFn, Path, PathArguments,
-    Signature, TraitItem, Type,
+    Signature, Stmt, TraitItem, Type,
 };
 use web_doctor_core::rust_rules::is_test_only;
 
@@ -265,6 +265,14 @@ impl<'p> FunctionIndex<'p> {
         let name = path.get_ident()?.to_string();
         self.enclosing_scopes(caller)
             .find_map(|scope| scope.nested.get(&name).copied())
+    }
+
+    pub(super) fn direct_nested(&self, caller: &Function<'p>, path: &Path) -> Option<usize> {
+        let id = self.nested(caller, path)?;
+        let block = self.functions[id].block;
+        caller.block.stmts.iter().any(|stmt| {
+            matches!(stmt, Stmt::Item(Item::Fn(item)) if std::ptr::eq(item.block.as_ref(), block))
+        }).then_some(id)
     }
 
     fn index_extractor(

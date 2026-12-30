@@ -204,6 +204,10 @@ fn method_routers_can_be_served_without_the_outer_router() -> TestResult {
         r#"fn other() -> Router { Router::new().route("/", post(submit).get(method())) }"#,
         "async fn worker(req: Request) { let _ = method().oneshot(req).await; }",
         "async fn worker(req: Request) { let mut r = method(); r.call(req).await; }",
+        "fn other() { from_fn(|req, next| async move { method().oneshot(req).await }); }",
+        "fn other() { from_fn_with_state(method(), middleware); }",
+        "fn other() { ServiceBuilder::new().map_request(|r| { spawn(method().oneshot(r)); }); }",
+        "fn other() { ServiceBuilder::new().service_fn(|r| method().oneshot(r)); }",
         r#"fn other() -> Router { Router::new().route("/", post(submit).get_service(method())) }"#,
         "async fn other() { axum::serve(l, method().into_make_service()).await; }",
     ] {
@@ -213,6 +217,24 @@ fn method_routers_can_be_served_without_the_outer_router() -> TestResult {
             "{usage}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn direct_calls_to_local_router_functions_forward_the_layer() -> TestResult {
+    let source = format!(
+        r#"{HANDLER}
+        pub async fn main() {{
+            async fn run(t: Option<TimeoutLayer>) {{
+                let app = Router::new().route("/", get(fetch)).layer(option_layer(t));
+                axum::serve(l, app).await;
+            }}
+            run(Some(TimeoutLayer::new(LIMIT))).await;
+        }}"#
+    );
+    assert_eq!(scan(&source, "")?.severity, Severity::Info);
+    let mixed = source.replace("run(Some", "run(None).await; run(Some");
+    assert_eq!(scan(&mixed, "")?.severity, Severity::Warn);
     Ok(())
 }
 
@@ -363,6 +385,7 @@ fn inspect_the_oauth_adapter_before_trusting_an_awaited_borrow() -> TestResult {
         format!("{source} mod nested {{ impl Drop for super::Http {{ fn drop(&mut self) {{ spawn(self.0.clone()); }} }} }}"),
         format!("{source} fn hidden() {{ impl Drop for Http {{ fn drop(&mut self) {{ spawn(self.0.clone()); }} }} }}"),
         format!("{source} fn hidden() {{ type Adapter = Http; impl Drop for Adapter {{ fn drop(&mut self) {{ spawn(self.0.clone()); }} }} }}"),
+        format!("{source} impl Drop for (Http) {{ fn drop(&mut self) {{ spawn(self.0.clone()); }} }}"),
         format!("{source} register_adapter!(Http);"),
     ] {
         assert_eq!(scan(&changed, "")?.severity, Severity::Warn, "{changed}");
