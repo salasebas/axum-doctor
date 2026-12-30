@@ -617,6 +617,12 @@ pub enum UnresolvedRouteReferenceKind {
 /// Full project snapshot for rules.
 pub struct ProjectSnapshot {
     pub workspace: WorkspaceInfo,
+    /// Every package in Cargo's resolved graph.
+    ///
+    /// A check fills it only when it enables a rule with
+    /// `RuleExecutionMode::DependencyGraph` and leaves it empty otherwise. A rule that reads
+    /// it needs that mode.
+    /// `build_project_snapshot` always fills it.
     pub dependencies: DependencyIndex,
     pub source_index: SourceIndex,
     pub route_index: RouteIndex,

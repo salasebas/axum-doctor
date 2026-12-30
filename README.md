@@ -31,8 +31,10 @@ permissive CORS, set `AXD3005 = "error"` under `[rules]`. See the
 [rule configuration](crates/axum-doctor/docs/rules.md#configure-a-rule).
 
 The scanner runs `cargo metadata` and reads files locally. It does not build
-or execute your application. Pass `--locked --offline` to prevent lockfile
-changes and network access during discovery.
+or execute your application. When `Cargo.lock` already matches the workspace,
+most checks without `--locked` need neither the network nor downloaded crates.
+Pass `--locked --offline` to prevent lockfile changes and network access in every
+case.
 
 ## Framework support
 

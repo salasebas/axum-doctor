@@ -57,9 +57,12 @@ decides when a new route matters outside the changed lines of a diff.
 
 `check` follows this static pipeline:
 
-1. Resolve Cargo workspace/project by reading Cargo metadata.
-2. Select packages and build the dependency index.
-3. Load and merge configuration.
+1. List workspace packages with `cargo metadata --no-deps`.
+2. Load and merge configuration.
+3. Read the Axum version of each package from `Cargo.lock` and select packages.
+   Cargo resolves the dependencies instead when an enabled rule reads the
+   dependency graph or the lockfile
+   [cannot answer](../crates/axum-doctor/docs/configuration.md#cargo-metadata-policy).
 4. Scan Rust source files.
 5. Build Axum route topology and flattened effective route index.
 6. Execute the built-in rules that are on.
@@ -81,6 +84,11 @@ The static scanner treats the target workspace as untrusted input. Cargo
 metadata discovery is the only default external command; `--locked` and
 `--offline` thread directly into `cargo metadata` for callers that need lockfile
 or network constraints. The `ci` subcommand enables `--locked` by default.
+
+`Cargo.lock` replaces dependency resolution only when Cargo would pin every
+workspace package to the same versions. Cargo always decides whether `--locked`
+holds. See the
+[Cargo metadata policy](../crates/axum-doctor/docs/configuration.md#cargo-metadata-policy).
 
 Source scanning is bounded by canonical filesystem paths. Candidate Rust files
 are read only after their canonical target remains inside the discovered

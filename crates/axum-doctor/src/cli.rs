@@ -15,8 +15,8 @@ use crate::output::{
 };
 use crate::rules::{built_in_rules, retired_rule};
 use crate::runner::{
-    build_snapshot_with_warnings, run_against_baseline, run_for_baseline, run_with_config,
-    unparsed_files, CheckOptions,
+    build_resolved_snapshot, build_snapshot_with_warnings, run_against_baseline, run_for_baseline,
+    run_with_config, unparsed_files, CheckOptions,
 };
 use crate::workspace::{discover_workspace, DiscoverOptions};
 use crate::{DoctorError, DoctorResult};
@@ -403,8 +403,7 @@ fn exceeds_max_warnings(warnings: usize, max_warnings: Option<usize>) -> bool {
 }
 
 fn run_init(args: InitArgs, subcommand: &str) -> DoctorResult<ExitCode> {
-    let discover_options = DiscoverOptions::default();
-    let (workspace, _) = discover_workspace(&discover_options)?;
+    let workspace = discover_workspace(DiscoverOptions::default())?;
     let path = match args.config {
         Some(path) => path,
         None => crate::config::find_config_path(&workspace.root, None)?
@@ -603,8 +602,7 @@ fn run_inspect(args: InspectArgs) -> DoctorResult<ExitCode> {
 }
 
 fn inspect_config(args: ScanArgs) -> DoctorResult<ExitCode> {
-    let discover_options = discover_options_from_scan_args(&args);
-    let (workspace, _) = discover_workspace(&discover_options)?;
+    let workspace = discover_workspace(discover_options_from_scan_args(&args))?;
     let (config, include_base) = DoctorConfig::load_with_include_base(
         &workspace.root,
         args.config.as_deref(),
@@ -789,7 +787,7 @@ fn format_module_path(path: &[String]) -> String {
 
 fn inspect_deps(args: ScanArgs) -> DoctorResult<ExitCode> {
     let options = check_options_from_scan_args(args, None, None);
-    let (snapshot, _) = build_snapshot_with_warnings(&options, warn_retired_rule)?;
+    let (snapshot, _) = build_resolved_snapshot(&options, warn_retired_rule)?;
     for crate_name in [
         "axum",
         "tower",
