@@ -1,6 +1,7 @@
 mod lockfile;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::process::Command;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use cargo_metadata::{Metadata, MetadataCommand, Node, Package, PackageId};
@@ -45,12 +46,21 @@ impl Discovery {
 
     /// Reads the workspace from `Cargo.lock` when it answers for Cargo's resolver.
     pub(crate) fn workspace(&self) -> DoctorResult<WorkspaceInfo> {
-        if self.options.locked {
-            return Ok(self.resolved()?.0);
-        }
         let Some(axum_versions) = lockfile::axum_versions(&self.members) else {
             return Ok(self.resolved()?.0);
         };
+        if self.options.locked {
+            let cached = DiscoverOptions {
+                offline: true,
+                ..self.options.clone()
+            };
+            if let Ok(metadata) = cargo_metadata(&cached) {
+                return Ok(self.read_graph(&metadata)?.0);
+            }
+            if !cargo_accepts_lock(&self.options) {
+                return Ok(self.resolved()?.0);
+            }
+        }
         self.workspace_info(&self.members, &axum_versions)
     }
 
@@ -102,6 +112,29 @@ impl Discovery {
 /// Discover the workspace without its dependency graph.
 pub(crate) fn discover_workspace(options: DiscoverOptions) -> DoctorResult<WorkspaceInfo> {
     Discovery::new(options)?.workspace()
+}
+
+/// Lets Cargo verify `Cargo.lock` without downloading crates or changing the lock.
+///
+/// `cargo update --workspace` keeps every locked version and resolves the workspace like
+/// `cargo metadata` does. With `--locked`, both fail in the same comparison with the lock.
+fn cargo_accepts_lock(options: &DiscoverOptions) -> bool {
+    lock_command(options)
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+fn lock_command(options: &DiscoverOptions) -> Command {
+    let metadata = metadata_command(options).cargo_command();
+    let mut command = Command::new(metadata.get_program());
+    command.args(["update", "--workspace", "--locked"]);
+    if options.offline {
+        command.arg("--offline");
+    }
+    if let Some(path) = &options.manifest_path {
+        command.arg("--manifest-path").arg(path);
+    }
+    command
 }
 
 fn cargo_metadata(options: &DiscoverOptions) -> DoctorResult<Metadata> {
@@ -321,20 +354,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn metadata_command_includes_locked_and_offline_flags() {
-        let command = metadata_command(&DiscoverOptions {
+    fn cargo_commands_include_the_manifest_and_policy_flags() {
+        let options = DiscoverOptions {
+            manifest_path: Some("app/Cargo.toml".into()),
             locked: true,
             offline: true,
             ..DiscoverOptions::default()
-        })
-        .cargo_command();
-        let args = command
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect::<Vec<_>>();
-
-        assert!(args.iter().any(|arg| arg == "--locked"));
-        assert!(args.iter().any(|arg| arg == "--offline"));
+        };
+        for command in [
+            metadata_command(&options).cargo_command(),
+            lock_command(&options),
+        ] {
+            let args = command.get_args().collect::<Vec<_>>();
+            for flag in ["--locked", "--offline", "app/Cargo.toml"] {
+                assert!(args.iter().any(|arg| *arg == flag), "{flag}: {args:?}");
+            }
+        }
     }
 
     #[test]

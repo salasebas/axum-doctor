@@ -190,7 +190,14 @@ download crates and update `Cargo.lock`, in these cases:
   `resolver.lockfile-path`, or `CARGO_RESOLVER_LOCKFILE_PATH` is set.
 - You enable `AXD12001` or run `inspect deps`. Both report the resolved graph,
   which can be smaller than `Cargo.lock`.
-- You pass `--locked`. Cargo then verifies the whole lockfile.
+
+With `--locked`, Cargo verifies the whole lockfile. When none of these cases
+applies, the scanner first runs `cargo metadata --locked --offline`, which works
+when the crates are already in the Cargo cache. If it fails, the scanner runs
+`cargo update --workspace --locked`, which compares the lockfile with the
+registry index. It does not download crates or change the lockfile. If that also
+fails, the scanner runs the full `cargo metadata --locked`, so an outdated
+lockfile fails with Cargo's own error.
 
 A changed feature list on an external dependency can also make `Cargo.lock`
 outdated or ask for a feature that does not exist, but only the registry can
@@ -199,10 +206,9 @@ With `--locked`, the scan fails.
 
 Scan commands accept:
 
-- `--locked`: pass `--locked` to `cargo metadata` so `Cargo.lock` must be up to
-  date and cannot change.
-- `--offline`: pass `--offline` to `cargo metadata` so Cargo cannot access the
-  network.
+- `--locked`: pass `--locked` to Cargo so `Cargo.lock` must be up to date and
+  cannot change.
+- `--offline`: pass `--offline` to Cargo so it cannot access the network.
 
 Normal `check` invocations do not force either flag because early projects and
 fresh local clones often need Cargo's default resolver behavior. The `ci`

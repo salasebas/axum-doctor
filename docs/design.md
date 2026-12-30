@@ -80,10 +80,11 @@ The default mode does not run user code, build scripts, `cargo check`, or
 
 ## Trust Boundaries
 
-The static scanner treats the target workspace as untrusted input. Cargo
-metadata discovery is the only default external command; `--locked` and
-`--offline` thread directly into `cargo metadata` for callers that need lockfile
-or network constraints. The `ci` subcommand enables `--locked` by default.
+The static scanner treats the target workspace as untrusted input. Cargo is the
+only default external command. The scanner runs `cargo metadata` and, to verify the
+lockfile with `--locked`, `cargo update --workspace --locked`. `--locked` and
+`--offline` thread directly into both for callers that need lockfile or network
+constraints. The `ci` subcommand enables `--locked` by default.
 
 `Cargo.lock` replaces dependency resolution only when Cargo would pin every
 workspace package to the same versions. Cargo always decides whether `--locked`
