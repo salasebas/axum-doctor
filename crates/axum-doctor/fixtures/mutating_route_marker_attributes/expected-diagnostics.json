@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD9001",
+      "severity": "warn",
+      "file_suffix": "src/lib.rs",
+      "line": 6,
+      "message_contains": "POST /argument has no visible auth"
+    }
+  ],
+  "allow_extra_diagnostics": false
+}

@@ -6,11 +6,11 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Expr, Ident, Pat, Stmt};
 
+use crate::identifiers::identifiers;
 use crate::model::{Diagnostic, ProjectSnapshot, Severity, SourceSpan};
 
 use super::covered_handlers::covered_handlers;
 use super::functions::{Function, FunctionIndex};
-use super::known_calls::identifiers;
 
 pub(in crate::rules) fn classify_clients(project: &ProjectSnapshot, findings: &mut [Diagnostic]) {
     let index = FunctionIndex::new(project);

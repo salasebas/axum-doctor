@@ -1,8 +1,9 @@
 use syn::visit::Visit;
 use syn::{Expr, ExprAsync, ExprAwait, ExprCall, ExprClosure, ExprPath, FnArg, Ident, Macro, Pat};
 
+use crate::identifiers::identifiers;
+
 use super::functions::{Function, FunctionIndex};
-use super::known_calls::identifiers;
 use super::production_code::visit_production_code;
 use super::value::Coverage;
 

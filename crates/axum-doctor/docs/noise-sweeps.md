@@ -83,6 +83,20 @@ ones are Kanidm routes that an earlier `/scim/v1/OAuth2Service` path in the same
 chain had hidden. Their handlers use `VerifiedClientInformation`, which is not a
 default marker.
 
+`AXD9001` then moved from substrings to exact names. On the same pinned commits,
+it went from 106 findings just before that change to 135. No finding disappeared.
+
+| Application | Before | After | Reason |
+| --- | ---: | ---: | --- |
+| crates.io | 1 | 1 | |
+| docs.rs | 0 | 0 | |
+| Atuin | 1 | 1 | `UserAuth` is a default marker |
+| Chroma | 1 | 3 | `AuthzAction` contains `Auth`. Both handlers call `authorize_scope` |
+| Kanidm | 103 | 130 | Names such as `OAuth2ResourceServer`, comments and strings contain `Auth` |
+
+After adding `VerifiedClientInformation` and `authorize_scope` to
+`detect.auth_extractors`, Kanidm reports 9 routes and Chroma 1.
+
 ## Opt-in rules
 
 [Issue #55](https://github.com/salasebas/web-doctor/issues/55) makes 14 rules opt-in.

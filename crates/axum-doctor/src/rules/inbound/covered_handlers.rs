@@ -8,11 +8,12 @@ use syn::visit::{self, Visit};
 use syn::{Block, Expr, ExprCall, ExprPath, Item, Macro, Path, Token, UseRename};
 use web_doctor_core::rust_rules::is_test_only;
 
+use crate::identifiers::identifiers;
 use crate::model::ProjectSnapshot;
 
 use super::evaluate::{exposed_services, Exposure};
 use super::functions::FunctionIndex;
-use super::known_calls::{identifiers, last_segment};
+use super::known_calls::last_segment;
 use super::production_code::visit_production_code;
 use super::value::{Coverage, HandlerUse};
 

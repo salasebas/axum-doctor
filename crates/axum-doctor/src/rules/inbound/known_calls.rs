@@ -1,4 +1,3 @@
-use proc_macro2::{TokenStream, TokenTree};
 use syn::{Expr, Member, Path};
 
 use crate::route_index::path_segments;
@@ -147,16 +146,4 @@ pub(super) fn last_segment(path: &Path) -> String {
         .last()
         .map(|segment| segment.ident.to_string())
         .unwrap_or_default()
-}
-
-pub(super) fn identifiers(tokens: TokenStream) -> Vec<proc_macro2::Ident> {
-    let mut names = Vec::new();
-    for token in tokens {
-        match token {
-            TokenTree::Ident(ident) => names.push(ident),
-            TokenTree::Group(group) => names.extend(identifiers(group.stream())),
-            _ => {}
-        }
-    }
-    names
 }

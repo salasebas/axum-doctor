@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use syn::{Item, Path, Visibility};
 use web_doctor_core::rust_rules::is_test_only;
 
-use crate::model::SourceFile;
+use crate::model::{SourceFile, UseImport};
 use crate::route_index::{candidate_paths, rooted_segments, rooted_target, ABSOLUTE};
 
 type Name = Vec<String>;
@@ -106,13 +106,31 @@ pub(super) fn qualified(file: &SourceFile, module: &[String], path: &Path) -> Na
     name
 }
 
+pub(super) fn module_imports<'a, 'file: 'a>(
+    file: &'file SourceFile,
+    module: &'a [String],
+    path: &'a [String],
+) -> impl Iterator<Item = &'file UseImport> + 'a {
+    file.uses.iter().filter(move |import| {
+        if import.test_only || import.module_path != module || !import.binds(path) {
+            return false;
+        }
+        path.len() == 1
+            || !file.modules.iter().any(|child| {
+                !child.test_only
+                    && child.name == import.alias
+                    && child
+                        .module_path
+                        .split_last()
+                        .is_some_and(|(_, parent)| parent == module)
+            })
+    })
+}
+
 fn imported(file: &SourceFile, module: &[String], mut name: Name) -> Name {
     let mut seen = BTreeSet::new();
-    while let Some(import) = file
-        .uses
-        .iter()
-        .find(|import| !import.test_only && import.module_path == module && import.binds(&name))
-    {
+    let binding = |path: &[String]| module_imports(file, module, path).next();
+    while let Some(import) = binding(&name) {
         if import.target.first() == Some(&import.alias) || !seen.insert(&import.alias) {
             break;
         }
