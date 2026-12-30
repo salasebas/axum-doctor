@@ -166,15 +166,41 @@ subdirectory.
 
 ## Cargo Metadata Policy
 
-`axum-doctor` discovers packages and dependency versions by running
-`cargo metadata`. The scanner does not run project code, build scripts,
-`cargo check`, or `cargo clippy`, but Cargo metadata may still use configured
-registries unless constrained.
+`axum-doctor` discovers packages by running `cargo metadata --no-deps`, which
+does not access the network. It then reads the Axum version of each package from
+`Cargo.lock`. The scanner does not run project code, build scripts,
+`cargo check`, or `cargo clippy`.
+
+It runs the full `cargo metadata` command, which may use configured registries,
+download crates and update `Cargo.lock`, in these cases:
+
+- `Cargo.lock` is missing, unreadable or not in format version 3 or 4.
+- The packages in the workspace or their dependencies differ from `Cargo.lock`.
+  This covers names, version requirements, paths and sources.
+- `Cargo.lock` lists local packages outside the workspace.
+- A package has a dependency that several of its locked versions satisfy, or
+  declares one locked version under two names.
+- A package takes `axum` from a path, a Git repository or another registry than
+  crates.io.
+- A package makes `axum` optional. The lockfile still answers when another
+  workspace package requires that package with a feature that lists `dep:axum`.
+- The workspace manifest patches or replaces a dependency with `[patch]` or
+  `[replace]`.
+- Cargo's configuration uses `include`, `patch`, `paths` or
+  `resolver.lockfile-path`, or `CARGO_RESOLVER_LOCKFILE_PATH` is set.
+- You enable `AXD12001` or run `inspect deps`. Both report the resolved graph,
+  which can be smaller than `Cargo.lock`.
+- You pass `--locked`. Cargo then verifies the whole lockfile.
+
+A changed feature list on an external dependency can also make `Cargo.lock`
+outdated or ask for a feature that does not exist, but only the registry can
+tell. Without `--locked`, the scan reports as usual and leaves the file as it is.
+With `--locked`, the scan fails.
 
 Scan commands accept:
 
-- `--locked`: pass `--locked` to `cargo metadata` so `Cargo.lock` must not be
-  changed.
+- `--locked`: pass `--locked` to `cargo metadata` so `Cargo.lock` must be up to
+  date and cannot change.
 - `--offline`: pass `--offline` to `cargo metadata` so Cargo cannot access the
   network.
 

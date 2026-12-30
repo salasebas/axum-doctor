@@ -1,3 +1,5 @@
+mod lockfile;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -19,50 +21,87 @@ pub struct DiscoverOptions {
     pub offline: bool,
 }
 
-/// Discover the workspace and dependency graph.
-pub fn discover_workspace(
-    options: &DiscoverOptions,
-) -> DoctorResult<(WorkspaceInfo, DependencyIndex)> {
-    let metadata_without_deps = cargo_metadata_without_deps(options)?;
-    let preflight_workspace_root = metadata_without_deps.workspace_root;
-    let cargo_lock_exists = preflight_workspace_root.join("Cargo.lock").exists();
+/// A workspace whose members are known and whose dependencies may not be resolved yet.
+pub(crate) struct Discovery {
+    options: DiscoverOptions,
+    members: Metadata,
+    cargo_lock_exists: bool,
+}
 
-    let metadata = cargo_metadata(options)?;
-    let workspace_root = metadata.workspace_root.clone();
-    if preflight_workspace_root != workspace_root {
-        return Err(DoctorError::Discovery {
-            message: "cargo metadata workspace root changed after dependency resolution"
-                .to_string(),
-            source: Some(format!(
-                "preflight root `{preflight_workspace_root}`, full metadata root `{workspace_root}`"
-            )),
-        });
+impl Discovery {
+    pub(crate) fn new(options: DiscoverOptions) -> DoctorResult<Self> {
+        let members = cargo_metadata_without_deps(&options)?;
+        let cargo_lock_exists = members.workspace_root.join("Cargo.lock").exists();
+        Ok(Self {
+            options,
+            members,
+            cargo_lock_exists,
+        })
     }
 
-    let manifest_path = workspace_root.join("Cargo.toml");
-    let workspace_member_ids: BTreeSet<_> = metadata.workspace_members.iter().cloned().collect();
-    let axum_versions = axum_versions_by_package(&metadata);
+    pub(crate) fn root(&self) -> &Utf8Path {
+        &self.members.workspace_root
+    }
 
-    let packages = metadata
-        .packages
-        .iter()
-        .filter(|package| workspace_member_ids.contains(&package.id))
-        .map(|package| package_info(package, &axum_versions))
-        .collect::<DoctorResult<Vec<_>>>()?;
+    /// Reads the workspace from `Cargo.lock` when it answers for Cargo's resolver.
+    pub(crate) fn workspace(&self) -> DoctorResult<WorkspaceInfo> {
+        if self.options.locked {
+            return Ok(self.resolved()?.0);
+        }
+        let Some(axum_versions) = lockfile::axum_versions(&self.members) else {
+            return Ok(self.resolved()?.0);
+        };
+        self.workspace_info(&self.members, &axum_versions)
+    }
 
-    let selected_packages = select_packages(&packages, options)?;
-    let dependencies = dependency_index(&metadata);
+    /// Resolves the dependency graph with Cargo, which can access the network.
+    pub(crate) fn resolved(&self) -> DoctorResult<(WorkspaceInfo, DependencyIndex)> {
+        self.read_graph(&cargo_metadata(&self.options)?)
+    }
 
-    Ok((
-        WorkspaceInfo {
-            root: workspace_root,
-            manifest_path,
+    fn read_graph(&self, metadata: &Metadata) -> DoctorResult<(WorkspaceInfo, DependencyIndex)> {
+        let preflight_root = &self.members.workspace_root;
+        let workspace_root = &metadata.workspace_root;
+        if preflight_root != workspace_root {
+            return Err(DoctorError::Discovery {
+                message: "cargo metadata workspace root changed after dependency resolution"
+                    .to_string(),
+                source: Some(format!(
+                    "preflight root `{preflight_root}`, full metadata root `{workspace_root}`"
+                )),
+            });
+        }
+        let workspace = self.workspace_info(metadata, &resolved_axum_versions(metadata))?;
+        Ok((workspace, dependency_index(metadata)))
+    }
+
+    fn workspace_info(
+        &self,
+        metadata: &Metadata,
+        resolved_axum: &BTreeMap<String, Version>,
+    ) -> DoctorResult<WorkspaceInfo> {
+        let member_ids: BTreeSet<_> = metadata.workspace_members.iter().collect();
+        let mut packages = metadata
+            .packages
+            .iter()
+            .filter(|package| member_ids.contains(&package.id))
+            .map(|package| package_info(package, resolved_axum))
+            .collect::<DoctorResult<Vec<_>>>()?;
+        packages.sort_by(|left, right| left.name.cmp(&right.name));
+        let selected_packages = select_packages(&packages, &self.options)?;
+        Ok(WorkspaceInfo {
+            root: metadata.workspace_root.clone(),
+            manifest_path: metadata.workspace_root.join("Cargo.toml"),
             packages,
             selected_packages,
-            cargo_lock_exists,
-        },
-        dependencies,
-    ))
+            cargo_lock_exists: self.cargo_lock_exists,
+        })
+    }
+}
+
+/// Discover the workspace without its dependency graph.
+pub(crate) fn discover_workspace(options: DiscoverOptions) -> DoctorResult<WorkspaceInfo> {
+    Discovery::new(options)?.workspace()
 }
 
 fn cargo_metadata(options: &DiscoverOptions) -> DoctorResult<Metadata> {
@@ -108,7 +147,7 @@ fn cargo_metadata_without_deps(options: &DiscoverOptions) -> DoctorResult<Metada
 
 fn package_info(
     package: &Package,
-    axum_versions: &BTreeMap<String, Version>,
+    resolved_axum: &BTreeMap<String, Version>,
 ) -> DoctorResult<PackageInfo> {
     let manifest_path = package.manifest_path.clone();
     let package_root = manifest_path
@@ -135,7 +174,10 @@ fn package_info(
             src_path: target.src_path.clone(),
         })
         .collect();
-    let axum_version = axum_versions.get(&package.name.to_string()).cloned();
+    let axum_version = resolved_axum
+        .get(package.name.as_str())
+        .cloned()
+        .or_else(|| declared_axum_version(package));
 
     Ok(PackageInfo {
         name: package.name.to_string(),
@@ -186,13 +228,7 @@ fn select_packages(
     Ok(candidates)
 }
 
-fn axum_versions_by_package(metadata: &Metadata) -> BTreeMap<String, Version> {
-    let mut versions = parsed_axum_versions_by_package(metadata);
-    versions.extend(resolved_axum_versions_by_package(metadata));
-    versions
-}
-
-fn resolved_axum_versions_by_package(metadata: &Metadata) -> BTreeMap<String, Version> {
+fn resolved_axum_versions(metadata: &Metadata) -> BTreeMap<String, Version> {
     let Some(resolve) = &metadata.resolve else {
         return BTreeMap::new();
     };
@@ -242,19 +278,12 @@ fn resolved_axum_version(
         })
 }
 
-fn parsed_axum_versions_by_package(metadata: &Metadata) -> BTreeMap<String, Version> {
-    metadata
-        .packages
+fn declared_axum_version(package: &Package) -> Option<Version> {
+    package
+        .dependencies
         .iter()
-        .filter_map(|package| {
-            let version = package
-                .dependencies
-                .iter()
-                .find(|dependency| dependency.name == "axum")
-                .and_then(|dependency| parse_dependency_requirement(&dependency.req.to_string()));
-            version.map(|version| (package.name.to_string(), version))
-        })
-        .collect()
+        .find(|dependency| dependency.name == "axum")
+        .and_then(|dependency| parse_dependency_requirement(&dependency.req.to_string()))
 }
 
 fn parse_dependency_requirement(requirement: &str) -> Option<Version> {

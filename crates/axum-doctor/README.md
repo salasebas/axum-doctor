@@ -112,11 +112,14 @@ targets outside the workspace or in another package. It scans a file once, no
 matter how many symlinks lead to it, and reports findings under the real path.
 To skip a file, exclude its symlinks too.
 
-Workspace discovery runs `cargo metadata`. Normal `check` invocations use
-Cargo's default metadata behavior, which may consult configured registries. Pass
-`--offline` to prevent network access and `--locked` to require the lockfile to
-stay unchanged. The `ci` subcommand passes `--locked` by default; add
-`--offline` there when CI has a pre-populated Cargo cache.
+Workspace discovery runs `cargo metadata --no-deps` and reads `Cargo.lock`. With
+`--locked`, or when the lockfile cannot answer for the workspace, Cargo resolves
+the dependencies. It may then consult configured registries, download crates and,
+without `--locked`, update the lockfile. Pass `--offline` to prevent network
+access and `--locked` to require an up-to-date lockfile. The `ci` subcommand
+passes `--locked` by default. Add `--offline` there when CI has a pre-populated
+Cargo cache. See the
+[Cargo metadata policy](https://github.com/salasebas/web-doctor/blob/main/crates/axum-doctor/docs/configuration.md#cargo-metadata-policy).
 
 ## Example Output
 

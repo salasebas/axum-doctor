@@ -14,10 +14,10 @@ use crate::model::{
 };
 use crate::report_schema::JsonReport;
 use crate::route_index::build_route_index;
-use crate::rule::RuleContext;
+use crate::rule::{RuleContext, RuleExecutionMode};
 use crate::rules::{built_in_rules, RuleProject, UNPARSED_SOURCE};
 use crate::source_index::build_source_index_with_overlays;
-use crate::workspace::{discover_workspace, DiscoverOptions};
+use crate::workspace::{DiscoverOptions, Discovery};
 use crate::{DoctorError, DoctorResult};
 use web_doctor_core::{rust_rules::unparsed_source, IntroducedOnlyComparison};
 
@@ -65,7 +65,7 @@ pub fn run(options: &CheckOptions) -> DoctorResult<DoctorReport> {
 
 /// Runs diagnostics for editor integrations using the same scanner and rules as `check`.
 pub fn run_editor(options: &CheckOptions) -> DoctorResult<DoctorReport> {
-    let (snapshot, mut config) = build_project_snapshot(options)?;
+    let (snapshot, mut config) = build_snapshot_with_warnings(options, |_| {})?;
     config
         .rules
         .entry(UNPARSED_SOURCE.to_string())
@@ -97,14 +97,14 @@ pub(crate) fn run_against_baseline(
         .is_absolute()
         .then(|| read_baseline(path))
         .transpose()?;
-    let (workspace, dependencies) = discover_workspace(&discover_options(options))?;
-    let path = workspace.root.join(path);
+    let discovery = Discovery::new(discover_options(options))?;
+    let path = discovery.root().join(path);
     let baseline = match absolute_baseline {
         Some(baseline) => baseline,
         None => read_baseline(&path)?,
     };
     let (snapshot, config) =
-        build_workspace_snapshot(options, workspace, dependencies, on_retired_rule)?;
+        build_snapshot(options, &discovery, on_retired_rule, GraphUse::EnabledRules)?;
     let run = analyze_for_baseline(options, snapshot, config)?;
     Ok((path, baseline, run))
 }
@@ -274,19 +274,30 @@ fn read_base_json_report(path: &Utf8Path) -> DoctorResult<JsonReport> {
     Ok(report)
 }
 
-/// Build the static project snapshot used by rules and inspect commands.
+/// Build the static project snapshot with its full dependency graph.
+#[cfg(feature = "unstable-api")]
 pub fn build_project_snapshot(
     options: &CheckOptions,
 ) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
-    build_snapshot_with_warnings(options, |_| {})
+    build_resolved_snapshot(options, |_| {})
 }
 
+/// Builds a snapshot whose `dependencies` are always filled.
+pub(crate) fn build_resolved_snapshot(
+    options: &CheckOptions,
+    on_retired_rule: fn(&str),
+) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
+    let discovery = Discovery::new(discover_options(options))?;
+    build_snapshot(options, &discovery, on_retired_rule, GraphUse::Always)
+}
+
+/// Builds the snapshot for the enabled rules.
 pub(crate) fn build_snapshot_with_warnings(
     options: &CheckOptions,
     on_retired_rule: fn(&str),
 ) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
-    let (workspace, dependencies) = discover_workspace(&discover_options(options))?;
-    build_workspace_snapshot(options, workspace, dependencies, on_retired_rule)
+    let discovery = Discovery::new(discover_options(options))?;
+    build_snapshot(options, &discovery, on_retired_rule, GraphUse::EnabledRules)
 }
 
 fn discover_options(options: &CheckOptions) -> DiscoverOptions {
@@ -301,20 +312,36 @@ fn discover_options(options: &CheckOptions) -> DiscoverOptions {
     }
 }
 
-fn build_workspace_snapshot(
+/// Who reads [`ProjectSnapshot::dependencies`].
+#[derive(Clone, Copy)]
+enum GraphUse {
+    Always,
+    EnabledRules,
+}
+
+fn build_snapshot(
     options: &CheckOptions,
-    workspace: WorkspaceInfo,
-    dependencies: DependencyIndex,
+    discovery: &Discovery,
     on_retired_rule: fn(&str),
+    graph_use: GraphUse,
 ) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
     let (mut config, include_base) = DoctorConfig::load_with_include_base(
-        &workspace.root,
+        discovery.root(),
         options.config_path.as_deref(),
         options.profile,
         options.format,
         on_retired_rule,
     )?;
     apply_check_option_overrides(&mut config, options);
+    let needs_graph = match graph_use {
+        GraphUse::Always => true,
+        GraphUse::EnabledRules => reads_dependency_graph(&config),
+    };
+    let (workspace, dependencies) = if needs_graph {
+        discovery.resolved()?
+    } else {
+        (discovery.workspace()?, DependencyIndex::default())
+    };
     let mut source_index =
         build_source_index_with_overlays(&workspace, &config, include_base, &options.overlays)?;
     let route_index = build_route_index(&mut source_index, &config);
@@ -327,6 +354,13 @@ fn build_workspace_snapshot(
         cache_key,
     };
     Ok((snapshot, config))
+}
+
+fn reads_dependency_graph(config: &DoctorConfig) -> bool {
+    let settings = config.rule_settings();
+    built_in_rules().rules().iter().any(|rule| {
+        rule.execution_mode == RuleExecutionMode::DependencyGraph && settings.is_enabled(rule.id)
+    })
 }
 
 fn apply_check_option_overrides(config: &mut DoctorConfig, options: &CheckOptions) {
