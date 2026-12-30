@@ -6,13 +6,14 @@ use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::baseline::read_baseline;
 use crate::cache::{stable_hash, ROUTE_MODULE_GRAPH_VERSION};
-use crate::config::{DoctorConfig, RuleSeverity};
+use crate::config::{DoctorConfig, IncludeBase, RuleSeverity};
 use crate::diagnostic_pipeline::{apply_introduced_only, process_diagnostics};
 use crate::model::{
     Baseline, DependencyIndex, DoctorReport, FailOn, FileCacheKey, FileOverlay, OutputFormat,
     Profile, ProjectSnapshot, ScanCacheKey, SourceIndex, SourceRange, WorkspaceInfo,
     OUTPUT_SCHEMA_VERSION,
 };
+use crate::path_filter::PathFilter;
 use crate::report_schema::JsonReport;
 use crate::route_index::build_route_index;
 use crate::rule::{RuleContext, RuleExecutionMode};
@@ -290,16 +291,21 @@ fn read_base_json_report(path: &Utf8Path) -> DoctorResult<JsonReport> {
 pub fn build_project_snapshot(
     options: &CheckOptions,
 ) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
-    build_resolved_snapshot(options, |_| {})
+    let discovery = Discovery::new(discover_options(options))?;
+    build_snapshot(options, &discovery, |_| {}, GraphUse::Always)
 }
 
-/// Builds a snapshot whose `dependencies` are always filled.
-pub(crate) fn build_resolved_snapshot(
+pub(crate) fn resolve_dependencies(
     options: &CheckOptions,
     on_retired_rule: fn(&str),
-) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
+) -> DoctorResult<DependencyIndex> {
     let discovery = Discovery::new(discover_options(options))?;
-    build_snapshot(options, &discovery, on_retired_rule, GraphUse::Always)
+    let (config, include_base) = load_config(options, &discovery, on_retired_rule)?;
+    let (workspace, dependencies) = discovery.resolved()?;
+    if let Some(package) = workspace.selected().next() {
+        PathFilter::for_package(package, &config, include_base)?;
+    }
+    Ok(dependencies)
 }
 
 /// Builds the snapshot for the enabled rules.
@@ -326,6 +332,7 @@ fn discover_options(options: &CheckOptions) -> DiscoverOptions {
 /// Who reads [`ProjectSnapshot::dependencies`].
 #[derive(Clone, Copy)]
 enum GraphUse {
+    #[cfg(feature = "unstable-api")]
     Always,
     EnabledRules,
 }
@@ -346,13 +353,11 @@ fn build_snapshot(
     Ok(snapshot)
 }
 
-fn with_snapshot<T>(
+fn load_config(
     options: &CheckOptions,
     discovery: &Discovery,
     on_retired_rule: fn(&str),
-    graph_use: GraphUse,
-    finish: impl Fn(ProjectSnapshot, DoctorConfig) -> DoctorResult<T>,
-) -> DoctorResult<(T, Duration)> {
+) -> DoctorResult<(DoctorConfig, IncludeBase)> {
     let (mut config, include_base) = DoctorConfig::load_with_include_base(
         discovery.root(),
         options.config_path.as_deref(),
@@ -361,7 +366,19 @@ fn with_snapshot<T>(
         on_retired_rule,
     )?;
     apply_check_option_overrides(&mut config, options);
+    Ok((config, include_base))
+}
+
+fn with_snapshot<T>(
+    options: &CheckOptions,
+    discovery: &Discovery,
+    on_retired_rule: fn(&str),
+    graph_use: GraphUse,
+    finish: impl Fn(ProjectSnapshot, DoctorConfig) -> DoctorResult<T>,
+) -> DoctorResult<(T, Duration)> {
+    let (config, include_base) = load_config(options, discovery, on_retired_rule)?;
     let needs_graph = match graph_use {
+        #[cfg(feature = "unstable-api")]
         GraphUse::Always => true,
         GraphUse::EnabledRules => reads_dependency_graph(&config),
     };

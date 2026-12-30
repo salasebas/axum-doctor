@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use camino::Utf8Path;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
+use crate::config::{DoctorConfig, IncludeBase};
+use crate::model::PackageInfo;
 use crate::{DoctorError, DoctorResult};
 
 pub(crate) struct PathFilter {
@@ -12,7 +14,24 @@ pub(crate) struct PathFilter {
 }
 
 impl PathFilter {
-    pub(crate) fn new(
+    pub(crate) fn for_package(
+        package: &PackageInfo,
+        config: &DoctorConfig,
+        include_base: IncludeBase,
+    ) -> DoctorResult<Self> {
+        let include_root = match include_base {
+            IncludeBase::Package => &package.package_root,
+            IncludeBase::Workspace => &config.origin.workspace_root,
+        };
+        Self::new(
+            include_root,
+            &config.origin.workspace_root,
+            &config.paths.include,
+            &config.paths.exclude,
+        )
+    }
+
+    fn new(
         include_root: &Utf8Path,
         workspace_root: &Utf8Path,
         include: &[String],
