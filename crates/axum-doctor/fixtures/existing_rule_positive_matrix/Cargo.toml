@@ -5,14 +5,7 @@ edition = "2021"
 
 [dependencies]
 axum = { path = "test-crates/axum" }
-legacy-runtime = { path = "test-crates/legacy-runtime" }
-tokio = { path = "test-crates/tokio-new" }
 
 [workspace]
 resolver = "2"
-exclude = [
-  "test-crates/axum",
-  "test-crates/legacy-runtime",
-  "test-crates/tokio-new",
-  "test-crates/tokio-old",
-]
+exclude = ["test-crates/axum"]

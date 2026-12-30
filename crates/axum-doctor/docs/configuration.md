@@ -188,8 +188,8 @@ download crates and update `Cargo.lock`, in these cases:
   `[replace]`.
 - Cargo's configuration uses `include`, `patch`, `paths` or
   `resolver.lockfile-path`, or `CARGO_RESOLVER_LOCKFILE_PATH` is set.
-- You enable `AXD12001` or run `inspect deps`. Both report the resolved graph,
-  which can be smaller than `Cargo.lock`.
+- You run `inspect deps`. It reports the resolved graph, which can be smaller
+  than `Cargo.lock`.
 
 With `--locked`, Cargo verifies the whole lockfile. When none of these cases
 applies, the scanner first runs `cargo metadata --locked --offline`, which works

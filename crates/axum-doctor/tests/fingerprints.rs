@@ -30,10 +30,7 @@ impl Project {
             "[package]\nname = 'axum'\nversion = '0.8.0'\nedition = '2021'\n",
         )?;
         fs::write(root.join("axum/src/lib.rs"), "")?;
-        fs::write(
-            root.join("axum-doctor.toml"),
-            "[rules]\nAXD1004 = 'warn'\nAXD9001 = 'warn'\n",
-        )?;
+        fs::write(root.join("axum-doctor.toml"), "[rules]\nAXD9001 = 'warn'\n")?;
         let project = Self {
             dir,
             options: ScanOptions {
@@ -79,6 +76,9 @@ impl Project {
 fn retired_ids_leave_active_suppressions_and_baselines_intact() -> TestResult {
     let project = Project::new(
         r#"// axum-doctor: ignore AXD1001
+// axum-doctor: ignore AXD1004
+// web-doctor: ignore AXD4001
+// web-doctor: ignore AXD12001
 // web-doctor: begin-ignore AXD0002 reason="old policy"
 fn run() {
     dbg!(1);
@@ -92,7 +92,10 @@ fn run() {
     fs::write(
         root.join("axum-doctor.toml"),
         r#"[rules]
+AXD1004 = "warn"
+AXD4001 = "off"
 AXD11002 = "off"
+AXD12001 = "error"
 [rules.AXD0005]
 enabled = true
 severity = "error"
@@ -102,6 +105,9 @@ severity = "error"
         root.join("baseline.json"),
         r#"{"version":1,"created_at":"unix:0","tool_version":"0.0.1","items":[
             {"rule_id":"AXD0005","fingerprint":"AXD0005:workspace:workspace:fact-Cargo-toml-workspace-resolver-missing:workspace-resolver-not-configured"},
+            {"rule_id":"AXD1004","fingerprint":"AXD1004:fingerprints:src/lib.rs:4"},
+            {"rule_id":"AXD4001","fingerprint":"AXD4001:fingerprints:missing-tracing-subscriber"},
+            {"rule_id":"AXD12001","fingerprint":"AXD12001:tokio:multiple-majors"},
             {"rule_id":"AXD4004","fingerprint":"AXD4004:fingerprints:src/lib.rs:symbol-run:dbg-in-production-code"}
         ]}"#,
     )?;
@@ -120,14 +126,15 @@ severity = "error"
         .output()?;
     let stderr = std::str::from_utf8(&output.stderr)?;
     assert!(output.status.success(), "{stderr}");
-    for id in ["AXD11002", "AXD0005"] {
-        assert_eq!(stderr.matches(id).count(), 1, "{stderr}");
+    for id in ["AXD0005", "AXD1004", "AXD4001", "AXD11002", "AXD12001"] {
+        let warning = format!("warning: ignoring retired rule `{id}`");
+        assert_eq!(stderr.matches(&warning).count(), 1, "{stderr}");
     }
     let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(report["diagnostics"], serde_json::json!([]));
     assert_eq!(report["summary"]["suppressed"], 1);
     assert_eq!(report["summary"]["baseline_ignored"], 1);
-    assert_eq!(report["summary"]["baseline_stale"], 1);
+    assert_eq!(report["summary"]["baseline_stale"], 4);
     Ok(())
 }
 
@@ -439,17 +446,6 @@ fn wrapped_clients_keep_their_binding_after_an_insertion() -> TestResult {
         &format!("fn run() {{\nlet existing = {client};\n}}"),
         &format!("fn run() {{\nlet added = {client};\nlet existing = {client};\n}}"),
         &[2],
-    )
-}
-
-#[test]
-fn hardcoded_binds_keep_their_scope_beside_another_item() -> TestResult {
-    let function = r#"fn serve() { TcpListener::bind("0.0.0.0:3000"); }"#;
-    assert_new_findings(
-        "AXD1004",
-        function,
-        &format!("const N: usize = 0; {function}"),
-        &[],
     )
 }
 

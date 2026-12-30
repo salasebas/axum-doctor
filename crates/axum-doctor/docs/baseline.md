@@ -24,9 +24,10 @@ Check whether a baseline contains stale entries:
 cargo axum-doctor baseline --check --output axum-doctor-baseline.json
 ```
 
-`baseline --check` exits `0` when every entry for an enabled rule matches a current
-diagnostic fingerprint. It exits `1` when stale entries exist. Current
-unbaselined diagnostics do not make `baseline --check` fail.
+`baseline --check` exits `0` if there are no stale entries and `1` if any are
+stale. Entries for [retired IDs](rules.md#retired-ids) are stale, as are
+entries for enabled rules that no longer match a diagnostic fingerprint.
+Current unbaselined diagnostics do not make `baseline --check` fail.
 
 Prune stale entries:
 
@@ -58,9 +59,8 @@ Baseline entries are matched by stable diagnostic fingerprint. Findings in the
 baseline do not affect the exit code; new findings still do.
 
 Run summaries include `baseline_ignored`, the number of current diagnostics
-hidden by the baseline, and `baseline_stale`, the number of entries for enabled rules
-that did not match current diagnostics. `baseline_stale` is `0` when a scanned
-file cannot be parsed.
+hidden by the baseline, and `baseline_stale`, the number of stale entries.
+`baseline_stale` is `0` when a scanned file cannot be parsed.
 
 The baseline format is JSON:
 

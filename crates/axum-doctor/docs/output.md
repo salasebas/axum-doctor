@@ -48,8 +48,8 @@ escape `%`, carriage return, line feed, comma, and colon.
   a schema version bump.
 - Diagnostic IDs are stable automation keys. Deprecate a rule explicitly
   before replacing it. [Retired IDs](rules.md#retired-ids) remain reserved.
-  The analyzer retired AXD0002, AXD0005, AXD1001, and AXD11002 immediately,
-  without a deprecation period or replacement IDs.
+  The analyzer retired the listed rules without a deprecation period or
+  replacement IDs.
 - Full source text and internal scanner indexes must not appear in JSON output.
 
 ## Current Top-Level Shape

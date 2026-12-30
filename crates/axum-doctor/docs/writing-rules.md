@@ -47,7 +47,6 @@ Choose one `RuleExecutionMode` for the rule:
 
 - `Workspace` for package/workspace facts and suppressions
 - `WorkspaceFileScan` for non-Rust workspace files such as Dockerfiles
-- `DependencyGraph` for resolved dependency facts
 - `DiagnosticPipeline` for diagnostics created by post-processing rather than a
   runnable rule check, such as stale suppression reporting
 - `SourceFileScan` for Rust source-file pattern checks

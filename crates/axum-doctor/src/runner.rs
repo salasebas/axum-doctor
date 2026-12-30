@@ -16,7 +16,7 @@ use crate::model::{
 use crate::path_filter::PathFilter;
 use crate::report_schema::JsonReport;
 use crate::route_index::build_route_index;
-use crate::rule::{RuleContext, RuleExecutionMode};
+use crate::rule::RuleContext;
 use crate::rules::{built_in_rules, RuleProject, UNPARSED_SOURCE};
 use crate::source_index::build_source_index_with_overlays;
 use crate::workspace::{DiscoverOptions, Discovery};
@@ -107,8 +107,7 @@ pub(crate) fn run_against_baseline(
         Some(baseline) => baseline,
         None => read_baseline(&path)?,
     };
-    let (snapshot, config) =
-        build_snapshot(options, &discovery, on_retired_rule, GraphUse::EnabledRules)?;
+    let (snapshot, config) = build_snapshot(options, &discovery, on_retired_rule, GraphUse::Skip)?;
     let run = analyze_for_baseline(options, snapshot, config)?;
     Ok((path, baseline, run))
 }
@@ -139,7 +138,7 @@ pub(crate) fn run_with_config(
         options,
         &discovery,
         on_retired_rule,
-        GraphUse::EnabledRules,
+        GraphUse::Skip,
         |snapshot, config| {
             let baseline = configured_baseline(options, &config)?;
             analyze(options, snapshot, config, baseline.as_ref())
@@ -314,7 +313,7 @@ pub(crate) fn build_snapshot_with_warnings(
     on_retired_rule: fn(&str),
 ) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
     let discovery = Discovery::new(discover_options(options))?;
-    build_snapshot(options, &discovery, on_retired_rule, GraphUse::EnabledRules)
+    build_snapshot(options, &discovery, on_retired_rule, GraphUse::Skip)
 }
 
 fn discover_options(options: &CheckOptions) -> DiscoverOptions {
@@ -329,12 +328,11 @@ fn discover_options(options: &CheckOptions) -> DiscoverOptions {
     }
 }
 
-/// Who reads [`ProjectSnapshot::dependencies`].
 #[derive(Clone, Copy)]
 enum GraphUse {
     #[cfg(feature = "unstable-api")]
     Always,
-    EnabledRules,
+    Skip,
 }
 
 fn build_snapshot(
@@ -380,7 +378,7 @@ fn with_snapshot<T>(
     let needs_graph = match graph_use {
         #[cfg(feature = "unstable-api")]
         GraphUse::Always => true,
-        GraphUse::EnabledRules => reads_dependency_graph(&config),
+        GraphUse::Skip => false,
     };
     let scan = |workspace, dependencies, config: DoctorConfig| {
         let started = Instant::now();
@@ -390,6 +388,7 @@ fn with_snapshot<T>(
         let cache_key = build_cache_key(&source_index, &config, &workspace, &dependencies)?;
         let snapshot = ProjectSnapshot {
             workspace,
+            #[cfg(feature = "unstable-api")]
             dependencies,
             source_index,
             route_index,
@@ -413,13 +412,6 @@ fn with_snapshot<T>(
     } else {
         scan(discovery.workspace()?, DependencyIndex::default(), config)
     }
-}
-
-fn reads_dependency_graph(config: &DoctorConfig) -> bool {
-    let settings = config.rule_settings();
-    built_in_rules().rules().iter().any(|rule| {
-        rule.execution_mode == RuleExecutionMode::DependencyGraph && settings.is_enabled(rule.id)
-    })
 }
 
 fn apply_check_option_overrides(config: &mut DoctorConfig, options: &CheckOptions) {
