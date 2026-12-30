@@ -8,12 +8,6 @@
       "message_contains": "without `.with_graceful_shutdown"
     },
     {
-      "id": "AXD1004",
-      "severity": "warn",
-      "file_suffix": "src/main.rs",
-      "message_contains": "hardcoded"
-    },
-    {
       "id": "AXD2001",
       "severity": "warn",
       "message_contains": "no Router::fallback"
@@ -84,11 +78,6 @@
       "severity": "error",
       "file_suffix": "src/main.rs",
       "message_contains": "panic!"
-    },
-    {
-      "id": "AXD12001",
-      "severity": "warn",
-      "message_contains": "Multiple major versions of `tokio`"
     }
   ],
   "allow_extra_diagnostics": false

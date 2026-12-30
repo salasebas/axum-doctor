@@ -764,11 +764,12 @@ formatter = "json"
 
     #[test]
     fn retired_overrides_cannot_enable_a_rule() -> Result<(), Box<dyn std::error::Error>> {
-        let config = load_config("[rules.AXD1001]\nenabled = true\n")??;
-
-        assert!(!config.rules.contains_key("AXD1001"));
-        assert!(!config.rule_enabled("AXD1001"));
-        assert!(config.rule_enabled("AXD1003"));
+        for id in ["AXD1001", "AXD1004", "AXD4001", "AXD12001"] {
+            let config = load_config(&format!("[rules.{id}]\nenabled = true\n"))??;
+            assert!(!config.rules.contains_key(id), "{id}");
+            assert!(!config.rule_enabled(id), "{id}");
+            assert!(config.rule_enabled("AXD1003"));
+        }
         Ok(())
     }
 

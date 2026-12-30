@@ -8,9 +8,9 @@ use camino::{Utf8Path, Utf8PathBuf};
 use serde::Deserialize;
 
 const EXPECTATIONS_FILE: &str = "expected-diagnostics.json";
-const OFF_BY_DEFAULT: [&str; 12] = [
-    "AXD1004", "AXD2001", "AXD2006", "AXD2007", "AXD2010", "AXD3001", "AXD3002", "AXD3004",
-    "AXD3005", "AXD4001", "AXD9001", "AXD12001",
+const OFF_BY_DEFAULT: [&str; 9] = [
+    "AXD2001", "AXD2006", "AXD2007", "AXD2010", "AXD3001", "AXD3002", "AXD3004", "AXD3005",
+    "AXD9001",
 ];
 
 #[test]
@@ -374,7 +374,9 @@ fn verbose_scan_lists_only_selected_packages() -> Result<(), Box<dyn std::error:
 #[test]
 fn retired_ids_are_explainable_but_never_reused() -> Result<(), Box<dyn std::error::Error>> {
     let catalog = built_in_rules()?;
-    for id in ["AXD0002", "AXD0005", "AXD1001", "AXD11002"] {
+    for id in [
+        "AXD0002", "AXD0005", "AXD1001", "AXD1004", "AXD4001", "AXD11002", "AXD12001",
+    ] {
         assert!(!catalog.iter().any(|rule| rule.id == id), "{id}");
         let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
             .args(["explain", id])

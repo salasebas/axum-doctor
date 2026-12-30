@@ -2023,7 +2023,6 @@ AXD3002 = "off"
 AXD3003 = "off"
 AXD3004 = "off"
 AXD3005 = "warn"
-AXD4001 = "off"
 "#
     )
 }
@@ -2043,7 +2042,6 @@ AXD3001 = "off"
 AXD3002 = "off"
 AXD3003 = "off"
 AXD3004 = "off"
-AXD4001 = "off"
 
 [rules.AXD3005]
 severity = "warn"

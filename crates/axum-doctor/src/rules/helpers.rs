@@ -23,10 +23,6 @@ pub(super) fn workspace_file_scan_rule(spec: RuleSpec, check: RuleCheck) -> Rule
     rule(spec, RuleExecutionMode::WorkspaceFileScan, check)
 }
 
-pub(super) fn dependency_graph_rule(spec: RuleSpec, check: RuleCheck) -> RuleDefinition {
-    rule(spec, RuleExecutionMode::DependencyGraph, check)
-}
-
 pub(super) fn source_file_scan_rule(spec: RuleSpec, check: RuleCheck) -> RuleDefinition {
     rule(spec, RuleExecutionMode::SourceFileScan, check)
 }

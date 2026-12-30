@@ -60,8 +60,7 @@ decides when a new route matters outside the changed lines of a diff.
 1. List workspace packages with `cargo metadata --no-deps`.
 2. Load and merge configuration.
 3. Read the Axum version of each package from `Cargo.lock` and select packages.
-   Cargo resolves the dependencies instead when an enabled rule reads the
-   dependency graph or the lockfile
+   Cargo resolves the dependencies when the lockfile
    [cannot answer](../crates/axum-doctor/docs/configuration.md#cargo-metadata-policy).
 4. Scan Rust source files.
 5. Build Axum route topology and flattened effective route index.

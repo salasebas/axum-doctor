@@ -3,10 +3,7 @@ use std::sync::LazyLock;
 use crate::diagnostic_pipeline::pipeline_diagnostic_metadata;
 use crate::rule::RuleRegistry;
 
-use super::{
-    config, dependencies, deployment, handlers, middleware, observability, project, routing,
-    runtime,
-};
+use super::{config, deployment, handlers, middleware, observability, project, routing, runtime};
 
 /// All built-in rules and pipeline diagnostics.
 #[must_use]
@@ -29,7 +26,6 @@ fn build_registry() -> RuleRegistry {
     registry.extend(handlers::errors_rules());
     registry.extend(routing::security_rules());
     registry.extend(deployment::rules());
-    registry.extend(dependencies::rules());
 
     registry
 }

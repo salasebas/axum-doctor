@@ -29,7 +29,6 @@ pub(crate) const fn built_in_metadata(
 pub enum RuleExecutionMode {
     Workspace,
     WorkspaceFileScan,
-    DependencyGraph,
     DiagnosticPipeline,
     SourceFileScan,
     RouteIndex,
@@ -49,7 +48,6 @@ impl RuleExecutionMode {
         match self {
             Self::Workspace => "workspace",
             Self::WorkspaceFileScan => "workspace-file-scan",
-            Self::DependencyGraph => "dependency-graph",
             Self::DiagnosticPipeline => "diagnostic-pipeline",
             Self::SourceFileScan => "source-file-scan",
             Self::RouteIndex => "route-index",

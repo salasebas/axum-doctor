@@ -1,5 +1,3 @@
-//! Compares scans that read `Cargo.lock` with scans that resolve the graph through Cargo.
-
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -12,7 +10,6 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const CHECKSUM: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const LEGACY_ROUTE: &str = "AXD2009";
-const DUPLICATE_CRATES: &str = "AXD12001";
 const ROUTES: &str = "use axum::{routing::get, Router};\n\
     pub fn app() -> Router { Router::new().route(\"/users/:id\", get(show)) }\n\
     async fn show() {}\n";
@@ -212,13 +209,26 @@ impl Project {
         self.doctor(&[&["check", "--format", "json", "--fail-on", "off"], args].concat())
     }
 
-    /// Runs the check with a rule that always needs Cargo's resolved graph.
-    fn check_with_graph(&self, args: &[&str]) -> TestResult<Output> {
-        self.write(
-            "graph.toml",
-            &format!("version = 1\n[rules]\n{DUPLICATE_CRATES} = 'warn'\n"),
-        )?;
-        self.check(&[args, &["--config", "../graph.toml"]].concat())
+    fn metadata(&self, flags: &[&str]) -> TestResult<Output> {
+        self.cargo(&[&["metadata", "--format-version", "1"], flags].concat())
+    }
+
+    fn resolved_axum_08_members(&self, flags: &[&str]) -> TestResult<Vec<String>> {
+        let output = self.metadata(flags)?;
+        assert!(output.status.success(), "{}", stderr(&output));
+        let metadata: cargo_metadata::Metadata = serde_json::from_slice(&output.stdout)?;
+        let graph = metadata.resolve.as_ref().ok_or("missing Cargo graph")?;
+        let mut members = Vec::new();
+        for member in metadata.workspace_packages() {
+            if graph[&member.id].deps.iter().any(|dep| {
+                let package = &metadata[&dep.pkg];
+                package.name == "axum" && (package.version.major, package.version.minor) == (0, 8)
+            }) {
+                members.push(member.name.to_string());
+            }
+        }
+        members.sort();
+        Ok(members)
     }
 
     fn lockfile(&self) -> TestResult<String> {
@@ -271,14 +281,11 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-fn report(output: &Output) -> TestResult<JsonReport> {
-    assert!(output.status.success(), "{}", stderr(output));
-    Ok(serde_json::from_slice(&output.stdout)?)
-}
-
 /// Members with an axum 0.7 path, which is a finding only when they resolve axum 0.8.
 fn axum_08_members(output: &Output) -> TestResult<Vec<String>> {
-    let mut members = report(output)?
+    assert!(output.status.success(), "{}", stderr(output));
+    let report: JsonReport = serde_json::from_slice(&output.stdout)?;
+    let mut members = report
         .diagnostics
         .into_iter()
         .filter(|diagnostic| diagnostic.id == LEGACY_ROUTE)
@@ -288,23 +295,13 @@ fn axum_08_members(output: &Output) -> TestResult<Vec<String>> {
     Ok(members)
 }
 
-fn assert_same(left: &Output, right: &Output, case: &str) {
-    assert_eq!(left.status, right.status, "{case}: {}", stderr(left));
-    assert_eq!(stderr(left), stderr(right), "{case}");
-    assert_eq!(
-        String::from_utf8_lossy(&left.stdout),
-        String::from_utf8_lossy(&right.stdout),
-        "{case}"
-    );
-}
-
 fn assert_cargo_error(
     project: &Project,
     output: &Output,
     flags: &[&str],
     case: &str,
 ) -> TestResult {
-    let cargo = project.cargo(&[&["metadata", "--format-version", "1"], flags].concat())?;
+    let cargo = project.metadata(flags)?;
     assert!(!cargo.status.success(), "{case}: cargo resolved the graph");
     assert_eq!(output.status.code(), Some(3), "{case}: {}", stderr(output));
     let expected = format!(
@@ -323,13 +320,15 @@ fn assert_cargo_error(
 fn current_lock_needs_no_registry() -> TestResult {
     let project = Project::new()?;
     project.append("ws/Cargo.toml", "[patch.crates-io]\n")?;
-    let resolved = project.check_with_graph(&["--offline"])?;
+    let resolved = project.resolved_axum_08_members(&["--offline"])?;
     let lock = project.lockfile()?;
 
     project.disconnect()?;
+    project.write("ws/axum-doctor.toml", "[rules]\nAXD12001 = 'error'\n")?;
     let output = project.check(&["--offline"])?;
-    assert_same(&output, &resolved, "report");
-    assert!(axum_08_members(&output)?.is_empty());
+    assert!(stderr(&output).contains("ignoring retired rule `AXD12001`"));
+    assert!(resolved.is_empty());
+    assert_eq!(axum_08_members(&output)?, resolved);
     assert_eq!(project.lockfile()?, lock);
     for operation in ["--write", "--check"] {
         let args = ["baseline", operation, "--offline", "--output", "new.json"];
@@ -499,13 +498,15 @@ fn assert_resolved_by_cargo(cases: &[Case]) -> TestResult {
         let output = project.check(&["--offline"])?;
         let updated_lock = project.lock_bytes();
         project.restore_lock(lock.as_deref())?;
-        let resolved = project.check_with_graph(&["--offline"])?;
-        assert_same(&output, &resolved, name);
-        assert_eq!(project.lock_bytes(), updated_lock, "{name}");
         match case.axum_08 {
-            Some(expected) => assert_eq!(axum_08_members(&output)?, expected, "{name}"),
+            Some(expected) => {
+                let resolved = project.resolved_axum_08_members(&["--offline"])?;
+                assert_eq!(resolved, expected, "{name}");
+                assert_eq!(axum_08_members(&output)?, resolved, "{name}");
+            }
             None => assert_cargo_error(&project, &output, &["--offline"], name)?,
         }
+        assert_eq!(project.lock_bytes(), updated_lock, "{name}");
 
         project.restore_lock(lock.as_deref())?;
         project.disconnect()?;
@@ -637,9 +638,9 @@ fn locked_checks_ignore_binary_only_axum_like_cargo() -> TestResult {
     project.append("ws/zeta/Cargo.toml", &windows_axum("version = '0.8'"))?;
     project.lock()?;
     let flags = ["--locked", "--offline"];
-    let resolved = project.check_with_graph(&flags)?;
-    assert!(axum_08_members(&resolved)?.is_empty());
-    assert_same(&project.check(&flags)?, &resolved, "binary-only axum");
+    let resolved = project.resolved_axum_08_members(&flags)?;
+    assert!(resolved.is_empty());
+    assert_eq!(axum_08_members(&project.check(&flags)?)?, resolved);
     Ok(())
 }
 
@@ -679,12 +680,13 @@ fn locked_verifies_the_lock_without_crates() -> TestResult {
     )?;
     project.lock_with_git()?;
     let lock = project.lockfile()?;
-    let resolved = project.check_with_graph(&["--locked"])?;
+    let resolved = project.resolved_axum_08_members(&["--locked"])?;
 
     project.remove_crates()?;
     project.git(&["commit", "--quiet", "--allow-empty", "--message", "Next"])?;
-    assert_same(&project.check(&["--locked"])?, &resolved, "report");
-    let output = project.check_with_graph(&["--locked"])?;
+    let output = project.check(&["--locked"])?;
+    assert_eq!(axum_08_members(&output)?, resolved);
+    let output = project.doctor(&["inspect", "deps", "--locked"])?;
     assert_cargo_error(&project, &output, &["--locked"], "dependency graph")?;
 
     project.require_unlocked_feature()?;
@@ -724,11 +726,11 @@ fn git_dependencies_match_their_locked_reference() -> TestResult {
         &format!("remote = {{ git = '{repository}', tag = 'v1' }}\n"),
     )?;
     project.lock_with_git()?;
-    let resolved = project.check_with_graph(&["--offline"])?;
-    assert!(resolved.status.success(), "{}", stderr(&resolved));
+    let resolved = project.resolved_axum_08_members(&["--offline"])?;
 
     project.disconnect()?;
-    assert_same(&project.check(&["--offline"])?, &resolved, "same tag");
+    let output = project.check(&["--offline"])?;
+    assert_eq!(axum_08_members(&output)?, resolved, "same tag");
     project.replace("ws/zeta/Cargo.toml", "'v1'", "'v2'")?;
     let output = project.check(&["--offline"])?;
     assert_cargo_error(&project, &output, &["--offline"], "different tag")
@@ -742,9 +744,9 @@ fn features_do_not_update_the_lock_without_locked() -> TestResult {
     let output = project.check(&["--offline"])?;
     assert_eq!(project.lockfile()?, lock);
 
-    let resolved = project.check_with_graph(&["--offline"])?;
+    let resolved = project.resolved_axum_08_members(&["--offline"])?;
     assert_ne!(project.lockfile()?, lock);
-    assert_same(&output, &resolved, "report");
+    assert_eq!(axum_08_members(&output)?, resolved);
     Ok(())
 }
 
@@ -798,12 +800,8 @@ fn dependency_outputs_ignore_packages_that_only_the_lock_lists() -> TestResult {
     let project = Project::new()?;
     assert!(project.lockfile()?.contains("version = \"0.2.25\""));
 
-    let findings = report(&project.check_with_graph(&["--offline"])?)?.diagnostics;
-    assert!(findings
-        .iter()
-        .all(|finding| finding.id != DUPLICATE_CRATES));
-
     let output = project.doctor(&["inspect", "deps", "--offline"])?;
+    assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
         String::from_utf8(output.stdout)?,
         format!("{:<20} 0.7.9\n{:<20} 1.52.0\n", "axum", "tokio")
@@ -814,19 +812,16 @@ fn dependency_outputs_ignore_packages_that_only_the_lock_lists() -> TestResult {
         "[dependencies]",
         "[features]\ndefault = ['tokio-old']\n[dependencies]",
     )?;
-    let findings = report(&project.check_with_graph(&["--offline"])?)?.diagnostics;
-    assert!(findings
-        .iter()
-        .any(|finding| finding.id == DUPLICATE_CRATES));
+    let output = project.doctor(&["inspect", "deps", "--offline"])?;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        format!("{:<20} 0.7.9\n{:<20} 0.2.25, 1.52.0\n", "axum", "tokio")
+    );
 
     project.disconnect()?;
-    for output in [
-        project.check_with_graph(&["--offline"])?,
-        project.doctor(&["inspect", "deps", "--offline"])?,
-    ] {
-        assert_cargo_error(&project, &output, &["--offline"], "dependency graph")?;
-    }
-    Ok(())
+    let output = project.doctor(&["inspect", "deps", "--offline"])?;
+    assert_cargo_error(&project, &output, &["--offline"], "dependency graph")
 }
 
 #[test]

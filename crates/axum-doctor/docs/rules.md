@@ -21,9 +21,9 @@ command returns the matching object for an active rule. For a
 [retired ID](#retired-ids), it returns `id`, `retired: true`, and the
 historical `explanation`.
 
-The MVP includes project, runtime, router, middleware, observability, database,
-HTTP client, config, error handling, security, deployment, and dependency
-hygiene rules. Every diagnostic includes:
+The Axum catalog has 31 active rules across project setup, runtime, routing,
+middleware, observability, databases, HTTP clients, configuration, error
+handling, security, and deployment. Every diagnostic includes:
 
 - rule id
 - severity
@@ -35,13 +35,12 @@ hygiene rules. Every diagnostic includes:
 
 ## Rules that are off by default
 
-Most rules run without configuration. These 12 run only when you turn them on,
+Most rules run without configuration. These nine run only when you turn them on,
 because their findings are often intentional or depend on facts the analyzer
 cannot see. This config turns them all on at their default severity:
 
 ```toml
 [rules]
-AXD1004 = { enabled = true }
 AXD2001 = { enabled = true }
 AXD2006 = { enabled = true }
 AXD2007 = { enabled = true }
@@ -50,9 +49,7 @@ AXD3001 = { enabled = true }
 AXD3002 = { enabled = true }
 AXD3004 = { enabled = true }
 AXD3005 = { enabled = true }
-AXD4001 = { enabled = true }
 AXD9001 = { enabled = true }
-AXD12001 = { enabled = true }
 ```
 
 ## Configure a rule
@@ -101,7 +98,10 @@ rule was retired. The rules no longer run in any profile.
 - [AXD0002](rules/AXD0002.md) counted Axum packages as applications.
 - [AXD0005](rules/AXD0005.md) recommended resolver 2 regardless of the edition.
 - [AXD1001](rules/AXD1001.md) inferred a missing runtime from source text.
+- [AXD1004](rules/AXD1004.md) flagged literal bind addresses and ports.
+- [AXD4001](rules/AXD4001.md) looked for tracing setup in the router package.
 - [AXD11002](rules/AXD11002.md) checked Docker image tags.
+- [AXD12001](rules/AXD12001.md) reported multiple major versions of runtime crates.
 
 Inline ignores for retired IDs have no effect, including on AXD0006 and
 AXD0007. After a complete scan, old baseline entries for these IDs count

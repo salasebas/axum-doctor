@@ -226,8 +226,9 @@ would still leave each of these checks without evidence of a broken requirement.
 
 ### What remains for the implementation issues
 
-- Once AXD1004 retires, drop its bind cases from [#47](https://github.com/salasebas/web-doctor/issues/47)
-  and its test and port-zero cases from [#57](https://github.com/salasebas/web-doctor/issues/57).
+- [AXD1004](rules/AXD1004.md) is retired. [#47](https://github.com/salasebas/web-doctor/issues/47)
+  no longer needs bind diagnostics. Keep the port-zero and test-only cases
+  from [#57](https://github.com/salasebas/web-doctor/issues/57) for the remaining checks.
   The [line matcher](https://github.com/salasebas/web-doctor/blob/b8fde1b03a4c22dba33fb89b45951503919b3761/crates/web-doctor-core/src/rust_rules/hardcoded_bind.rs#L18-L34)
   catches [a mock client address in crates.io](https://github.com/rust-lang/crates.io/blob/18ce7c5c148b2719a4818378d3dc9ae680a829c0/src/tests/util.rs#L129-L132)
   and misses `TcpListener::bind(("0.0.0.0", 3000))`. Even after counting

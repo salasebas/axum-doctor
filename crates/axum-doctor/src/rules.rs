@@ -1,5 +1,4 @@
 mod config;
-mod dependencies;
 mod deployment;
 mod handlers;
 mod helpers;
@@ -22,7 +21,10 @@ pub(crate) fn retired_rule(id: &str) -> Option<&'static str> {
         "AXD0002" => Some(include_str!("../docs/rules/AXD0002.md")),
         "AXD0005" => Some(include_str!("../docs/rules/AXD0005.md")),
         "AXD1001" => Some(include_str!("../docs/rules/AXD1001.md")),
+        "AXD1004" => Some(include_str!("../docs/rules/AXD1004.md")),
+        "AXD4001" => Some(include_str!("../docs/rules/AXD4001.md")),
         "AXD11002" => Some(include_str!("../docs/rules/AXD11002.md")),
+        "AXD12001" => Some(include_str!("../docs/rules/AXD12001.md")),
         _ => None,
     }
 }
@@ -188,7 +190,6 @@ mod tests {
             ("AXD0007", RuleExecutionMode::DiagnosticPipeline),
             ("AXD0008", RuleExecutionMode::SourceFileScan),
             ("AXD1003", RuleExecutionMode::SourceFileScan),
-            ("AXD1004", RuleExecutionMode::SourceFileScan),
             ("AXD2001", RuleExecutionMode::RouteIndex),
             ("AXD2003", RuleExecutionMode::RouteIndex),
             ("AXD2006", RuleExecutionMode::RouteIndex),
@@ -202,7 +203,6 @@ mod tests {
             ("AXD3004", RuleExecutionMode::SourceFileScan),
             ("AXD3005", RuleExecutionMode::SourceFileScan),
             ("AXD3006", RuleExecutionMode::SourceFileScan),
-            ("AXD4001", RuleExecutionMode::SourceFileScan),
             ("AXD4003", RuleExecutionMode::SourceFileScan),
             ("AXD4004", RuleExecutionMode::SourceFileScan),
             ("AXD5002", RuleExecutionMode::HandlerBody),
@@ -215,7 +215,6 @@ mod tests {
             ("AXD8004", RuleExecutionMode::HandlerBody),
             ("AXD9001", RuleExecutionMode::HandlerBody),
             ("AXD11003", RuleExecutionMode::WorkspaceFileScan),
-            ("AXD12001", RuleExecutionMode::DependencyGraph),
         ]);
         let registry = built_in_rules();
 
@@ -341,18 +340,6 @@ mod tests {
                 docs_url_present: true,
                 explanation: "Reports axum::serve calls that do not appear to use graceful shutdown.",
                 remediation: "Add graceful shutdown handling to axum::serve so in-flight requests can finish during termination.",
-            },
-            ExpectedRule {
-                id: "AXD1004",
-                title: "Hardcoded bind address or port",
-                category: Category::Runtime,
-                severity: Severity::Warn,
-                confidence: Confidence::High,
-                mode: RuleExecutionMode::SourceFileScan,
-                tags: &["runtime", "config"],
-                docs_url_present: true,
-                explanation: "Reports source-level bind addresses or ports that look hardcoded.",
-                remediation: "Load bind host and port from configuration or environment instead of hardcoding deployment values.",
             },
             ExpectedRule {
                 id: "AXD2001",
@@ -511,18 +498,6 @@ mod tests {
                 remediation: "Use explicit origins when credentials are allowed, or disable credentialed CORS.",
             },
             ExpectedRule {
-                id: "AXD4001",
-                title: "Missing tracing subscriber initialization",
-                category: Category::Observability,
-                severity: Severity::Warn,
-                confidence: Confidence::Medium,
-                mode: RuleExecutionMode::SourceFileScan,
-                tags: &["observability", "tracing"],
-                docs_url_present: true,
-                explanation: "Reports applications that do not appear to initialize a tracing subscriber.",
-                remediation: "Initialize tracing_subscriber or an equivalent subscriber before serving requests.",
-            },
-            ExpectedRule {
                 id: "AXD4003",
                 title: "println/eprintln in server code",
                 category: Category::Observability,
@@ -665,18 +640,6 @@ mod tests {
                 docs_url_present: true,
                 explanation: "Reports Dockerfiles that run or build debug artifacts.",
                 remediation: "Build and run release artifacts in Docker images intended for deployment.",
-            },
-            ExpectedRule {
-                id: "AXD12001",
-                title: "Duplicate core runtime crates",
-                category: Category::DependencyHygiene,
-                severity: Severity::Warn,
-                confidence: Confidence::High,
-                mode: RuleExecutionMode::DependencyGraph,
-                tags: &["dependencies"],
-                docs_url_present: true,
-                explanation: "Reports duplicate core runtime crates that can indicate dependency hygiene issues.",
-                remediation: "Align runtime crate versions or remove duplicate direct dependencies where possible.",
             },
         ]
     }

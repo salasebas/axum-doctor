@@ -621,10 +621,8 @@ pub struct ProjectSnapshot {
     pub workspace: WorkspaceInfo,
     /// Every package in Cargo's resolved graph.
     ///
-    /// A check fills it only when it enables a rule with
-    /// `RuleExecutionMode::DependencyGraph` and leaves it empty otherwise. A rule that reads
-    /// it needs that mode.
-    /// `build_project_snapshot` always fills it.
+    /// `build_project_snapshot` fills this index. Checks leave it empty.
+    #[cfg(feature = "unstable-api")]
     pub dependencies: DependencyIndex,
     pub source_index: SourceIndex,
     pub route_index: RouteIndex,
