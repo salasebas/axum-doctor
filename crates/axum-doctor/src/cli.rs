@@ -89,6 +89,8 @@ pub struct CheckArgs {
     /// Write rendered output to a file.
     #[arg(long)]
     output: Option<Utf8PathBuf>,
+    #[arg(long, hide = true, requires = "output", conflicts_with = "quiet")]
+    benchmark: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -350,7 +352,7 @@ fn run_check<T: Tool>(args: CheckArgs) -> DoctorResult<ExitCode> {
     options.show_suppressions = args.show_suppressions.then_some(true);
     options.introduced_only = args.introduced_only;
     options.base_report = args.base_report;
-    let run = run_with_config(&options, warn_retired_rule)?;
+    let (run, analysis_time) = run_with_config(&options, warn_retired_rule)?;
     for package in &run.empty_packages {
         eprintln!("warning: scanned 0 source files for package `{package}`. Check paths.include and paths.exclude.");
     }
@@ -382,6 +384,18 @@ fn run_check<T: Tool>(args: CheckArgs) -> DoctorResult<ExitCode> {
             message: format!("failed to write output `{output}`"),
             source: source.to_string(),
         })?;
+        if args.benchmark {
+            let measurement = serde_json::json!({
+                "analysis_ns": analysis_time.as_nanos(),
+                "files": run.scanned_files,
+            });
+            serde_json::to_writer(std::io::stdout().lock(), &measurement).map_err(|source| {
+                DoctorError::Io {
+                    message: "failed to write benchmark measurements".to_string(),
+                    source: source.to_string(),
+                }
+            })?;
+        }
     } else if !args.quiet {
         println!("{rendered}");
     }

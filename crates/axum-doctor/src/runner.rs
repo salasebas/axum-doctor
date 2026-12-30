@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs;
+use std::time::{Duration, Instant};
 
 use camino::{Utf8Path, Utf8PathBuf};
 
@@ -54,13 +55,15 @@ pub(crate) struct CheckRun {
     pub report: DoctorReport,
     pub config: DoctorConfig,
     pub stats: crate::model::RunStats,
+    pub scanned_files: Vec<FileCacheKey>,
     pub selected_packages: Vec<String>,
     pub empty_packages: Vec<String>,
 }
 
 /// Runs the currently registered diagnostics.
 pub fn run(options: &CheckOptions) -> DoctorResult<DoctorReport> {
-    Ok(run_with_config(options, |_| {})?.report)
+    let (run, _) = run_with_config(options, |_| {})?;
+    Ok(run.report)
 }
 
 /// Runs diagnostics for editor integrations using the same scanner and rules as `check`.
@@ -103,7 +106,7 @@ pub(crate) fn run_against_baseline(
         Some(baseline) => baseline,
         None => read_baseline(&path)?,
     };
-    let (snapshot, config) =
+    let (snapshot, config, _) =
         build_snapshot(options, &discovery, on_retired_rule, GraphUse::EnabledRules)?;
     let run = analyze_for_baseline(options, snapshot, config)?;
     Ok((path, baseline, run))
@@ -126,14 +129,17 @@ fn analyze_for_baseline(
     analyze(options, snapshot, config, None)
 }
 
-/// Runs diagnostics and returns the resolved config used for the scan.
+/// Measures analysis after Cargo workspace discovery, before CLI rendering.
 pub(crate) fn run_with_config(
     options: &CheckOptions,
     on_retired_rule: fn(&str),
-) -> DoctorResult<CheckRun> {
-    let (snapshot, config) = build_snapshot_with_warnings(options, on_retired_rule)?;
+) -> DoctorResult<(CheckRun, Duration)> {
+    let discovery = Discovery::new(discover_options(options))?;
+    let (snapshot, config, started) =
+        build_snapshot(options, &discovery, on_retired_rule, GraphUse::EnabledRules)?;
     let baseline = configured_baseline(options, &config)?;
-    analyze(options, snapshot, config, baseline.as_ref())
+    let run = analyze(options, snapshot, config, baseline.as_ref())?;
+    Ok((run, started.elapsed()))
 }
 
 /// Lists each file that failed to parse with its position and parser message.
@@ -215,6 +221,7 @@ fn analyze(
         report,
         config,
         stats,
+        scanned_files: snapshot.cache_key.files,
         selected_packages: snapshot.workspace.selected_packages,
         empty_packages,
     })
@@ -288,7 +295,9 @@ pub(crate) fn build_resolved_snapshot(
     on_retired_rule: fn(&str),
 ) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
     let discovery = Discovery::new(discover_options(options))?;
-    build_snapshot(options, &discovery, on_retired_rule, GraphUse::Always)
+    let (snapshot, config, _) =
+        build_snapshot(options, &discovery, on_retired_rule, GraphUse::Always)?;
+    Ok((snapshot, config))
 }
 
 /// Builds the snapshot for the enabled rules.
@@ -297,7 +306,9 @@ pub(crate) fn build_snapshot_with_warnings(
     on_retired_rule: fn(&str),
 ) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
     let discovery = Discovery::new(discover_options(options))?;
-    build_snapshot(options, &discovery, on_retired_rule, GraphUse::EnabledRules)
+    let (snapshot, config, _) =
+        build_snapshot(options, &discovery, on_retired_rule, GraphUse::EnabledRules)?;
+    Ok((snapshot, config))
 }
 
 fn discover_options(options: &CheckOptions) -> DiscoverOptions {
@@ -324,7 +335,7 @@ fn build_snapshot(
     discovery: &Discovery,
     on_retired_rule: fn(&str),
     graph_use: GraphUse,
-) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
+) -> DoctorResult<(ProjectSnapshot, DoctorConfig, Instant)> {
     let (mut config, include_base) = DoctorConfig::load_with_include_base(
         discovery.root(),
         options.config_path.as_deref(),
@@ -342,6 +353,7 @@ fn build_snapshot(
     } else {
         (discovery.workspace()?, DependencyIndex::default())
     };
+    let started = Instant::now();
     let mut source_index =
         build_source_index_with_overlays(&workspace, &config, include_base, &options.overlays)?;
     let route_index = build_route_index(&mut source_index, &config);
@@ -353,7 +365,7 @@ fn build_snapshot(
         route_index,
         cache_key,
     };
-    Ok((snapshot, config))
+    Ok((snapshot, config, started))
 }
 
 fn reads_dependency_graph(config: &DoctorConfig) -> bool {
