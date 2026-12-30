@@ -531,9 +531,13 @@ fn config_and_baseline_errors_come_before_resolution_errors() -> TestResult {
     fs::remove_file(project.path("ws/Cargo.lock"))?;
     project.disconnect()?;
     project.write("bad.toml", "version = 1\nunknown = true\n")?;
-    let output = project.check(&["--offline", "--config", "../bad.toml"])?;
-    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
-    assert!(stderr(&output).contains("bad.toml"), "{}", stderr(&output));
+    for output in [
+        project.check(&["--offline", "--config", "../bad.toml"])?,
+        project.doctor(&["inspect", "deps", "--offline", "--config", "../bad.toml"])?,
+    ] {
+        assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+        assert!(stderr(&output).contains("bad.toml"), "{}", stderr(&output));
+    }
 
     let output = project.doctor(&["baseline", "--check", "--offline", "--output", "none.json"])?;
     assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
@@ -741,6 +745,51 @@ fn features_do_not_update_the_lock_without_locked() -> TestResult {
     let resolved = project.check_with_graph(&["--offline"])?;
     assert_ne!(project.lockfile()?, lock);
     assert_same(&output, &resolved, "report");
+    Ok(())
+}
+
+#[test]
+fn inspect_deps_does_not_read_rust_sources() -> TestResult {
+    let project = Project::new()?;
+    fs::write(project.path("ws/alpha/src/lib.rs"), [0xff])?;
+    let modules = project.doctor(&["inspect", "modules", "--offline"])?;
+    assert_eq!(modules.status.code(), Some(4), "{}", stderr(&modules));
+    assert!(stderr(&modules).contains("failed to read source file"));
+
+    let output = project.doctor(&["inspect", "deps", "--offline"])?;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        format!("{:<20} 0.7.9\n{:<20} 1.52.0\n", "axum", "tokio")
+    );
+    Ok(())
+}
+
+#[test]
+fn inspect_deps_checks_path_globs_after_package_selection() -> TestResult {
+    let project = Project::new()?;
+    project.write(
+        "ws/doctor.toml",
+        "version = 1\n[rules]\nAXD1001 = 'warn'\n[paths]\ninclude = ['{']\n",
+    )?;
+    let inspect = |package: &str| {
+        project.doctor(&[
+            "inspect",
+            "deps",
+            "--offline",
+            "--config",
+            "doctor.toml",
+            "--package",
+            package,
+        ])
+    };
+    let missing = inspect("missing")?;
+    assert_eq!(missing.status.code(), Some(2), "{}", stderr(&missing));
+    assert!(stderr(&missing).contains("package `missing` was not found"));
+    let output = inspect("alpha")?;
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains("ignoring retired rule `AXD1001`"));
+    assert!(stderr(&output).contains("invalid include path glob"));
     Ok(())
 }
 

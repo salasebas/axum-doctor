@@ -15,7 +15,7 @@ use crate::output::{
 };
 use crate::rules::{built_in_rules, retired_rule};
 use crate::runner::{
-    build_resolved_snapshot, build_snapshot_with_warnings, run_against_baseline, run_for_baseline,
+    build_snapshot_with_warnings, resolve_dependencies, run_against_baseline, run_for_baseline,
     run_with_config, unparsed_files, CheckOptions,
 };
 use crate::workspace::{discover_workspace, DiscoverOptions};
@@ -805,7 +805,7 @@ fn format_module_path(path: &[String]) -> String {
 
 fn inspect_deps(args: ScanArgs) -> DoctorResult<ExitCode> {
     let options = check_options_from_scan_args(args, None, None);
-    let (snapshot, _) = build_resolved_snapshot(&options, warn_retired_rule)?;
+    let dependencies = resolve_dependencies(&options, warn_retired_rule)?;
     for crate_name in [
         "axum",
         "tower",
@@ -819,7 +819,7 @@ fn inspect_deps(args: ScanArgs) -> DoctorResult<ExitCode> {
         "tracing",
         "tracing-subscriber",
     ] {
-        if let Some(versions) = snapshot.dependencies.versions_for(crate_name) {
+        if let Some(versions) = dependencies.versions_for(crate_name) {
             println!(
                 "{:<20} {}",
                 crate_name,

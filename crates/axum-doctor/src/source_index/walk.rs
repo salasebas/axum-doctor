@@ -21,16 +21,7 @@ pub(super) fn scan_package(
     boundary: &SourceBoundary<'_>,
     index: &mut SourceIndex,
 ) -> DoctorResult<()> {
-    let include_root = match include_base {
-        IncludeBase::Package => &package.package_root,
-        IncludeBase::Workspace => &config.origin.workspace_root,
-    };
-    let filter = Arc::new(PathFilter::new(
-        include_root,
-        &config.origin.workspace_root,
-        &config.paths.include,
-        &config.paths.exclude,
-    )?);
+    let filter = Arc::new(PathFilter::for_package(package, config, include_base)?);
     let is_scanned = |path: &Utf8Path| path.extension() == Some("rs") && filter.should_scan(path);
     let mut sources = BTreeMap::<Utf8PathBuf, BTreeSet<Utf8PathBuf>>::new();
     let mut builder = WalkBuilder::new(&package.package_root);
