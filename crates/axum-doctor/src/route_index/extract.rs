@@ -230,21 +230,21 @@ impl FunctionRouteAnalyzer<'_, '_> {
             return;
         }
 
-        if let Expr::Return(return_expr) = expr {
-            if let Some(expr) = &return_expr.expr {
-                if let Some(summary) = self.router_from_expr(expr) {
-                    self.return_summary = Some(summary.clone());
-                    self.push_candidate_root(summary);
-                }
-            }
+        let returned = match expr {
+            Expr::Return(ret) => ret.expr.as_deref(),
+            _ if is_tail_expression => Some(expr),
+            _ => None,
+        };
+        let Some(returned) = returned else {
             return;
-        }
-
-        if is_tail_expression {
-            if let Some(summary) = self.router_from_expr(expr) {
-                self.return_summary = Some(summary.clone());
+        };
+        if let Some(inner) = ok_argument(returned, self.file) {
+            if let Some(summary) = self.router_from_expr(inner) {
                 self.push_candidate_root(summary);
             }
+        } else if let Some(summary) = self.router_from_expr(returned) {
+            self.return_summary = Some(summary.clone());
+            self.push_candidate_root(summary);
         }
     }
 
@@ -266,7 +266,9 @@ impl FunctionRouteAnalyzer<'_, '_> {
 
     fn router_from_expr(&mut self, expr: &Expr) -> Option<RouterSummary> {
         match expr {
-            Expr::Call(call) if is_router_constructor(call, self.file) => {
+            Expr::Call(call)
+                if is_router_constructor(call, self.file, &self.scope, self.collector.symbols) =>
+            {
                 Some(self.new_router_summary(call.span(), Confidence::High))
             }
             Expr::Call(call) => self.router_from_function_call(call),
@@ -284,15 +286,21 @@ impl FunctionRouteAnalyzer<'_, '_> {
             Expr::Path(path) => self.router_from_path(path),
             Expr::Group(group) => self.router_from_expr(&group.expr),
             Expr::Paren(paren) => self.router_from_expr(&paren.expr),
-            Expr::Block(block) => block
-                .block
-                .stmts
-                .iter()
-                .rfind(|statement| !self.file.test_code.contains(statement.span()))
-                .and_then(|statement| match statement {
-                    Stmt::Expr(expr, None) => self.router_from_expr(expr),
-                    _ => None,
-                }),
+            Expr::Block(block) => {
+                let Stmt::Expr(tail, None) = block
+                    .block
+                    .stmts
+                    .iter()
+                    .rfind(|statement| !self.file.test_code.contains(statement.span()))?
+                else {
+                    return None;
+                };
+                let outer = self.scope.clone();
+                self.scope.add_bindings(self.file, &block.block);
+                let summary = self.router_from_expr(tail);
+                self.scope = outer;
+                summary
+            }
             _ => None,
         }
     }
@@ -558,6 +566,21 @@ impl FunctionRouteAnalyzer<'_, '_> {
             confidence,
         }
     }
+}
+
+fn ok_argument<'a>(expr: &'a Expr, file: &'a SourceFile) -> Option<&'a Expr> {
+    let Expr::Call(call) = expr else {
+        return None;
+    };
+    let Expr::Path(path) = call.func.as_ref() else {
+        return None;
+    };
+    if path.qself.is_some() || !path.path.is_ident("Ok") {
+        return None;
+    }
+    let mut args = production_args(&call.args, &file.test_code);
+    let inner = args.next()?;
+    args.next().is_none().then_some(inner)
 }
 
 fn method_chain(mut expr: &Expr) -> (&Expr, Vec<&ExprMethodCall>) {

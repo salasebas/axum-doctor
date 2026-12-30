@@ -1,8 +1,9 @@
 use camino::Utf8PathBuf;
 use proc_macro2::LineColumn;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::rc::Rc;
-use syn::{Expr, ExprPath, Item, ItemFn, Stmt};
+use syn::spanned::Spanned;
+use syn::{Block, Expr, ExprPath, Item, ItemFn, Stmt, Type};
 
 use crate::model::{
     Confidence, HttpMethod, RouteInfo, RouterTopology, SourceFile, SourceSpan,
@@ -10,8 +11,8 @@ use crate::model::{
 };
 use crate::source_index::imports_of;
 
-use super::paths::{path_segments, rooted_segments};
-use super::symbols::Caller;
+use super::paths::{path_segments, rooted_segments, ABSOLUTE};
+use super::symbols::{Caller, FunctionSymbolIndex};
 
 #[derive(Debug, Default)]
 pub(super) struct ExtractedTopology {
@@ -44,27 +45,100 @@ pub(super) struct RouterSummary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Scope {
     module_path: Vec<String>,
-    imported: BTreeSet<String>,
+    bindings: BTreeMap<String, LocalBinding>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LocalBinding {
+    RouterImport,
+    OtherImport,
+    RouterAlias,
+    LocalType,
+}
+
+fn is_axum_router_path(path: &[String]) -> bool {
+    let path = match path {
+        [root, rest @ ..] if root == ABSOLUTE => rest,
+        _ => path,
+    };
+    path == ["axum", "Router"] || path == ["axum", "routing", "Router"]
 }
 
 impl Scope {
     pub(super) fn new(file: &SourceFile, module_path: Vec<String>, function: &ItemFn) -> Self {
-        let imported = function
-            .block
-            .stmts
-            .iter()
-            .filter_map(|statement| match statement {
-                Stmt::Item(Item::Use(item)) if !file.test_code.contains(item.use_token.span) => {
-                    Some(imports_of(item, &module_path, false, file.span_at(1, 1)))
-                }
-                _ => None,
-            })
-            .flatten()
-            .map(|import| import.alias)
+        let bindings = function
+            .sig
+            .generics
+            .type_params()
+            .filter(|param| !file.test_code.contains(param.ident.span()))
+            .map(|param| (param.ident.to_string(), LocalBinding::LocalType))
             .collect();
-        Self {
+        let mut scope = Self {
             module_path,
-            imported,
+            bindings,
+        };
+        scope.add_bindings(file, &function.block);
+        scope
+    }
+
+    pub(super) fn add_bindings(&mut self, file: &SourceFile, block: &Block) {
+        for statement in &block.stmts {
+            let Stmt::Item(item) = statement else {
+                continue;
+            };
+            if file.test_code.contains(item.span()) {
+                continue;
+            }
+            let (ident, binding) = match item {
+                Item::Use(item) => {
+                    for import in imports_of(item, &self.module_path, false, file.span_at(1, 1)) {
+                        let binding = if is_axum_router_path(&import.target) {
+                            LocalBinding::RouterImport
+                        } else {
+                            LocalBinding::OtherImport
+                        };
+                        self.bindings.insert(import.alias, binding);
+                    }
+                    continue;
+                }
+                Item::Struct(item) => (&item.ident, LocalBinding::LocalType),
+                Item::Enum(item) => (&item.ident, LocalBinding::LocalType),
+                Item::Union(item) => (&item.ident, LocalBinding::LocalType),
+                Item::Mod(item) => (&item.ident, LocalBinding::LocalType),
+                Item::Type(item) => {
+                    let binding = match item.ty.as_ref() {
+                        Type::Path(ty)
+                            if ty.qself.is_none()
+                                && is_axum_router_path(&rooted_segments(&ty.path)) =>
+                        {
+                            LocalBinding::RouterAlias
+                        }
+                        _ => LocalBinding::LocalType,
+                    };
+                    (&item.ident, binding)
+                }
+                _ => continue,
+            };
+            self.bindings.insert(ident.to_string(), binding);
+        }
+    }
+
+    pub(super) fn is_axum_router(
+        &self,
+        name: &str,
+        file: &SourceFile,
+        symbols: &FunctionSymbolIndex,
+    ) -> bool {
+        match self.bindings.get(name) {
+            Some(LocalBinding::RouterImport | LocalBinding::RouterAlias) => true,
+            Some(LocalBinding::LocalType) => false,
+            Some(LocalBinding::OtherImport) => name == "Router",
+            None => {
+                name == "Router"
+                    || symbols
+                        .import_target(file, &self.module_path, name)
+                        .is_some_and(is_axum_router_path)
+            }
         }
     }
 
@@ -74,7 +148,13 @@ impl Scope {
             module: &self.module_path,
             is_shadowed: path
                 .first()
-                .is_some_and(|name| self.imported.contains(name)),
+                .and_then(|name| self.bindings.get(name))
+                .is_some_and(|binding| {
+                    matches!(
+                        binding,
+                        LocalBinding::RouterImport | LocalBinding::OtherImport
+                    )
+                }),
         }
     }
 }
