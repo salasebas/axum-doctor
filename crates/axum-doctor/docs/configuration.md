@@ -146,12 +146,14 @@ so `generated/**` skips `generated/secret.rs` without skipping `src/generated_se
 Its value is `package` for the default and `workspace` for an explicit list.
 
 Default ignore handling still comes from `ignore::WalkBuilder` when
-`respect_gitignore = true`; the configured include/exclude patterns are applied
-after the walker yields candidate Rust files. The walker skips directories
-outside the leading wildcard-free directories of the include patterns, such as
-everything next to `src/` by default. An unreadable directory fails the scan
-only if the walker does not skip it. A pattern that starts with a wildcard or
-has no slash turns this skipping off.
+`respect_gitignore = true`; the configured include/exclude patterns select files
+from what the walker yields.
+
+The walker also skips directories that no include pattern can reach, judged by
+the directories before the pattern's first wildcard. By default it enters only
+`src/`. A pattern without such a directory, such as `**/*.rs`, `main.rs` or
+`/build.rs`, makes it visit every directory. An unreadable directory fails the
+scan unless the walker skips it.
 
 File paths declared inside config, such as `[baseline].file`, resolve relative
 to the directory containing the loaded config file. If no config file is loaded,

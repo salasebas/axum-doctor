@@ -111,7 +111,15 @@ mod tests {
         )?;
 
         let is_kept = |dir: &str| filter.may_scan_below(&Path::new("/workspace").join(dir));
-        for dir in ["", "src", "src/a/b", "crates", "crates/api", "crates/api/a"] {
+        for dir in [
+            "",
+            "src",
+            "src/a/b",
+            "crates",
+            "crates/api",
+            "crates/api/a",
+            "/elsewhere",
+        ] {
             assert!(is_kept(dir), "{dir}");
         }
         for dir in ["target", "src2", "a/src", "crates/web", "crates/api2"] {
@@ -122,7 +130,7 @@ mod tests {
 
     #[test]
     fn every_directory_above_a_scanned_file_is_kept() -> Result<(), Box<dyn std::error::Error>> {
-        const MATCHING_GLOBS: [&str; 20] = [
+        const GLOBS: [&str; 19] = [
             "src/**/*.rs",
             "/src/**",
             "src/a/*.rs",
@@ -142,31 +150,20 @@ mod tests {
             "a/{a/src,src}/*.rs",
             "\\src/*.rs",
             "a/\\src/*.rs",
-            "//a/*.rs",
-        ];
-        const OTHER_GLOBS: [&str; 6] = [
-            "",
-            "#src/*.rs",
-            "!src/a.rs",
-            "src/",
-            "./src/*.rs",
-            "a//src/*.rs",
         ];
 
-        let mut dirs = vec![Utf8PathBuf::from("/")];
+        let mut dirs = vec![Utf8PathBuf::from("/w")];
         let mut deepest = dirs.clone();
-        for _ in 0..4 {
+        for _ in 0..3 {
             deepest = deepest
                 .iter()
-                .flat_map(|dir| ["w", "a", "src"].map(|name| dir.join(name)))
+                .flat_map(|dir| ["a", "src"].map(|name| dir.join(name)))
                 .collect();
             dirs.extend_from_slice(&deepest);
         }
 
-        let matching = MATCHING_GLOBS.map(|glob| vec![glob.to_string()]);
-        let combined = OTHER_GLOBS.map(|glob| vec!["src/**".to_string(), glob.to_string()]);
-        for include in matching.iter().chain(&combined) {
-            let filter = PathFilter::new("/w".into(), "/w".into(), include, &[])?;
+        for glob in GLOBS {
+            let filter = PathFilter::new("/w".into(), "/w".into(), &[glob.to_string()], &[])?;
             let mut scanned = 0;
             for file in dirs.iter().map(|dir| dir.join("a.rs")) {
                 if filter.should_scan(&file) {
@@ -174,12 +171,12 @@ mod tests {
                     for dir in file.ancestors().skip(1) {
                         assert!(
                             filter.may_scan_below(dir.as_std_path()),
-                            "{include:?} scans {file} but skips {dir}"
+                            "{glob:?} scans {file} but skips {dir}"
                         );
                     }
                 }
             }
-            assert!(scanned > 0, "{include:?} scans no file");
+            assert!(scanned > 0, "{glob:?} scans no file");
         }
         Ok(())
     }

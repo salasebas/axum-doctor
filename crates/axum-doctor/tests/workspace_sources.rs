@@ -79,24 +79,28 @@ fn an_unreadable_directory_fails_the_scan_only_where_sources_can_be() -> TestRes
     use std::os::unix::fs::PermissionsExt;
 
     let (dir, options) = workspace()?;
+    let locked = tempfile::tempdir()?;
+    fs::set_permissions(locked.path(), fs::Permissions::from_mode(0o000))?;
+    let runs_as_root = fs::read_dir(locked.path()).is_ok();
+    fs::set_permissions(locked.path(), fs::Permissions::from_mode(0o700))?;
+    if runs_as_root {
+        eprintln!("skipped: root can read every directory");
+        return Ok(());
+    }
+
     let scan_with_unreadable = |path: &str| -> TestResult<_> {
         let path = dir.path().join(path);
         fs::create_dir(&path)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o000))?;
-        let runs_as_root = fs::read_dir(&path).is_ok();
         let result = run_check(&options);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
-        Ok((!runs_as_root).then_some(result))
+        Ok(result)
     };
 
-    let Some(outside) = scan_with_unreadable("pgdata")? else {
-        eprintln!("skipped: root can read every directory");
-        return Ok(());
-    };
-    let findings = outside?.diagnostics;
+    let findings = scan_with_unreadable("pgdata")??.diagnostics;
     assert_eq!(findings.iter().filter(|d| d.id == "AXD4004").count(), 3);
 
-    let inside = scan_with_unreadable("src/private")?.ok_or("permissions changed")?;
+    let inside = scan_with_unreadable("src/private")?;
     assert_eq!(inside.err().map(|error| error.exit_code()), Some(4));
     Ok(())
 }
