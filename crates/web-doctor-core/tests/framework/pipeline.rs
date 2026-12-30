@@ -3,9 +3,9 @@ use std::collections::BTreeMap;
 use super::ExampleDoctor;
 use web_doctor_core::{
     apply_introduced_only, Baseline, BaselineItem, Category, Confidence, Diagnostic,
-    DiagnosticPolicy, DoctorReport, FailOn, IntroducedOnlyComparison, Profile, RuleConfig,
-    RuleMetadata, RuleMetadataSpec, RuleSettings, RuleSeverity, Severity, SourceRange, SourceSpan,
-    Suppression, SuppressionConfig, Tool,
+    DiagnosticPolicy, DoctorReport, FailOn, IntroducedOnlyComparison, ProcessedDiagnostics,
+    Profile, RuleConfig, RuleMetadata, RuleMetadataSpec, RuleSettings, RuleSeverity, Severity,
+    SourceRange, SourceSpan, Suppression, SuppressionConfig, Tool,
 };
 
 fn finding(id: &str, line: usize) -> Diagnostic {
@@ -197,6 +197,92 @@ fn policy_deduplicates_before_suppression_and_reports_unused_directives() {
     assert_eq!(
         result.diagnostics,
         [finding("WEB001", 5), finding("UNUSED", 6)]
+    );
+}
+
+fn process_suppressions(
+    findings: Vec<Diagnostic>,
+    directives: &mut [Suppression],
+    config: &SuppressionConfig,
+) -> ProcessedDiagnostics {
+    DiagnosticPolicy {
+        rules: &default_settings(),
+        include_low_confidence: false,
+        suppression: config,
+        baseline: None,
+        changed_ranges: &[],
+        workspace_root: "/app".into(),
+    }
+    .process(findings, directives, |d| d.fingerprint.clone(), |_| None)
+}
+
+#[test]
+fn first_eligible_suppression_wins_for_every_matching_line() {
+    let directive = |start_line, end_line| Suppression {
+        rule_id: "WEB001".into(),
+        file: "routes.rs".into(),
+        start_line,
+        end_line,
+        reason: Some("Reviewed".into()),
+        used: true,
+    };
+    let mut directives = [
+        Suppression {
+            reason: None,
+            ..directive(4, 6)
+        },
+        directive(4, 6),
+        directive(4, 6),
+        directive(2, 7),
+    ];
+    for require_reason in [true, false] {
+        let result = process_suppressions(
+            vec![finding("WEB001", 6), finding("WEB001", 4)],
+            &mut directives,
+            &SuppressionConfig {
+                require_reason,
+                ..Default::default()
+            },
+        );
+        assert_eq!(result.summary.suppressed, 2);
+        assert_eq!(
+            directives.each_ref().map(|s| s.used),
+            [!require_reason, require_reason, false, false]
+        );
+    }
+}
+
+#[test]
+fn suppression_requires_the_same_rule_and_path_and_a_span() {
+    let mut directives = ["src/./routes.rs", ""].map(|file| Suppression {
+        rule_id: "WEB001".into(),
+        file: file.into(),
+        start_line: 0,
+        end_line: usize::MAX,
+        reason: Some("Reviewed".into()),
+        used: false,
+    });
+    let in_src = |id| {
+        Diagnostic::builder(id, "Finding", Category::Project, Severity::Warn)
+            .span(SourceSpan::new("src/routes.rs", 1, 1))
+            .build()
+    };
+    let unlocated =
+        Diagnostic::builder("WEB001", "Finding", Category::Project, Severity::Warn).build();
+    let result = process_suppressions(
+        vec![
+            in_src("WEB001"),
+            in_src("WEB002"),
+            finding("WEB001", 1),
+            unlocated.clone(),
+        ],
+        &mut directives,
+        &SuppressionConfig::default(),
+    );
+    assert_eq!(result.summary.suppressed, 1);
+    assert_eq!(
+        result.diagnostics,
+        [unlocated, finding("WEB001", 1), in_src("WEB002")]
     );
 }
 

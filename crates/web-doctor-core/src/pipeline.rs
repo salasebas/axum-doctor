@@ -1,4 +1,6 @@
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap};
+use std::ops::RangeInclusive;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
@@ -20,12 +22,17 @@ pub struct Suppression {
 }
 
 impl Suppression {
+    fn lines(&self) -> RangeInclusive<usize> {
+        self.start_line..=self.end_line
+    }
+
     #[must_use]
     pub fn matches(&self, diagnostic: &Diagnostic) -> bool {
         diagnostic.id == self.rule_id
-            && diagnostic.span.as_ref().is_some_and(|span| {
-                span.file == self.file && span.line >= self.start_line && span.line <= self.end_line
-            })
+            && diagnostic
+                .span
+                .as_ref()
+                .is_some_and(|span| span.file == self.file && self.lines().contains(&span.line))
     }
 }
 
@@ -220,18 +227,34 @@ fn apply_suppressions(
     suppressions: &mut [Suppression],
     config: &SuppressionConfig,
 ) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
-    for suppression in suppressions.iter_mut() {
+    if suppressions.is_empty() {
+        return (diagnostics, Vec::new());
+    }
+
+    let mut by_rule_and_file = HashMap::<_, Vec<_>>::new();
+    for suppression in suppressions {
         suppression.used = false;
+        if !config.require_reason || suppression.reason.is_some() {
+            let key = (suppression.rule_id.as_str(), suppression.file.as_path());
+            by_rule_and_file
+                .entry(key)
+                .or_default()
+                .push((suppression.lines(), Cell::from_mut(&mut suppression.used)));
+        }
     }
     let mut visible = Vec::new();
     let mut suppressed = Vec::new();
 
     for diagnostic in diagnostics {
-        if let Some(suppression) = suppressions.iter_mut().find(|suppression| {
-            suppression.matches(&diagnostic)
-                && (!config.require_reason || suppression.reason.is_some())
-        }) {
-            suppression.used = true;
+        let matched = diagnostic.span.as_ref().and_then(|span| {
+            let key = (diagnostic.id.as_str(), span.file.as_path());
+            by_rule_and_file
+                .get(&key)?
+                .iter()
+                .find(|(lines, _)| lines.contains(&span.line))
+        });
+        if let Some((_, used)) = matched {
+            used.set(true);
             suppressed.push(diagnostic);
         } else {
             visible.push(diagnostic);
