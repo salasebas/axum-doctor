@@ -626,9 +626,5 @@ pub struct ProjectSnapshot {
     pub dependencies: DependencyIndex,
     pub source_index: SourceIndex,
     pub route_index: RouteIndex,
-    #[cfg_attr(
-        not(feature = "unstable-api"),
-        expect(dead_code, reason = "only the unstable API reads the cache key")
-    )]
     pub cache_key: ScanCacheKey,
 }

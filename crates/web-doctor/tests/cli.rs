@@ -51,6 +51,34 @@ async fn user() {}
     Ok(project)
 }
 
+#[test]
+fn scan_manifest_tracks_sources_without_changing_the_report() -> TestResult {
+    let project = axum_project()?;
+    let root = project.path();
+    let scan = || -> TestResult<Vec<Value>> {
+        let check = cargo_bin_cmd!("cargo-web-doctor")
+            .current_dir(root)
+            .args(["check", "--offline", "--format", "json", "--fail-on", "off"])
+            .args(["--output", "report.json", "--benchmark"])
+            .assert()
+            .success();
+        let measurement: Value = serde_json::from_slice(&check.get_output().stdout)?;
+        assert!(measurement["analysis_ns"].as_u64().is_some_and(|ns| ns > 0));
+        Ok(serde_json::from_value(measurement["files"].clone())?)
+    };
+    let files = scan()?;
+    let report: JsonReport = serde_json::from_slice(&fs::read(root.join("report.json"))?)?;
+    assert!(!report.diagnostics.is_empty());
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["package"], "sample-app");
+    assert_eq!(files[0]["real_path"], "src/lib.rs");
+    fs::write(root.join("src/lib.rs"), "pub fn changed() {}")?;
+    let changed = scan()?;
+    assert_eq!(changed.len(), 1);
+    assert_ne!(files[0]["content_hash"], changed[0]["content_hash"]);
+    Ok(())
+}
+
 fn check_handler(project: &TempDir, body: &str, args: &[&str]) -> TestResult<JsonReport> {
     fs::write(
         project.path().join("src/lib.rs"),

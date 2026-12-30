@@ -1,10 +1,10 @@
 # Benchmark Axum applications
 
 Run this command from the Web Doctor workspace root in a clean checkout
-with Git, stable Rust, Python 3.11 or later, and network access.
+with Git, stable Rust, uv, and network access.
 
 ```sh
-python3 benchmarks/run.py
+uv run benchmarks/run.py
 ```
 
 [The manifest](https://github.com/salasebas/web-doctor/blob/main/benchmarks/projects.json) pins the repository, commit,
@@ -29,21 +29,14 @@ cannot hide tracked sources. The benchmark uses the analyzer's default rules.
 
 ## Read the results
 
-The script builds `cargo-web-doctor` in release mode once. For each temporary checkout outside
-this repository, it runs [Cargo metadata](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html)
-with `--locked` and warms up the CLI once. It then times five sequential
-`check --profile prod --locked --offline --fail-on off` runs. Each time
-includes the CLI's offline Cargo metadata calls and JSON output.
-Build time, downloads, warmup, and report comparison are excluded.
+See the [Web Doctor benchmark](https://github.com/salasebas/web-doctor/blob/main/benchmarks/README.md)
+for the timing method, current baseline, and comparison command.
+The printed directory contains a summary, the release binary, and one directory per project.
+Each project has two warmup reports and seven measured reports. Use `run-1.json`
+to inspect diagnostics and `run-1.files.json` to inspect the scanned sources.
+The summary records counts by rule and severity under each project's `work` key.
 
-Open the printed `.tmp/benchmark-*/` directory. Each project has five JSON
-reports. A failed command, zero scanned files, or any difference in the
-diagnostics stops the benchmark with a nonzero exit. Only a complete run
-writes `summary.json` with the tool commit, environment, pins, file counts,
-individual times, medians, and counts by observed rule and severity. Its `elapsed_ms`
-includes setup and all projects.
-
-## Baseline
+## Historical baseline
 
 These measurements used `cargo-axum-doctor` before the workspace rename and
 the [package ownership fix](https://github.com/salasebas/web-doctor/issues/5).

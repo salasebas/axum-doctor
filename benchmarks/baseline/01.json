@@ -1,0 +1,320 @@
+{
+  "version": 1,
+  "started_at": "2026-12-30T14:09:15.221829+00:00",
+  "tool_commit": "b4297009c46138d7291cb4cbbbc2743f6a873cdf",
+  "dirty": false,
+  "binary_sha256": "540b6c85b06ea50b689dcf9601d61341fbc0975900078c14cff3b84e31db40a2",
+  "method": {
+    "analysis_start": "source-index",
+    "order": "round-robin",
+    "build": [
+      "--release",
+      "--locked"
+    ],
+    "check": [
+      "check",
+      "--fail-on",
+      "off",
+      "--locked",
+      "--offline",
+      "--benchmark",
+      "--format",
+      "json"
+    ],
+    "warmups": 2,
+    "samples": 7
+  },
+  "config_sha256": "54906d49d9763382c5614a92bb81c6362fd9f723372ee1c5d2b890d603161d71",
+  "environment": {
+    "platform": "macOS-26.7.3-arm64-arm-64bit-Mach-O",
+    "python": "3.14.10",
+    "cpu": "Apple M5 Pro",
+    "cpus": 18,
+    "memory_bytes": 51539607552,
+    "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)\nrelease: 1.100.1\ncommit-hash: 3acc79c0c841844675bc53a605922dbfc441e750\ncommit-date: 2026-11-05\nhost: aarch64-apple-darwin\nlibgit2: 1.9.6 (sys:0.21.0 vendored)\nlibcurl: 8.7.1 (sys:0.4.90+curl-8.21.0 system ssl:(SecureTransport) LibreSSL/3.3.6)\nssl: OpenSSL 3.6.3 9 Jun 2026\nos: Mac OS 26.7.3 [64-bit]",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)\nbinary: rustc\ncommit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf\ncommit-date: 2026-11-25\nhost: aarch64-apple-darwin\nrelease: 1.100.1\nLLVM version: 23.1.5",
+    "build_env": {}
+  },
+  "load_before": [
+    7.1591796875,
+    5.74609375,
+    3.9072265625
+  ],
+  "projects": [
+    {
+      "work": {
+        "name": "crates.io",
+        "url": "https://github.com/rust-lang/crates.io.git",
+        "sha": "18ce7c5c148b2719a4818378d3dc9ae680a829c0",
+        "manifest": "Cargo.toml",
+        "profile": "prod",
+        "license": "MIT OR Apache-2.0",
+        "source_files": 363,
+        "files_sha256": "ee1118408351c29803589730413f1f105674fa5f875e3e38a0433de7eade3559",
+        "diagnostics": 4,
+        "diagnostics_sha256": "3ce1e4bbcc88dabcc17abcdb7aecbf8e99d62dcee50afd9e780f353adbe00691",
+        "by_rule": {
+          "AXD6002": 3,
+          "AXD8002": 1
+        },
+        "by_severity": {
+          "warn": 3,
+          "info": 1
+        }
+      },
+      "cli": {
+        "warmups_ms": [
+          797.699666,
+          847.243666
+        ],
+        "timings_ms": [
+          903.04375,
+          904.708542,
+          812.561167,
+          847.347167,
+          711.395708,
+          731.811042,
+          739.529667
+        ],
+        "median_ms": 812.561167,
+        "mad_ms": 80.75012499999991
+      },
+      "analysis": {
+        "warmups_ms": [
+          349.493958,
+          375.513625
+        ],
+        "timings_ms": [
+          394.983333,
+          440.001292,
+          336.069709,
+          339.667584,
+          317.688583,
+          344.14025,
+          318.231667
+        ],
+        "median_ms": 339.667584,
+        "mad_ms": 21.43591699999996
+      }
+    },
+    {
+      "work": {
+        "name": "docs.rs",
+        "url": "https://github.com/rust-lang/docs.rs.git",
+        "sha": "a1c8ecc45c11d4f261c999c5cee0432ab4c13269",
+        "manifest": "Cargo.toml",
+        "profile": "prod",
+        "license": "MIT",
+        "source_files": 47,
+        "files_sha256": "2a7958782661a2f5e207da3b9582eaad75e090d1ad5d6f4bcb97f6f1f9fd3bae",
+        "diagnostics": 0,
+        "diagnostics_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "by_rule": {},
+        "by_severity": {}
+      },
+      "cli": {
+        "warmups_ms": [
+          516.439292,
+          515.212625
+        ],
+        "timings_ms": [
+          535.124333,
+          494.749292,
+          542.925292,
+          495.567292,
+          466.388125,
+          454.584708,
+          485.133291
+        ],
+        "median_ms": 494.749292,
+        "mad_ms": 28.361167000000023
+      },
+      "analysis": {
+        "warmups_ms": [
+          79.156792,
+          85.591417
+        ],
+        "timings_ms": [
+          87.199417,
+          77.869167,
+          80.208291,
+          82.759791,
+          79.641083,
+          74.722417,
+          81.052834
+        ],
+        "median_ms": 80.208291,
+        "mad_ms": 2.339123999999998
+      }
+    },
+    {
+      "work": {
+        "name": "atuin",
+        "url": "https://github.com/atuinsh/atuin.git",
+        "sha": "aa65fb1f58a079ca7f5f22d400b18f676f9b8117",
+        "manifest": "Cargo.toml",
+        "profile": "prod",
+        "license": "MIT",
+        "source_files": 36,
+        "files_sha256": "29d836870d277a2caaf53f1cab39d47a04eed69522ecfb8a492836f54e232e85",
+        "diagnostics": 3,
+        "diagnostics_sha256": "57b4c4248c26ecd122319dc92d7e94b22ebd84b8c185dbc9ce1f21161d3a6ec8",
+        "by_rule": {
+          "AXD4003": 2,
+          "AXD3003": 1
+        },
+        "by_severity": {
+          "info": 3
+        }
+      },
+      "cli": {
+        "warmups_ms": [
+          484.280333,
+          553.222167
+        ],
+        "timings_ms": [
+          518.804667,
+          416.209334,
+          463.388042,
+          425.828125,
+          426.622,
+          411.1445,
+          450.405084
+        ],
+        "median_ms": 426.622,
+        "mad_ms": 15.47750000000002
+      },
+      "analysis": {
+        "warmups_ms": [
+          27.010458,
+          31.026542
+        ],
+        "timings_ms": [
+          26.653459,
+          27.086917,
+          26.239375,
+          25.7775,
+          26.652458,
+          25.407375,
+          24.206083
+        ],
+        "median_ms": 26.239375,
+        "mad_ms": 0.46187499999999915
+      }
+    },
+    {
+      "work": {
+        "name": "chroma",
+        "url": "https://github.com/chroma-core/chroma.git",
+        "sha": "de23e66316caa9edbc571427c9d9e617a8abf458",
+        "manifest": "Cargo.toml",
+        "profile": "prod",
+        "license": "Apache-2.0",
+        "source_files": 102,
+        "files_sha256": "d078b99626794e268409eb834aae029870e01d2ef254cb91d54b973f9ddd9131",
+        "diagnostics": 4,
+        "diagnostics_sha256": "ebb07724dd676f28e002d2cc251655bd8552ac8ca1d32a0056b2f9fb329738fc",
+        "by_rule": {
+          "AXD3003": 4
+        },
+        "by_severity": {
+          "warn": 4
+        }
+      },
+      "cli": {
+        "warmups_ms": [
+          715.491041,
+          720.477375
+        ],
+        "timings_ms": [
+          634.818708,
+          628.208584,
+          640.790333,
+          613.45925,
+          579.0115,
+          579.176042,
+          611.567583
+        ],
+        "median_ms": 613.45925,
+        "mad_ms": 21.359458000000018
+      },
+      "analysis": {
+        "warmups_ms": [
+          179.846416,
+          157.93975
+        ],
+        "timings_ms": [
+          162.809125,
+          153.097,
+          152.710834,
+          147.504708,
+          144.410667,
+          143.737042,
+          147.932541
+        ],
+        "median_ms": 147.932541,
+        "mad_ms": 4.195498999999984
+      }
+    },
+    {
+      "work": {
+        "name": "kanidm",
+        "url": "https://github.com/kanidm/kanidm.git",
+        "sha": "41018fad2b2d2c00177d61dda3280fae23e5055f",
+        "manifest": "Cargo.toml",
+        "profile": "prod",
+        "license": "MPL-2.0",
+        "source_files": 60,
+        "files_sha256": "919e3a7fd9ce87ce09dd81555c6a55e20cfe9b70e5dbde6f0412955d9ed776e4",
+        "diagnostics": 2,
+        "diagnostics_sha256": "065ed49aa1dc8bf1e0903d2356483d79b7b78d2adb3e853272c6234fed200309",
+        "by_rule": {
+          "AXD6002": 2
+        },
+        "by_severity": {
+          "warn": 2
+        }
+      },
+      "cli": {
+        "warmups_ms": [
+          632.6015,
+          568.800083
+        ],
+        "timings_ms": [
+          631.138125,
+          500.44575,
+          550.13375,
+          498.916625,
+          457.9435,
+          504.142292,
+          497.352958
+        ],
+        "median_ms": 500.44575,
+        "mad_ms": 3.696542000000022
+      },
+      "analysis": {
+        "warmups_ms": [
+          131.576708,
+          143.07575
+        ],
+        "timings_ms": [
+          135.967041,
+          124.392334,
+          127.41125,
+          127.79075,
+          116.718667,
+          124.251541,
+          126.669834
+        ],
+        "median_ms": 126.669834,
+        "mad_ms": 2.277499999999989
+      }
+    }
+  ],
+  "load_after": [
+    5.22802734375,
+    5.404296875,
+    3.845703125
+  ],
+  "elapsed_ms": 53375.33475
+}
