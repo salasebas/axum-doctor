@@ -892,6 +892,32 @@ fn deployment_checks_distinguish_debug_and_release_images() {
 }
 
 #[test]
+fn docker_debug_build_reports_each_offending_source_line_once() {
+    let build = metadata(docker_debug_build::spec("BUILD"));
+    let path = Utf8Path::new("api/Dockerfile");
+    let text = r#"RUN cargo build --release && \
+    cargo build && cargo build --profile dev
+RUN echo 'skip && cargo build' # && cargo build
+RUN cargo build # --release
+RUN cargo build --profile \
+    release
+RUN cargo build&&cargo build -r
+"#;
+    let builds = docker_debug_build::check(&build, path, text);
+    assert_eq!(
+        builds
+            .iter()
+            .map(|d| d.fingerprint.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "BUILD:api/Dockerfile:2",
+            "BUILD:api/Dockerfile:4",
+            "BUILD:api/Dockerfile:7"
+        ]
+    );
+}
+
+#[test]
 fn cargo_checks_accept_application_and_dependency_facts_from_any_analyzer() {
     let lock = metadata(missing_lockfile::spec("LOCK"));
     assert_eq!(
