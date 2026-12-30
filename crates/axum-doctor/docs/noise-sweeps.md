@@ -126,26 +126,16 @@ occurrence of the path without the slash.
 
 ## Test-only routes and binds
 
-On the same five pinned commits, `python3 benchmarks/run.py` scanned 608 files
-both before and after [#57](https://github.com/salasebas/web-doctor/issues/57).
-Each project's five runs produced identical diagnostics for each version.
+For [#57](https://github.com/salasebas/web-doctor/issues/57), we compared
+`db5ecf3` with the fix on the same 608 files. Five runs of each application
+produced identical diagnostics per version and configuration.
 
-| Application | Before (`b8fde1b`) | After |
-| --- | ---: | ---: |
-| crates.io | 11 | 8 |
-| docs.rs | 6 | 2 |
-| Atuin | 10 | 10 |
-| Chroma | 38 | 38 |
-| Kanidm | 114 | 114 |
-| Total | 179 | 172 |
-
-In crates.io, one AXD9001 and two AXD1004 findings came from tests.
-Across the five projects, AXD9001 went from 107 to 106 and AXD1004 from 3 to 1.
-
-In docs.rs, only test routers had triggered AXD2001, AXD3002, AXD3004 and
-AXD4001. The route index still misses the production `AxumRouter` alias
-([#68](https://github.com/salasebas/web-doctor/issues/68)). The lower count
-does not establish that the production router passes those checks.
+With the default rules, `python3 benchmarks/run.py` reported the same 13
+diagnostics on both versions. We repeated the benchmark with `AXD1004`,
+`AXD2006` and `AXD9001` set to `"warn"` under `[rules]` in
+`benchmarks/paths.toml`. The total fell from 126 to 123. Only crates.io
+changed, from 8 to 5. One test route triggered `AXD9001` and two test
+listeners triggered `AXD1004`.
 
 ## Review the diagnostics
 
