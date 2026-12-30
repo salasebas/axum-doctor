@@ -324,9 +324,8 @@ pub struct FunctionInfo {
     pub module_path: Vec<String>,
     pub is_async: bool,
     pub range: Range<LineColumn>,
-    pub body: String,
-    pub signature: String,
     pub is_handler: bool,
+    pub(crate) identifiers: BTreeSet<String>,
     pub(crate) visibility: Visibility,
     pub(crate) test_only: bool,
 }

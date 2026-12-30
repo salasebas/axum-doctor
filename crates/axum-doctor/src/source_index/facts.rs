@@ -12,6 +12,7 @@ use web_doctor_core::rust_rules::{is_test_only, TestCode};
 
 use super::server_code::server_ranges;
 use crate::cache::stable_hash;
+use crate::identifiers::production_identifiers;
 use crate::model::{
     ConstantInfo, FileOverlay, FunctionInfo, ModuleDeclaration, ModuleKind, PackageInfo,
     SourceFile, SourceSpan, SourceTarget, UseImport, Visibility,
@@ -68,8 +69,6 @@ pub(super) fn read_source_views(
             let (facts, server_ranges) = match syntax.as_ref() {
                 Ok(file) => {
                     let mut collector = SourceCollector {
-                        text: &text,
-                        production_text: masked_text.as_deref().unwrap_or(&text),
                         test_code: &test_code,
                         relative_path: relative_path.to_owned(),
                         module_path: module_path.clone(),
@@ -119,8 +118,6 @@ struct SourceFacts {
 }
 
 struct SourceCollector<'a> {
-    text: &'a str,
-    production_text: &'a str,
     test_code: &'a TestCode,
     relative_path: Utf8PathBuf,
     module_path: Vec<String>,
@@ -141,33 +138,21 @@ impl SourceCollector<'_> {
 impl<'ast> Visit<'ast> for SourceCollector<'_> {
     fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
         let span = function.span();
-        let range = span.start()..span.end();
-        let start = range.start.line;
-        let end = range.end.line;
-        let test_only = self.test_code.contains(span);
-        let text = if test_only {
-            self.text
-        } else {
-            self.production_text
-        };
-        let body = line_range(text, start, end);
-        let signature = body
-            .split(['{', '\n'])
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_string();
+        let mut identifiers = production_identifiers(&function.sig, self.test_code);
+        identifiers.extend(production_identifiers(&function.block, self.test_code));
+        for attribute in &function.attrs {
+            identifiers.extend(production_identifiers(attribute.path(), self.test_code));
+        }
 
         self.facts.functions.push(FunctionInfo {
             name: function.sig.ident.to_string(),
             module_path: self.module_path.clone(),
             is_async: function.sig.asyncness.is_some(),
-            range,
-            body,
-            signature,
+            range: span.start()..span.end(),
+            identifiers,
             is_handler: false,
             visibility: Visibility::new(&function.vis, &self.module_path),
-            test_only,
+            test_only: self.test_code.contains(span),
         });
     }
 
@@ -372,15 +357,4 @@ fn file_module_path(relative_path: &Utf8Path) -> Vec<String> {
 
 fn span_start(span: Span) -> proc_macro2::LineColumn {
     span.start()
-}
-
-fn line_range(text: &str, start: usize, end: usize) -> String {
-    text.lines()
-        .enumerate()
-        .filter_map(|(index, line)| {
-            let line_number = index + 1;
-            (line_number >= start && line_number <= end).then_some(line)
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }

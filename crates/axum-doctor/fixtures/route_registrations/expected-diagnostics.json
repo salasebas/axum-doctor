@@ -10,7 +10,9 @@
     { "id": "AXD2006" },
     { "id": "AXD2010", "severity": "warn", "line": 27 },
     { "id": "AXD2010", "severity": "warn", "line": 28 },
-    { "id": "AXD2011", "severity": "error", "line": 44 }
+    { "id": "AXD2011", "severity": "error", "line": 44 },
+    { "id": "AXD3004", "severity": "info", "line": 25 },
+    { "id": "AXD3004", "severity": "info", "line": 36 }
   ],
   "allow_extra_diagnostics": false
 }

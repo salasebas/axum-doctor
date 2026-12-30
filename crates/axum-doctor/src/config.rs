@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use web_doctor_core::RuleSettings;
 pub use web_doctor_core::{ColorChoice, OutputConfig, RuleConfig, RuleSeverity, SuppressionConfig};
 
+use crate::identifiers::is_identifier;
 use crate::model::{Confidence, FailOn, OutputFormat, Profile, Severity};
 use crate::rule::RuleRegistry;
 use crate::rules::{built_in_rules, retired_rule};
@@ -352,6 +353,11 @@ impl Default for DetectConfig {
             ],
             auth_extractors: vec![
                 "Auth".to_string(),
+                "AuthSession".to_string(),
+                "AuthUser".to_string(),
+                "AuthenticatedUser".to_string(),
+                "Authorization".to_string(),
+                "UserAuth".to_string(),
                 "CurrentUser".to_string(),
                 "SessionUser".to_string(),
                 "RequireAuth".to_string(),
@@ -360,7 +366,10 @@ impl Default for DetectConfig {
             auth_middleware: vec![
                 "auth_layer".to_string(),
                 "RequireAuthorizationLayer".to_string(),
+                "AsyncRequireAuthorizationLayer".to_string(),
                 "ValidateRequestHeaderLayer".to_string(),
+                "login_required".to_string(),
+                "permission_required".to_string(),
             ],
             public_paths: vec![
                 "/health".to_string(),
@@ -512,7 +521,18 @@ fn validate_config(
     for rule_id in config.rules.keys() {
         validate_rule_id(origin, rule_id, registry)?;
     }
+    validate_auth_markers(origin, "auth_extractors", &config.detect.auth_extractors)?;
+    validate_auth_markers(origin, "auth_middleware", &config.detect.auth_middleware)?;
     Ok(())
+}
+
+fn validate_auth_markers(origin: &Utf8Path, field: &str, markers: &[String]) -> DoctorResult<()> {
+    match markers.iter().find(|marker| !is_identifier(marker)) {
+        Some(marker) => Err(config_error(format!(
+            "`detect.{field}` in `{origin}` contains `{marker}`; use a Rust name without its path, such as `CurrentUser`"
+        ))),
+        None => Ok(()),
+    }
 }
 
 fn validate_raw_config(
@@ -749,6 +769,26 @@ formatter = "json"
         assert!(!config.rules.contains_key("AXD1001"));
         assert!(!config.rule_enabled("AXD1001"));
         assert!(config.rule_enabled("AXD1003"));
+        Ok(())
+    }
+
+    #[test]
+    fn config_validation_rejects_auth_markers_that_are_not_names(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for (field, marker) in [
+            ("auth_extractors", ""),
+            ("auth_extractors", "auth::User"),
+            ("auth_middleware", "auth_layer("),
+            ("auth_middleware", " auth_layer"),
+            ("auth_middleware", "r#auth_layer"),
+        ] {
+            let message = config_error_message(&format!(
+                "version = 1\n[detect]\n{field} = [\"valid_name\", \"{marker}\"]\n"
+            ))?;
+            let expected = format!("`detect.{field}`");
+            assert!(message.contains(&expected), "{message}");
+            assert!(message.contains(&format!("`{marker}`")), "{message}");
+        }
         Ok(())
     }
 
