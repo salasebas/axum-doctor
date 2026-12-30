@@ -101,6 +101,38 @@ impl Project {
         self.write(path, &format!("{original}{text}"))
     }
 
+    /// Keeps the registry index without any crate, like a Cargo cache before a download.
+    fn remove_crates(&self) -> TestResult {
+        let helper = r#"{"name":"helper","req":"^1","features":[],"optional":true,"default_features":true,"target":null,"kind":"normal"}"#;
+        let macros = r#""macros":["helper"]"#;
+        for (path, name, versions, dependencies, features) in [
+            ("ax/um", "axum", &["0.7.9", "0.8.9"][..], helper, macros),
+            ("to/ki", "tokio", &["0.2.25", "1.52.0", "1.53.0"], "", ""),
+            ("he/lp", "helper", &["1.0.0"], "", ""),
+        ] {
+            let entries = versions
+                .iter()
+                .map(|version| {
+                    format!(
+                        r#"{{"name":"{name}","vers":"{version}","deps":[{dependencies}],"cksum":"{CHECKSUM}","features":{{{features}}},"yanked":false}}"#
+                    )
+                })
+                .collect::<Vec<_>>();
+            self.write(
+                &format!("registry/index/{path}/{name}"),
+                &entries.join("\n"),
+            )?;
+        }
+        self.write(
+            "home/config.toml",
+            &format!(
+                "[source.crates-io]\nreplace-with = 'local'\n\
+                 [source.local]\nlocal-registry = {:?}\n",
+                self.path("registry")
+            ),
+        )
+    }
+
     fn vendor_dependencies(&self) -> TestResult {
         self.write(
             "home/config.toml",
@@ -146,16 +178,21 @@ impl Project {
             &["tag", "v1"],
             &["tag", "v2"],
         ] {
-            let status = Command::new("git")
-                .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
-                .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
-                .args(args)
-                .current_dir(self.path("repo"))
-                .status()?;
-            assert!(status.success(), "git {args:?}");
+            self.git(args)?;
         }
         let path = self.path("repo").display().to_string().replace('\\', "/");
         Ok(format!("file:///{}", path.trim_start_matches('/')))
+    }
+
+    fn git(&self, args: &[&str]) -> TestResult {
+        let status = Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+            .args(args)
+            .current_dir(self.path("repo"))
+            .status()?;
+        assert!(status.success(), "git {args:?}");
+        Ok(())
     }
 
     /// Cargo fetches even a local repository only when it is online.
@@ -522,6 +559,33 @@ fn locked_rejects_stale_locks_like_cargo() -> TestResult {
         assert!(stderr(&output).contains("--locked was passed"), "{name}");
         assert_cargo_error(&project, &output, &flags, name)?;
     }
+    Ok(())
+}
+
+#[test]
+fn locked_verifies_the_lock_without_crates() -> TestResult {
+    let project = Project::new()?;
+    project.write_crate("repo", "remote", "1.0.0")?;
+    let repository = project.commit_repository()?;
+    project.append(
+        "ws/zeta/Cargo.toml",
+        &format!("remote = {{ git = '{repository}' }}\n"),
+    )?;
+    project.lock_with_git()?;
+    let lock = project.lockfile()?;
+    let resolved = project.check_with_graph(&["--locked"])?;
+
+    project.remove_crates()?;
+    project.git(&["commit", "--quiet", "--allow-empty", "--message", "Next"])?;
+    assert_same(&project.check(&["--locked"])?, &resolved, "report");
+    let output = project.check_with_graph(&["--locked"])?;
+    assert_cargo_error(&project, &output, &["--locked"], "dependency graph")?;
+
+    project.require_unlocked_feature()?;
+    let output = project.check(&["--locked"])?;
+    assert!(stderr(&output).contains("--locked was passed"));
+    assert_cargo_error(&project, &output, &["--locked"], "stale lock")?;
+    assert_eq!(project.lockfile()?, lock);
     Ok(())
 }
 
