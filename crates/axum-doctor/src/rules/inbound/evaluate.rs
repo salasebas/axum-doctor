@@ -502,12 +502,12 @@ impl<'p> Evaluator<'p> {
         }
     }
 
-    fn peek(&mut self, expr: &Expr) -> Option<&mut Value> {
+    fn peek(&mut self, expr: &Expr) -> Option<&Value> {
         let Expr::Path(path) = expr else {
             return None;
         };
         let name = path.path.get_ident()?.to_string();
-        self.variable(&name)
+        self.variable(&name).map(|value| &*value)
     }
 
     fn mutably_borrowed(&mut self, expr: &Expr) {
