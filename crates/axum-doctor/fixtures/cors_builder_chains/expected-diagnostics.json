@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD3006",
+      "severity": "error",
+      "file_suffix": "src/conflict.rs",
+      "line": 7
+    },
+    {
+      "id": "AXD3006",
+      "severity": "error",
+      "file_suffix": "src/very_permissive.rs",
+      "line": 3
+    }
+  ],
+  "allow_extra_diagnostics": false
+}
