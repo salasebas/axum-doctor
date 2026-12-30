@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use camino::Utf8Path;
 use proc_macro2::LineColumn;
 use web_doctor_core::rust_rules::{unused_suppression, CONSTRUCTOR, IDENTIFIER};
@@ -5,7 +7,7 @@ use web_doctor_core::rust_rules::{unused_suppression, CONSTRUCTOR, IDENTIFIER};
 use crate::config::DoctorConfig;
 use crate::model::{
     Baseline, Diagnostic, DoctorReport, Evidence, ProjectSnapshot, RouteInfo, SourceFile,
-    SourceRange, SourceSpan, Suppression,
+    SourceRange, Suppression,
 };
 use crate::rule::{built_in_metadata, RuleExecutionMode, RuleMetadata};
 use crate::rules::{PANIC_IN_HANDLER, UNPARSED_SOURCE};
@@ -13,10 +15,7 @@ use web_doctor_core::{
     DiagnosticPolicy, IntroducedOnlyComparison, ProcessedDiagnostics, RuleSettings,
 };
 
-struct ScanContext<'a> {
-    files: &'a [SourceFile],
-    workspace_root: &'a Utf8Path,
-}
+type FilesByPath<'a> = HashMap<&'a Utf8Path, &'a SourceFile>;
 
 pub(crate) fn pipeline_diagnostic_metadata() -> Vec<RuleMetadata> {
     vec![unused_suppression_metadata()]
@@ -31,10 +30,12 @@ pub(crate) fn process_diagnostics(
     changed_ranges: &[SourceRange],
 ) -> ProcessedDiagnostics {
     let every_file_parsed = project.source_index.unparsed().next().is_none();
-    let scan = ScanContext {
-        files: &project.source_index.files,
-        workspace_root: &project.workspace.root,
-    };
+    let files = project
+        .source_index
+        .files
+        .iter()
+        .map(|file| (file.relative_path.as_path(), file))
+        .collect::<FilesByPath<'_>>();
     let policy = DiagnosticPolicy {
         rules: settings,
         include_low_confidence: config.include_low_confidence,
@@ -46,7 +47,7 @@ pub(crate) fn process_diagnostics(
     let mut processed = policy.process(
         raw,
         &mut project.source_index.suppressions,
-        |diagnostic| stable_fingerprint(diagnostic, &scan),
+        |diagnostic| stable_fingerprint(diagnostic, &files),
         |suppression| every_file_parsed.then(|| unused_suppression_diagnostic(suppression)),
     );
     if !every_file_parsed {
@@ -84,14 +85,14 @@ fn unused_suppression_metadata() -> RuleMetadata {
     )
 }
 
-fn stable_fingerprint(diagnostic: &Diagnostic, project: &ScanContext<'_>) -> String {
-    let package = diagnostic_package(diagnostic, project);
+fn stable_fingerprint(diagnostic: &Diagnostic, files: &FilesByPath<'_>) -> String {
+    let package = diagnostic_package(diagnostic, files);
     let file = diagnostic
         .span
         .as_ref()
-        .map(|span| normalized_file_path(&span.file, project))
+        .map(|span| span.file.to_string())
         .unwrap_or_else(|| "workspace".to_string());
-    let mut anchor = stable_anchor(diagnostic, project, &package);
+    let mut anchor = stable_anchor(diagnostic, files);
     for fact in &diagnostic.evidence {
         match fact.kind.as_str() {
             IDENTIFIER => anchor.push_str(&format!(":identifier-{}", fact.value)),
@@ -117,14 +118,14 @@ fn stable_fingerprint(diagnostic: &Diagnostic, project: &ScanContext<'_>) -> Str
     .join(":")
 }
 
-fn diagnostic_package(diagnostic: &Diagnostic, project: &ScanContext<'_>) -> String {
+fn diagnostic_package(diagnostic: &Diagnostic, files: &FilesByPath<'_>) -> String {
     if let Some(package) = &diagnostic.package {
         return package.clone();
     }
     diagnostic
         .span
         .as_ref()
-        .and_then(|span| source_file_for_span(span, project, None))
+        .and_then(|span| files.get(span.file.as_path()))
         .map(|file| file.package.clone())
         .unwrap_or_else(|| "workspace".to_string())
 }
@@ -139,16 +140,18 @@ pub(crate) fn route_anchor(route: &RouteInfo) -> String {
     )
 }
 
-fn stable_anchor(diagnostic: &Diagnostic, project: &ScanContext<'_>, package: &str) -> String {
+fn stable_anchor(diagnostic: &Diagnostic, files: &FilesByPath<'_>) -> String {
     if diagnostic.fingerprint.starts_with(ROUTE_PREFIX) {
         return diagnostic.fingerprint.clone();
     }
     if diagnostic.id == UNPARSED_SOURCE {
         return "file".to_string();
     }
-    if let Some((file, span)) = diagnostic.span.as_ref().and_then(|span| {
-        source_file_for_span(span, project, Some(package)).map(|file| (file, span))
-    }) {
+    if let Some((file, span)) = diagnostic
+        .span
+        .as_ref()
+        .and_then(|span| Some((files.get(span.file.as_path())?, span)))
+    {
         let position = LineColumn {
             line: span.line,
             column: span.column.saturating_sub(1),
@@ -168,45 +171,6 @@ fn stable_anchor(diagnostic: &Diagnostic, project: &ScanContext<'_>, package: &s
         .first()
         .map(evidence_anchor)
         .unwrap_or_else(|| "package".to_string())
-}
-
-fn source_file_for_span<'a>(
-    span: &SourceSpan,
-    project: &'a ScanContext<'_>,
-    package: Option<&str>,
-) -> Option<&'a SourceFile> {
-    project.files.iter().find(|file| {
-        let package_matches = match package {
-            Some(package) => file.package == package,
-            None => true,
-        };
-        package_matches && span_matches_file(span, file)
-    })
-}
-
-fn span_matches_file(span: &SourceSpan, file: &SourceFile) -> bool {
-    span.file == file.relative_path
-        || span.file == file.path
-        || normalize_path_part(span.file.as_str())
-            == normalize_path_part(file.relative_path.as_str())
-        || normalize_path_part(span.file.as_str()) == normalize_path_part(file.path.as_str())
-}
-
-fn normalized_file_path(file: &Utf8Path, project: &ScanContext<'_>) -> String {
-    if file.is_absolute() {
-        if let Ok(relative) = file.strip_prefix(project.workspace_root) {
-            return relative.to_string();
-        }
-        if let Some(source_file) = project
-            .files
-            .iter()
-            .find(|source_file| source_file.path == file)
-        {
-            return source_file.relative_path.to_string();
-        }
-    }
-
-    file.to_string()
 }
 
 fn evidence_anchor(evidence: &Evidence) -> String {
@@ -291,7 +255,7 @@ fn trim_separator_runs(value: &str, separator: char) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Category, FailOn, Profile, Severity};
+    use crate::model::{Category, FailOn, Profile, Severity, SourceSpan};
     use camino::Utf8PathBuf;
     use std::collections::BTreeSet;
     use web_doctor_core::ReportMode;

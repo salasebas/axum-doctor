@@ -107,6 +107,52 @@ fn an_ignore_only_suppresses_the_finding_in_its_own_member() -> TestResult {
 }
 
 #[test]
+fn an_unused_ignore_is_identified_by_the_member_that_owns_its_file() -> TestResult {
+    let (dir, options) = workspace()?;
+    for package in ["", "crates/child", "services/http/api"] {
+        fs::write(
+            dir.path().join(package).join("src/lib.rs"),
+            r#"pub fn app() {} // web-doctor: ignore AXD4004 reason="stale""#,
+        )?;
+    }
+    let mut fingerprints = run_check(&options)?
+        .diagnostics
+        .into_iter()
+        .filter(|diagnostic| diagnostic.id == "AXD0007")
+        .map(|diagnostic| diagnostic.fingerprint)
+        .collect::<Vec<_>>();
+    fingerprints.sort();
+    assert_eq!(
+        fingerprints,
+        [API, CHILD, ROOT].map(|owner| format!("AXD0007:{owner}:symbol-app:unused-suppression"))
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn backslashes_in_a_file_name_do_not_borrow_another_files_function() -> TestResult {
+    let (dir, mut options) = workspace()?;
+    options.package = Some("child".into());
+    let src = dir.path().join("crates/child/src");
+    fs::create_dir(src.join("a"))?;
+    fs::write(src.join("a/b.rs"), "pub fn nested() { dbg!(1); }")?;
+    fs::write(src.join(r"a\\b.rs"), "pub fn odd() { dbg!(1); }")?;
+    let mut anchors = run_check(&options)?
+        .diagnostics
+        .into_iter()
+        .filter(|diagnostic| diagnostic.id == "AXD4004")
+        .filter_map(|diagnostic| Some(diagnostic.fingerprint.split(':').nth(3)?.to_owned()))
+        .collect::<Vec<_>>();
+    anchors.sort();
+    assert_eq!(
+        anchors,
+        ["symbol-a-b-nested", r"symbol-a\\b-odd", "symbol-app"]
+    );
+    Ok(())
+}
+
+#[test]
 fn changed_files_and_ranges_select_only_the_matching_workspace_file() -> TestResult {
     let (dir, mut options) = workspace()?;
     let root = Utf8PathBuf::try_from(dir.path().canonicalize()?)?;
