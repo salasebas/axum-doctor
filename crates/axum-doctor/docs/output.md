@@ -67,6 +67,11 @@ location used by existing consumers. `range` adds start/end positions and the
 source fact that produced the location so editors can draw deterministic
 squiggles.
 
+For Rust source files, `span.file`, `range.file`, and SARIF locations use the
+real file path relative to `workspace_root`. A finding in `api/src/lib.rs`
+keeps that path even when you select only the `api` package. The fingerprint
+includes the same workspace-relative path.
+
 For normal check runs, `mode` is `check` and `diff` is `null`.
 
 Editor integrations call the library `run_editor_check` entry point with
@@ -103,6 +108,9 @@ several identical findings keeps the plain fingerprint. Later ones end in
 `occurrence-2`, `occurrence-3` and so on, in source order. Suppressed findings
 shown by `show_suppressions` add `suppressed` before any occurrence suffix and
 are numbered separately.
+
+In `ScanOptions`, `changed_files` and `changed_ranges` accept absolute paths
+or paths relative to `workspace_root`.
 
 When an introduced-only run sets `changed_ranges`, findings outside the ranges
 are numbered first, so unchanged code keeps matching the base report. After that

@@ -20,6 +20,7 @@ use crate::{DoctorError, DoctorResult};
 
 pub(super) fn read_source_views(
     package: &PackageInfo,
+    workspace_root: &Utf8Path,
     real_path: &Utf8Path,
     paths: BTreeSet<Utf8PathBuf>,
     overlay: Option<&FileOverlay>,
@@ -39,14 +40,17 @@ pub(super) fn read_source_views(
             .unwrap_or(path)
             .to_path_buf()
     };
-    let relative_path = relative_to_package(real_path);
+    let relative_path = real_path.strip_prefix(workspace_root).unwrap_or(real_path);
     #[expect(
         clippy::disallowed_methods,
         reason = "the source index owns the only parse of each file"
     )]
     let syntax = Rc::new(syn::parse_file(&text));
     let diagnostic_scopes = match syntax.as_ref() {
-        Ok(file) => super::scopes::collect(file, &file_module_path(&relative_path)),
+        Ok(file) => {
+            let real_module_path = file_module_path(&relative_to_package(real_path));
+            super::scopes::collect(file, &real_module_path)
+        }
         Err(_) => Vec::new(),
     };
 
@@ -57,7 +61,7 @@ pub(super) fn read_source_views(
             let module_path = file_module_path(&scanned_path);
             let (facts, server_ranges) = match syntax.as_ref() {
                 Ok(file) => {
-                    let facts = collect_source_facts(&text, file, &relative_path, &module_path);
+                    let facts = collect_source_facts(&text, file, relative_path, &module_path);
                     let server_ranges = server_ranges(file, &module_path, &facts.uses);
                     (facts, server_ranges)
                 }
@@ -67,7 +71,7 @@ pub(super) fn read_source_views(
                 package: package.name.clone(),
                 path,
                 scanned_path,
-                relative_path: relative_path.clone(),
+                relative_path: relative_path.to_path_buf(),
                 module_path,
                 text: text.clone(),
                 syntax: Rc::clone(&syntax),

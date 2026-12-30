@@ -65,10 +65,12 @@ pub(crate) fn apply_introduced_only(
 }
 
 fn diagnostic_has_route_identity(diagnostic: &Diagnostic) -> bool {
-    diagnostic
-        .fingerprint
-        .split(':')
-        .any(|part| part.starts_with(ROUTE_PREFIX))
+    diagnostic.span.as_ref().is_some_and(|span| {
+        let file = normalize_path_part(&span.file);
+        diagnostic
+            .fingerprint
+            .contains(&format!(":{file}:{ROUTE_PREFIX}"))
+    })
 }
 
 fn unused_suppression_diagnostic(suppression: &Suppression) -> Diagnostic {
@@ -312,6 +314,32 @@ mod tests {
         assert_eq!(diff.unchanged_diagnostic_count, 1);
         assert_eq!(diff.introduced_diagnostic_count, 1);
         Ok(())
+    }
+
+    #[test]
+    fn only_route_anchors_bypass_changed_files() {
+        let file = "route-services/api:route-v1/src/lib.rs";
+        let route = format!("AXD2009:route-api:{file}:route-GET-/users:legacy-path");
+        let findings = [
+            format!("AXD3005:route-api:{file}:symbol-app:permissive-cors"),
+            route.clone(),
+            format!("{route}:occurrence-2"),
+            format!("{route}:suppressed"),
+        ];
+        let diagnostics = findings
+            .iter()
+            .map(|fingerprint| diagnostic("AXDTEST", file, 1, fingerprint))
+            .collect();
+        let filtered = apply_introduced_only(
+            report(diagnostics),
+            comparison([], vec!["other.rs".into()], Vec::new()),
+        );
+        let visible = filtered
+            .diagnostics
+            .into_iter()
+            .map(|d| d.fingerprint)
+            .collect::<Vec<_>>();
+        assert_eq!(visible, findings[1..]);
     }
 
     #[test]
