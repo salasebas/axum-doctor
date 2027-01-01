@@ -35,21 +35,31 @@ handling, security, and deployment. Every diagnostic includes:
 
 ## Rules that are off by default
 
-Most rules run without configuration. These nine run only when you turn them on,
-because their findings are often intentional or depend on facts the analyzer
-cannot see. This config turns them all on at their default severity:
+These 18 rules run only when you turn them on. Their findings are often
+intentional, depend on facts the analyzer cannot see, or were too rarely useful
+in [our measurements](https://github.com/salasebas/web-doctor/blob/main/benchmarks/precision/README.md).
+This config turns them all on at their default severity:
 
 ```toml
 [rules]
+AXD1003 = { enabled = true }
 AXD2001 = { enabled = true }
 AXD2006 = { enabled = true }
 AXD2007 = { enabled = true }
 AXD2010 = { enabled = true }
 AXD3001 = { enabled = true }
 AXD3002 = { enabled = true }
+AXD3003 = { enabled = true }
 AXD3004 = { enabled = true }
 AXD3005 = { enabled = true }
+AXD4003 = { enabled = true }
+AXD6001 = { enabled = true }
+AXD6002 = { enabled = true }
+AXD7002 = { enabled = true }
+AXD7003 = { enabled = true }
+AXD8002 = { enabled = true }
 AXD9001 = { enabled = true }
+AXD11003 = { enabled = true }
 ```
 
 ## Configure a rule
@@ -58,7 +68,7 @@ A severity turns a rule on, and `off` turns it off:
 
 ```toml
 [rules]
-AXD1003 = "off"
+AXD4004 = "off"
 AXD9001 = "error"
 ```
 

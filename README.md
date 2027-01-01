@@ -1,7 +1,7 @@
 # Web Doctor
 
-`cargo web-doctor` checks Axum projects for duplicate routes, missing request
-timeouts, and other issues. Each finding includes a rule ID and a suggested fix.
+`cargo web-doctor` checks Axum projects for duplicate routes, outdated path
+syntax, and other issues. Each finding includes a rule ID and a suggested fix.
 The CLI and report formats are experimental.
 
 ## Check an Axum project

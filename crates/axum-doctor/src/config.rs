@@ -768,7 +768,7 @@ formatter = "json"
             let config = load_config(&format!("[rules.{id}]\nenabled = true\n"))??;
             assert!(!config.rules.contains_key(id), "{id}");
             assert!(!config.rule_enabled(id), "{id}");
-            assert!(config.rule_enabled("AXD1003"));
+            assert!(config.rule_enabled("AXD2003"));
         }
         Ok(())
     }

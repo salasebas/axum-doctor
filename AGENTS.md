@@ -11,3 +11,4 @@
 - Prefer parsed syntax and route metadata when available.
 - Split large modules by responsibility.
 - Use Conventional Commits for `release-plz`.
+- Do not edit `CHANGELOG.md` by hand. `release-plz` updates it.

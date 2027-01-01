@@ -17,9 +17,9 @@ dbg!(&config);
 Suppress a block:
 
 ```rust
-// web-doctor: begin-ignore AXD7002 reason="legacy config loader"
+// web-doctor: begin-ignore AXD8004 reason="crash reporting test route"
 // ...
-// web-doctor: end-ignore AXD7002
+// web-doctor: end-ignore AXD8004
 ```
 
 By default, a directive without a reason triggers `AXD0006` even if the

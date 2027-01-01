@@ -4,6 +4,7 @@
 mod block_scopes;
 #[path = "reexports/private_imports.rs"]
 mod private_imports;
+mod support;
 
 use std::fs;
 
@@ -39,6 +40,7 @@ fn project(
         fs::create_dir_all(path.parent().ok_or("missing parent directory")?)?;
         fs::write(path, source)?;
     }
+    support::enable_rules(temp.path(), &["AXD7002"])?;
     let manifest = Utf8PathBuf::from_path_buf(temp.path().join("Cargo.toml"))
         .map_err(|path| format!("path is not UTF-8: {}", path.display()))?;
     Ok((

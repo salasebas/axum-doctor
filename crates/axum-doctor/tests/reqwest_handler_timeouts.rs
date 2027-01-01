@@ -28,7 +28,7 @@ fn scan_files(
     )?;
     fs::write(
         root.join("axum-doctor.toml"),
-        format!("version = 1\n[rules]\n{rules}"),
+        format!("version = 1\n[rules]\nAXD6002.enabled = true\n{rules}"),
     )?;
     let report = run_check(&ScanOptions {
         manifest_path: Some(root.join("Cargo.toml")),
@@ -79,7 +79,7 @@ fn only_the_default_severity_and_message_change() -> TestResult {
     assert_eq!(covered.fingerprint, uncovered.fingerprint);
     assert_eq!(covered.span, uncovered.span);
     assert_eq!(
-        scan(&source, "AXD6002 = 'error'")?.severity,
+        scan(&source, "AXD6002.severity = 'error'")?.severity,
         Severity::Error
     );
     Ok(())
@@ -401,6 +401,10 @@ fn all_mounts_count_across_packages() -> TestResult {
     fs::write(
         root.join("Cargo.toml"),
         "[workspace]\nmembers = ['api', 'server']\nresolver = '2'\n",
+    )?;
+    fs::write(
+        root.join("axum-doctor.toml"),
+        "[rules]\nAXD6002.enabled = true\n",
     )?;
     for (name, deps) in [("api", ""), ("server", "api = { path = '../api' }")] {
         fs::create_dir_all(root.join(name).join("src"))?;

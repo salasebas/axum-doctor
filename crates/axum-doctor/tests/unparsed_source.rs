@@ -41,6 +41,7 @@ impl Project {
              [workspace]\nresolver = '2'\nexclude = ['axum']\n",
         )?;
         let project = Self { _dir: dir, root };
+        project.configure("")?;
         project.write("src/lib.rs", LIB)?;
         project.write("src/admin.rs", ADMIN)?;
         Ok(project)
@@ -54,8 +55,11 @@ impl Project {
         self.write("src/admin.rs", &format!("{ADMIN}fn broken( {{\n"))
     }
 
-    fn configure(&self, toml: &str) -> TestResult {
-        self.write("axum-doctor.toml", &format!("version = 1\n{toml}\n"))
+    fn configure(&self, rules: &str) -> TestResult {
+        self.write(
+            "axum-doctor.toml",
+            &format!("version = 1\n[rules]\nAXD7003.enabled = true\n{rules}\n"),
+        )
     }
 
     fn options(&self) -> ScanOptions {
@@ -114,8 +118,8 @@ fn editor_scans_lower_the_severity_unless_configured() -> TestResult {
     assert_eq!(scan()?, Some(Severity::Info));
 
     for (config, expected) in [
-        ("[rules]\nAXD0008 = 'warn'", Some(Severity::Warn)),
-        ("[rules]\nAXD0008 = 'off'", None),
+        ("AXD0008 = 'warn'", Some(Severity::Warn)),
+        ("AXD0008 = 'off'", None),
         ("[rules.AXD0008]\nenabled = false", None),
     ] {
         project.configure(config)?;
@@ -157,7 +161,7 @@ fn incomplete_scans_do_not_call_suppressions_or_baseline_entries_stale() -> Test
     assert!(project.cli(&["baseline", "--write"])?.status.success());
 
     project.break_admin()?;
-    for config in ["", "[rules]\nAXD0008 = 'off'"] {
+    for config in ["", "AXD0008 = 'off'"] {
         project.configure(config)?;
         let report = run_check(&project.options())?;
         assert!(!ids(&report).contains(&"AXD0007"), "{config}");
@@ -178,7 +182,7 @@ fn baseline_commands_refuse_an_incomplete_scan() -> TestResult {
     let before = fs::read_to_string(&baseline)?;
     project.break_admin()?;
 
-    for config in ["", "[rules]\nAXD0008 = 'off'"] {
+    for config in ["", "AXD0008 = 'off'"] {
         project.configure(config)?;
         for operation in ["--write", "--check", "--prune"] {
             let output = project.cli(&["baseline", operation])?;

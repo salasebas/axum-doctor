@@ -1,3 +1,5 @@
+mod support;
+
 use std::error::Error;
 use std::fs;
 use std::process::Command;
@@ -30,7 +32,12 @@ impl Project {
             "[package]\nname = 'axum'\nversion = '0.8.0'\nedition = '2021'\n",
         )?;
         fs::write(root.join("axum/src/lib.rs"), "")?;
-        fs::write(root.join("axum-doctor.toml"), "[rules]\nAXD9001 = 'warn'\n")?;
+        support::enable_rules(
+            root.as_std_path(),
+            &[
+                "AXD1003", "AXD3005", "AXD4003", "AXD6002", "AXD7003", "AXD9001",
+            ],
+        )?;
         let project = Self {
             dir,
             options: ScanOptions {
@@ -725,10 +732,6 @@ async fn test_run() {
 }
 "#,
     )?;
-    fs::write(
-        project.dir.path().join("axum-doctor.toml"),
-        "[rules]\nAXD3005 = 'warn'\n",
-    )?;
     let report = run_check(&project.options)?;
     assert_eq!(lines(&report, "AXD1003"), [7, 8]);
     assert_eq!(lines(&report, "AXD3005"), [12]);
@@ -761,10 +764,6 @@ fn expression_findings_follow_local_builders_and_macro_arguments() -> TestResult
 }
 "#,
     )?;
-    fs::write(
-        project.dir.path().join("axum-doctor.toml"),
-        "[rules]\nAXD3005 = 'warn'\n",
-    )?;
     let report = run_check(&project.options)?;
     assert_eq!(lines(&report, "AXD1003"), [5, 8, 9, 9]);
     assert_eq!(lines(&report, "AXD3005"), [13, 19]);
@@ -782,10 +781,6 @@ fn expression_locations_exclude_attributes_and_evidence_excludes_arguments() -> 
     (CorsLayer::new()).allow_origin(Any).allow_headers(headers("SYNTHETIC_REVIEW_VALUE"));
 }
 "#,
-    )?;
-    fs::write(
-        project.dir.path().join("axum-doctor.toml"),
-        "[rules]\nAXD3005 = 'warn'\n",
     )?;
     let report = run_check(&project.options)?;
     assert_eq!(lines(&report, "AXD1003"), [3]);
@@ -827,10 +822,6 @@ fn cors_clones_keep_independent_policies() -> TestResult {
     use_layer(strict);
 }
 "#,
-    )?;
-    fs::write(
-        project.dir.path().join("axum-doctor.toml"),
-        "[rules]\nAXD3005 = 'warn'\n",
     )?;
     let report = run_check(&project.options)?;
     assert_eq!(lines(&report, "AXD3005"), [2, 6, 7, 8]);

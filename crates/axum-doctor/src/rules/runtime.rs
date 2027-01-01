@@ -17,7 +17,8 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 remediation: "Add graceful shutdown handling to axum::serve so in-flight requests can finish during termination.",
             },
             check_missing_graceful_shutdown,
-        ),
+        )
+        .opt_in(),
     ]
 }
 

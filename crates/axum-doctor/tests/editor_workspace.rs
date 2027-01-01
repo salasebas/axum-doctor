@@ -108,6 +108,10 @@ fn load_error(options: &ScanOptions) -> TestResult<DoctorError> {
 #[test]
 fn each_check_sees_current_overlays_and_files() -> TestResult {
     let project = Project::new()?;
+    project.write(
+        "axum-doctor.toml",
+        &format!("[rules]\n{DOCKER_DEBUG_BUILD}.enabled = true\n"),
+    )?;
     let options = ScanOptions {
         locked: true,
         ..project.options()

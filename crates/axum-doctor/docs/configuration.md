@@ -51,7 +51,7 @@ enabled = false
 
 [rules]
 AXD3005 = "error"
-AXD1003 = "off"
+AXD4004 = "off"
 
 [rules.AXD9001]
 enabled = true

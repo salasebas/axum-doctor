@@ -19,11 +19,13 @@ pub(super) fn http_client_rules() -> Vec<RuleDefinition> {
         handler_body_rule(
             HandlerRule::HttpClient.spec("AXD6001"),
             check_reqwest_client_inside_handler,
-        ),
+        )
+        .opt_in(),
         source_file_scan_rule(
             reqwest_client_without_timeout::spec("AXD6002"),
             check_reqwest_client_without_timeout,
-        ),
+        )
+        .opt_in(),
     ]
 }
 
@@ -32,7 +34,8 @@ pub(super) fn errors_rules() -> Vec<RuleDefinition> {
         handler_body_rule(
             HandlerRule::Unwrap.spec("AXD8002"),
             check_unwrap_inside_handler,
-        ),
+        )
+        .opt_in(),
         handler_body_rule(
             HandlerRule::Placeholder.spec("AXD8003"),
             check_todo_inside_handler,

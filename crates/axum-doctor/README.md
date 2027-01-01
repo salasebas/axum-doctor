@@ -1,7 +1,7 @@
 # Axum Doctor
 
 `axum-doctor` checks Axum applications for issues such as duplicate routes,
-missing request timeouts, and database pools created inside handlers.
+outdated path syntax, and database pools created inside handlers.
 It's part of [Web Doctor](https://github.com/salasebas/web-doctor).
 The CLI and JSON schema may change before 1.0.
 

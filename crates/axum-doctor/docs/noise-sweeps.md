@@ -156,6 +156,12 @@ The crates.io worker and both Kanidm login helpers still warn. The crates.io
 startup client also warns because the analyzer cannot follow it through shared
 application state. The other three projects have no AXD6002 findings.
 
+## Measured defaults
+
+For [#62](https://github.com/salasebas/web-doctor/issues/62), two reviewers labeled the
+findings from these five applications and ten new ones. No rule reached 70%
+precision, and nine more rules became opt-in. See [the results](https://github.com/salasebas/web-doctor/blob/main/benchmarks/precision/README.md).
+
 ## Review the diagnostics
 
 Classify each finding as `true_positive`, `false_positive`, or
@@ -242,5 +248,4 @@ would still leave each of these checks without evidence of a broken requirement.
   owns the separate check for credentials with wildcard origins.
 
 These decisions cover only the ten rules in [#11](https://github.com/salasebas/web-doctor/issues/11)
-selected by #61. [#62](https://github.com/salasebas/web-doctor/issues/62) evaluates
-default rules on new applications.
+selected by #61. [Measured defaults](#measured-defaults) covers the rules that were on by default.

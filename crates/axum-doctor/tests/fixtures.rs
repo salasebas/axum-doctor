@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
+mod support;
+
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -8,9 +10,10 @@ use camino::{Utf8Path, Utf8PathBuf};
 use serde::Deserialize;
 
 const EXPECTATIONS_FILE: &str = "expected-diagnostics.json";
-const OFF_BY_DEFAULT: [&str; 9] = [
-    "AXD2001", "AXD2006", "AXD2007", "AXD2010", "AXD3001", "AXD3002", "AXD3004", "AXD3005",
-    "AXD9001",
+const OFF_BY_DEFAULT: [&str; 18] = [
+    "AXD1003", "AXD2001", "AXD2006", "AXD2007", "AXD2010", "AXD3001", "AXD3002", "AXD3003",
+    "AXD3004", "AXD3005", "AXD4003", "AXD6001", "AXD6002", "AXD7002", "AXD7003", "AXD8002",
+    "AXD9001", "AXD11003",
 ];
 
 #[test]
@@ -517,7 +520,7 @@ fn endpoint_checks_use_each_packages_route_coverage() -> Result<(), Box<dyn std:
         fs::write(package.join("src/lib.rs"), source)?;
     }
 
-    enable_opt_in_rules(temp.path())?;
+    support::enable_rules(temp.path(), &OFF_BY_DEFAULT)?;
     let report = run_check(&ScanOptions {
         manifest_path: Some(root.join("Cargo.toml")),
         workspace: true,
@@ -715,26 +718,6 @@ fn built_in_rules() -> Result<Vec<RuleCatalogEntry>, Box<dyn std::error::Error>>
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 
-fn enable_opt_in_rules(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let path = root.join("axum-doctor.toml");
-    let mut config = if path.is_file() {
-        toml::from_str::<toml::Table>(&fs::read_to_string(&path)?)?
-    } else {
-        toml::Table::new()
-    };
-    let rules = config
-        .entry("rules")
-        .or_insert_with(|| toml::Table::new().into())
-        .as_table_mut()
-        .ok_or("rules should be a table")?;
-    for id in OFF_BY_DEFAULT {
-        rules
-            .entry(id)
-            .or_insert_with(|| BTreeMap::from([("enabled", true)]).into());
-    }
-    Ok(fs::write(path, toml::to_string(&config)?)?)
-}
-
 fn run_fixture_case(case: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let name = case
         .file_name()
@@ -759,7 +742,7 @@ fn run_fixture_case(case: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let temp_dir = tempfile::tempdir()?;
     let runtime_case = temp_dir.path().join(name);
     copy_dir(case, &runtime_case)?;
-    enable_opt_in_rules(&runtime_case)?;
+    support::enable_rules(&runtime_case, &OFF_BY_DEFAULT)?;
 
     let fixture_root = utf8_path(&runtime_case)?;
     let report = run_check(&ScanOptions {

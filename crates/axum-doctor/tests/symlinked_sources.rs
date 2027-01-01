@@ -47,6 +47,10 @@ impl Project {
              [workspace]\nmembers = ['axum']\n\
              [dependencies]\naxum = { path = 'axum' }\n",
         )?;
+        project.write(
+            "axum-doctor.toml",
+            "[rules]\nAXD3003.enabled = true\nAXD8002.enabled = true\n",
+        )?;
         for (path, text) in files {
             project.write(path, text)?;
         }
