@@ -59,6 +59,12 @@ pub(super) struct BlockScope {
     pub(super) variables: BTreeSet<String>,
 }
 
+impl BlockScope {
+    pub(super) fn binds_value(&self, name: &str) -> bool {
+        self.variables.contains(name) || self.values.contains(name)
+    }
+}
+
 impl<'ast> Visit<'ast> for BlockScope {
     fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
         self.variables.insert(pat.ident.to_string());

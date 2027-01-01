@@ -4,6 +4,7 @@ mod materialize;
 mod model;
 mod names;
 mod paths;
+mod served;
 mod symbols;
 
 use std::collections::BTreeSet;
