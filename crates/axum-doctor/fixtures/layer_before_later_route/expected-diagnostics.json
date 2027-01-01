@@ -6,7 +6,7 @@
       "severity": "warn",
       "file_suffix": "src/main.rs",
       "line": 7,
-      "message_contains": "layer is applied before a later route"
+      "message_contains": "layer skips routes added later"
     }
   ],
   "allow_extra_diagnostics": true

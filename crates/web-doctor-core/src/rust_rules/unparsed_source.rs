@@ -12,8 +12,9 @@ pub const fn spec(id: &'static str) -> RuleMetadataSpec {
         severity: Severity::Error,
         confidence: Confidence::High,
         tags: &["project", "syntax"],
-        explanation: "Reports source files that could not be parsed, so checks that read their syntax had to skip them.",
-        remediation: "Fix the syntax error. If the file is valid Rust that the parser does not support, exclude it or lower this rule's severity.",
+        explanation: "Reports files that syntax checks skipped after a parse error.",
+        remediation:
+            "Fix the syntax error. For valid Rust, exclude the file or lower this rule's severity.",
     }
 }
 
@@ -44,10 +45,10 @@ pub fn check<M>(metadata: &RuleMetadata<M>, file: Source<'_>, error: &syn::Error
         .package(file.package)
         .span(span(file, error))
         .message(format!(
-            "Checks that read syntax skipped this file because it could not be parsed: {error}."
+            "Syntax checks skipped this file after a parse error: {error}."
         ))
         .evidence("parse_error", error.to_string())
-        .help("Run `cargo check` to see whether the compiler also rejects this file, and fix the error if it does.")
+        .help("Run `cargo check` and fix any syntax errors it reports.")
         .help(format!(
             "If the file is valid, exclude it from the scan or set {} to `warn` or `off`.",
             metadata.id

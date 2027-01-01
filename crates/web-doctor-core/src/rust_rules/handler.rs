@@ -35,7 +35,7 @@ impl HandlerRule {
                 confidence: Confidence::High,
                 tags: &["database", "sqlx"],
                 explanation: "Reports database pool construction inside route handlers.",
-                remediation: "Construct database pools during application startup and inject shared state into handlers.",
+                remediation: "Create the pool at startup and share it across handlers.",
             },
             Self::HttpClient => RuleMetadataSpec {
                 id,
@@ -45,7 +45,7 @@ impl HandlerRule {
                 confidence: Confidence::High,
                 tags: &["http-client", "reqwest"],
                 explanation: "Reports reqwest Client construction inside route handlers.",
-                remediation: "Construct and reuse reqwest clients during application startup or shared state initialization.",
+                remediation: "Create the reqwest client at startup and share it across handlers.",
             },
             Self::Unwrap => RuleMetadataSpec {
                 id,
@@ -55,7 +55,7 @@ impl HandlerRule {
                 confidence: Confidence::High,
                 tags: &["errors"],
                 explanation: "Reports unwrap or expect calls inside route handlers.",
-                remediation: "Return structured errors from handlers instead of panicking on unwrap or expect.",
+                remediation: "Handle the failure or return a structured error.",
             },
             Self::Placeholder => RuleMetadataSpec {
                 id,
@@ -65,7 +65,7 @@ impl HandlerRule {
                 confidence: Confidence::High,
                 tags: &["errors"],
                 explanation: "Reports todo or unimplemented macros inside route handlers.",
-                remediation: "Replace placeholders with implemented behavior before exposing the route.",
+                remediation: "Implement the handler before exposing the route.",
             },
             Self::Panic => RuleMetadataSpec {
                 id,
@@ -75,7 +75,7 @@ impl HandlerRule {
                 confidence: Confidence::High,
                 tags: &["errors"],
                 explanation: "Reports panic calls inside route handlers.",
-                remediation: "Return typed errors or fallback responses instead of panicking in request paths.",
+                remediation: "Return a typed error or a fallback response.",
             },
             Self::Environment => RuleMetadataSpec {
                 id,
@@ -85,8 +85,7 @@ impl HandlerRule {
                 confidence: Confidence::High,
                 tags: &["config"],
                 explanation: "Reports environment variable reads inside route handlers.",
-                remediation:
-                    "Read environment configuration at startup and pass typed config into handlers.",
+                remediation: "Read the environment at startup and pass typed settings to handlers.",
             },
         }
     }

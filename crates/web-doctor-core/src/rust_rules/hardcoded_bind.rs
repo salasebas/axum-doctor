@@ -10,8 +10,8 @@ pub const fn spec(id: &'static str) -> RuleMetadataSpec {
         severity: Severity::Warn,
         confidence: Confidence::High,
         tags: &["runtime", "config"],
-        explanation: "Reports source-level bind addresses or ports that look hardcoded.",
-        remediation: "Load bind host and port from configuration or environment instead of hardcoding deployment values.",
+        explanation: "Reports potentially hardcoded bind addresses or ports.",
+        remediation: "Read the host and port from configuration or environment variables.",
     }
 }
 
@@ -43,7 +43,7 @@ pub fn check<M>(metadata: &RuleMetadata<M>, file: Source<'_>) -> Vec<Diagnostic>
                 .span(crate::SourceSpan::new(file.path, line, column))
                 .message("The server bind address or port appears to be hardcoded.")
                 .evidence("source", text.trim())
-                .help("Load bind host/port from typed configuration or environment at startup.")
+                .help("Read the host and port from configuration at startup.")
                 .fingerprint(format!(
                     "{}:{}:{}:{line}",
                     metadata.id, file.package, file.path

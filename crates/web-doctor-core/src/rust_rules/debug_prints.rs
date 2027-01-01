@@ -14,7 +14,8 @@ pub const fn spec(id: &'static str) -> RuleMetadataSpec {
         severity: Severity::Info,
         confidence: Confidence::High,
         tags: &["observability"],
-        explanation: "Reports println! or eprintln! calls in request handlers and server startup or shutdown code.",
+        explanation:
+            "Reports println! or eprintln! calls in handlers and at server startup or shutdown.",
         remediation: "Replace the print with a structured tracing event.",
     }
 }
@@ -38,7 +39,7 @@ pub fn check<M>(
         .map(|diagnostic| {
             diagnostic
                 .message("Server code logs with `println!` or `eprintln!`.")
-                .help("Use tracing macros so logs carry structured fields and respect runtime filters.")
+                .help("Use `tracing` macros for structured fields and runtime filtering.")
                 .build()
         })
         .collect()

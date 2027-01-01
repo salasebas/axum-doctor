@@ -14,8 +14,8 @@ pub const fn spec(id: &'static str) -> RuleMetadataSpec {
         severity: Severity::Error,
         confidence: Confidence::Medium,
         tags: &["config", "security", "secrets"],
-        explanation: "Reports hardcoded secret-like assignments without exposing literal secret values.",
-        remediation: "Move secrets to environment, a secret manager, or local-only ignored configuration files.",
+        explanation: "Reports possible hardcoded secrets without showing their values.",
+        remediation: "Use environment variables, a secret manager, or untracked local settings.",
     }
 }
 
@@ -33,16 +33,14 @@ pub fn check<M>(
                 .diagnostic_builder()
                 .package(file.package)
                 .span(crate::SourceSpan::new(file.path, line, column))
-                .message("A hardcoded secret-like value was detected.")
+                .message("This string looks like a hardcoded secret.")
                 .evidence(
                     "rule",
                     format!("{} hardcoded secret-like value", metadata.id),
                 )
                 .evidence(super::IDENTIFIER, assignment.identifier)
                 .evidence("value_class", "credential-shaped string")
-                .help(
-                    "Move secrets to environment/configuration and avoid committing secret values.",
-                )
+                .help("Load secrets from environment variables or a secret manager.")
                 .fingerprint(format!(
                     "{}:{}:{}:{line}:{column}",
                     metadata.id, file.package, file.path

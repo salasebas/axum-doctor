@@ -23,8 +23,8 @@ pub(super) fn check_env_inside_handler(
         context,
         metadata,
         HandlerRule::Environment,
-        "An environment variable is read inside an Axum handler.",
-        "Load configuration at startup and store typed config in AppState.",
+        "This handler reads environment variables while processing a request.",
+        "Read and validate the configuration at startup, then share it through Axum's `State` extractor.",
     )
 }
 

@@ -10,8 +10,8 @@ pub const fn spec(id: &'static str) -> RuleMetadataSpec {
         severity: Severity::Warn,
         confidence: Confidence::High,
         tags: &["project", "suppressions"],
-        explanation: "Reports inline suppression directives that did not match any diagnostic in the current run.",
-        remediation: "Remove stale suppressions or update them to match a current diagnostic intentionally.",
+        explanation: "Reports inline suppressions that matched no findings in this run.",
+        remediation: "Remove stale suppressions or correct the rule ID or scope.",
     }
 }
 
@@ -33,6 +33,6 @@ pub fn check<M>(metadata: &RuleMetadata<M>, suppression: &Suppression) -> Diagno
             "suppression",
             format!("unused ignore {}", suppression.rule_id),
         )
-        .help("Remove stale suppressions so future findings are not hidden accidentally.")
+        .help("Remove this suppression if it is no longer needed.")
         .build()
 }

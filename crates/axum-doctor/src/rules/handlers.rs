@@ -55,8 +55,8 @@ pub(super) fn check_pool_inside_handler(
         context,
         metadata,
         HandlerRule::DatabasePool,
-        "A database pool appears to be created inside an Axum handler.",
-        "Create pools once at startup and put them in AppState.",
+        "Creating a database pool per request prevents connection reuse.",
+        "Create the pool at startup and share it through Axum's `State` extractor.",
     )
 }
 
@@ -68,8 +68,8 @@ pub(super) fn check_reqwest_client_inside_handler(
         context,
         metadata,
         HandlerRule::HttpClient,
-        "A reqwest Client appears to be created inside an Axum handler.",
-        "Create one reqwest Client at startup and share it through AppState.",
+        "Each new `reqwest::Client` creates a separate connection pool.",
+        "Build the client at startup and share it through Axum's `State` extractor.",
     )
 }
 
@@ -98,8 +98,8 @@ pub(super) fn check_unwrap_inside_handler(
         context,
         metadata,
         HandlerRule::Unwrap,
-        "unwrap/expect was found inside an Axum handler.",
-        "Return a typed error that implements IntoResponse instead of panicking the request task.",
+        "`unwrap` and `expect` can panic on `None` or `Err`.",
+        "Handle the failure or return an error that implements `IntoResponse`.",
     )
 }
 
@@ -111,8 +111,8 @@ pub(super) fn check_todo_inside_handler(
         context,
         metadata,
         HandlerRule::Placeholder,
-        "todo!/unimplemented!() was found inside an Axum handler.",
-        "Replace placeholder code before shipping the route.",
+        "`todo!` and `unimplemented!` panic when a request reaches them.",
+        "Implement this branch or return `StatusCode::NOT_IMPLEMENTED`.",
     )
 }
 
@@ -124,7 +124,7 @@ pub(super) fn check_panic_inside_handler(
         context,
         metadata,
         HandlerRule::Panic,
-        "panic! was found inside an Axum handler.",
-        "Return a typed error response instead of panicking from request handling code.",
+        "`panic!` can end the request before the handler sends a response.",
+        "Return an error that implements `IntoResponse`.",
     )
 }

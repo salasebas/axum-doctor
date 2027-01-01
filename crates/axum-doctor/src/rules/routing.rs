@@ -21,8 +21,8 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 severity: Severity::Warn,
                 confidence: Confidence::Medium,
                 tags: &["router"],
-                explanation: "Reports routers without a fallback handler.",
-                remediation: "Register a fallback handler that returns a controlled 404 or error response.",
+                explanation: "The package defines routes but has no explicit fallback for unmatched paths.",
+                remediation: "Use `Router::fallback` to return a consistent 404 response.",
             },
             check_missing_fallback,
         ).opt_in(),
@@ -34,8 +34,8 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 severity: Severity::Error,
                 confidence: Confidence::High,
                 tags: &["router"],
-                explanation: "Reports duplicate routes by router, HTTP method, and canonical path.",
-                remediation: "Remove or rename duplicate route registrations so each method and canonical path is unique.",
+                explanation: "The same router registers an HTTP method and path more than once. Capture names do not distinguish routes.",
+                remediation: "Use one path spelling with distinct methods, or change a literal path segment.",
             },
             check_duplicate_routes,
         ),
@@ -47,8 +47,8 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 severity: Severity::Warn,
                 confidence: Confidence::High,
                 tags: &["router", "deployment"],
-                explanation: "Reports applications without an obvious health endpoint.",
-                remediation: "Add a health endpoint or configure the rule off when another health signal is used.",
+                explanation: "No route matches a health check path in `detect.health_paths`.",
+                remediation: "Add a liveness endpoint such as `/health` or list the existing path in `detect.health_paths`.",
             },
             check_missing_health,
         ).opt_in(),
@@ -60,8 +60,8 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 severity: Severity::Warn,
                 confidence: Confidence::Medium,
                 tags: &["router", "deployment"],
-                explanation: "Reports applications without an obvious readiness endpoint.",
-                remediation: "Add a readiness endpoint or configure the rule off when readiness is handled outside Axum.",
+                explanation: "No route matches a configured readiness path in a container or production-like profile.",
+                remediation: "Add a readiness endpoint such as `/ready` or list the existing path in `detect.readiness_paths`.",
             },
             check_missing_readiness,
         ).opt_in(),
@@ -73,8 +73,8 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 severity: Severity::Warn,
                 confidence: Confidence::High,
                 tags: &["router", "axum-0.8"],
-                explanation: "Reports legacy Axum path capture syntax when resolved dependencies include Axum 0.8 or newer.",
-                remediation: "Rewrite legacy :id and *path captures to Axum 0.8 brace syntax.",
+                explanation: "Axum 0.8 and later require braces around path captures.",
+                remediation: "Replace `:id` with `{id}` and `*path` with `{*path}`.",
             },
             check_legacy_route_syntax,
         ),
@@ -86,8 +86,8 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 severity: Severity::Warn,
                 confidence: Confidence::Medium,
                 tags: &["router", "middleware"],
-                explanation: "Reports router layers that are applied before later routes are registered.",
-                remediation: "Move route-specific layers after the routes they should wrap or apply middleware at the intended router scope.",
+                explanation: "`Router::layer` and `Router::route_layer` apply only to routes already registered.",
+                remediation: "Move the layer after the last route it should wrap.",
             },
             check_layer_before_later_routes,
         ).opt_in(),
@@ -99,8 +99,8 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 severity: Severity::Error,
                 confidence: Confidence::High,
                 tags: &["router", "middleware"],
-                explanation: "Reports route_layer calls on routers with no routes.",
-                remediation: "Call route_layer after at least one route is registered or use layer for router-wide middleware.",
+                explanation: "`Router::route_layer` panics when the router has no routes.",
+                remediation: "Register the routes before calling `route_layer`.",
             },
             check_route_layer_empty,
         ),
@@ -116,8 +116,8 @@ pub(super) fn security_rules() -> Vec<RuleDefinition> {
             severity: Severity::Warn,
             confidence: Confidence::Medium,
             tags: &["security", "auth"],
-            explanation: "Reports mutating routes without configured authentication markers.",
-            remediation: "Add a configured auth extractor or auth middleware to mutating routes.",
+            explanation: "A mutating route outside `detect.public_paths` has no recognized authentication extractor or middleware.",
+            remediation: "Add authentication. If this route already uses it, update `detect.auth_extractors` or `detect.auth_middleware`.",
         },
         check_mutating_route_without_auth,
     )
@@ -139,9 +139,9 @@ pub(super) fn check_missing_fallback(
         .map(|package| {
             base(metadata)
                 .package(package.name.clone())
-                .message("Routes were detected, but no Router::fallback handler was found.")
+                .message("This package defines routes without an explicit fallback.")
                 .evidence("route_index", "routes without .fallback(...)")
-                .help("Add a consistent 404 fallback, especially for JSON APIs.")
+                .help("Use `Router::fallback` to return a consistent 404 response for unmatched paths.")
                 .fingerprint(format!("AXD2001:{}:missing-fallback", package.name))
                 .build()
         })
@@ -198,7 +198,7 @@ pub(super) fn check_duplicate_routes(
                     .package(route.package.clone())
                     .span(route.span.clone())
                     .message(format!(
-                        "{} {} is defined {} times after route canonicalization.",
+                        "This router registers `{} {}` {} times. Capture names do not distinguish routes.",
                         route.method.as_str(),
                         route.canonical_path,
                         routes.len()
@@ -211,7 +211,7 @@ pub(super) fn check_duplicate_routes(
                             .collect::<Vec<_>>()
                             .join(", "),
                     )
-                    .help("Capture names do not make routes distinct. Keep one handler or change the static path/method.")
+                    .help("Use one path spelling with distinct methods, or change a literal path segment.")
                     .fingerprint(route_anchor(route))
                     .build(),
             )
@@ -233,9 +233,9 @@ pub(super) fn check_missing_health(
         .map(|package| {
             base(metadata)
                 .package(package.name.clone())
-                .message("No health endpoint was detected.")
+                .message("No route matches a configured health check path.")
                 .evidence("route_index", "missing /health or configured health path")
-                .help("Add a cheap liveness endpoint such as `/health` or configure detect.health_paths.")
+                .help("Add a liveness endpoint such as `/health` or list the existing path in `detect.health_paths`.")
                 .fingerprint(format!("AXD2006:{}:missing-health", package.name))
                 .build()
         })
@@ -261,9 +261,9 @@ pub(super) fn check_missing_readiness(
         .map(|package| {
             base(metadata)
                 .package(package.name.clone())
-                .message("No readiness endpoint was detected.")
+                .message("No route matches a configured readiness path.")
                 .evidence("route_index", "missing /ready or configured readiness path")
-                .help("Add a readiness endpoint that checks dependencies needed to serve traffic.")
+                .help("Add a readiness endpoint such as `/ready` or list the existing path in `detect.readiness_paths`.")
                 .fingerprint(format!("AXD2007:{}:missing-readiness", package.name))
                 .build()
         })
@@ -292,11 +292,11 @@ pub(super) fn check_legacy_route_syntax(
                 .package(route.package.clone())
                 .span(route.span.clone())
                 .message(format!(
-                    "Route `{}` uses Axum 0.7 capture syntax while the package depends on Axum >= 0.8.",
+                    "Route `{}` uses Axum 0.7 capture syntax with Axum 0.8 or later.",
                     route.path
                 ))
                 .evidence("route", route.path.clone())
-                .help("Use `{id}` and `{*path}` capture syntax or call `.without_v07_checks()` intentionally.")
+                .help("Replace `:id` with `{id}` and `*path` with `{*path}`. Use `.without_v07_checks()` only for literal prefixes.")
                 .fingerprint(route_anchor(route))
                 .build()
         })
@@ -327,11 +327,9 @@ pub(super) fn check_layer_before_later_routes(
                     base(metadata)
                         .package(package.name.clone())
                         .span(layer.span.clone())
-                        .message(
-                            "A layer is applied before a later route is added in the same chain.",
-                        )
+                        .message("This layer skips routes added later in the chain.")
                         .evidence("layer", layer.layer.clone())
-                        .help("Axum applies Router::layer/route_layer to routes that already exist. Move shared layers after all routes if the later route should receive them.")
+                        .help("Move the layer after the last route it should wrap.")
                         .fingerprint(format!(
                             "AXD2010:{}:{}:{}",
                             package.name, layer.span.file, layer.span.line
@@ -358,11 +356,9 @@ pub(super) fn check_layer_before_later_routes(
                     base(metadata)
                         .package(package.name.clone())
                         .span(layer.span.clone())
-                        .message(
-                            "A layer is applied before a later route is added in the same chain.",
-                        )
+                        .message("This layer skips routes added later in the chain.")
                         .evidence("layer", layer.layer.clone())
-                        .help("Axum applies Router::layer/route_layer to routes that already exist. Move shared layers after all routes if the later route should receive them.")
+                        .help("Move the layer after the last route it should wrap.")
                         .fingerprint(format!(
                             "AXD2010:{}:{}:{}",
                             package.name, layer.span.file, layer.span.line
@@ -399,9 +395,9 @@ pub(super) fn check_route_layer_empty(
                     base(metadata)
                         .package(package.name.clone())
                         .span(layer.span.clone())
-                        .message("route_layer appears before any route on this router.")
+                        .message("`route_layer` will panic because this router has no routes yet.")
                         .evidence("route_layer", layer.layer.clone())
-                        .help("Add routes before route_layer, or use Router::layer if you intend to wrap fallback behavior.")
+                        .help("Register the routes before calling `route_layer`.")
                         .fingerprint(format!(
                             "AXD2011:{}:{}:{}",
                             package.name, layer.span.file, layer.span.line
@@ -438,12 +434,12 @@ pub(super) fn check_mutating_route_without_auth(
                 .package(route.package.clone())
                 .span(route.span.clone())
                 .message(format!(
-                    "{} {} has no visible auth extractor or auth middleware marker.",
+                    "{} {} has no visible authentication extractor or middleware.",
                     route.method.as_str(),
                     route.path
                 ))
                 .evidence("route", format!("{} {}", route.method.as_str(), route.path))
-                .help("Add an auth extractor/layer or configure detect.auth_extractors/auth_middleware for your project.")
+                .help("Add authentication. If this route already uses it, update `detect.auth_extractors` or `detect.auth_middleware`.")
                 .fingerprint(route_anchor(route))
                 .build()
         })

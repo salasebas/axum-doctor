@@ -9,8 +9,8 @@ pub const fn spec(id: &'static str) -> RuleMetadataSpec {
         severity: Severity::Warn,
         confidence: Confidence::Medium,
         tags: &["project", "ci"],
-        explanation: "Reports application packages without a Cargo.lock file for reproducible builds.",
-        remediation: "Commit Cargo.lock for application packages so CI and deployments resolve the same dependency graph.",
+        explanation: "Reports binary packages whose workspace lacks Cargo.lock.",
+        remediation: "Commit Cargo.lock to pin dependency versions across builds.",
     }
 }
 
@@ -29,9 +29,9 @@ pub fn check<'a, M>(
             metadata
                 .diagnostic_builder()
                 .package(package)
-                .message("Application package has a binary target, but the workspace has no Cargo.lock.")
+                .message("This package builds a binary, but its workspace has no Cargo.lock.")
                 .evidence("workspace", "Cargo.lock missing")
-                .help("Commit Cargo.lock for deployable Rust applications so CI and production resolve the same dependency graph.")
+                .help("Commit Cargo.lock so CI and production use the same dependency versions.")
                 .fingerprint(format!("{}:{}:missing-lockfile", metadata.id, package))
                 .build()
         })

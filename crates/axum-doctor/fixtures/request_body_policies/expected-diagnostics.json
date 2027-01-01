@@ -17,7 +17,7 @@
       "severity": "info",
       "file_suffix": "src/lib.rs",
       "line": 22,
-      "message_contains": "could not be confirmed"
+      "message_contains": "Could not verify a request body limit"
     }
   ],
   "allow_extra_diagnostics": false

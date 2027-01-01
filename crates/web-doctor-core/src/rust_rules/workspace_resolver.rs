@@ -23,7 +23,7 @@ pub fn check<M>(metadata: &RuleMetadata<M>, resolver: Option<&str>) -> Vec<Diagn
         .diagnostic_builder()
         .message("Workspace manifest does not set an explicit resolver.")
         .evidence("Cargo.toml", "workspace.resolver missing")
-        .help("Set `[workspace] resolver = \"2\"` to make feature resolution explicit.")
+        .help("Set `resolver = \"2\"` under `[workspace]` in Cargo.toml.")
         .fingerprint(format!("{}:workspace:resolver-missing", metadata.id))
         .build()]
 }

@@ -10,7 +10,7 @@ pub fn check_path_segment(segment: &str) -> Option<Diagnostic> {
     let help = if segment.trim_matches('/').is_empty() {
         "Use `warp::path::end()` to match the end of a path."
     } else if segment.contains('/') {
-        "Remove surrounding slashes and combine one `warp::path` filter per segment with `.and()`."
+        "Remove surrounding slashes. Join one `warp::path` per segment with `.and()`."
     } else {
         return None;
     };
@@ -24,7 +24,7 @@ pub fn check_path_segment(segment: &str) -> Option<Diagnostic> {
         )
         .confidence(Confidence::High)
         .message(format!(
-            "`warp::path({segment:?})` panics because it requires one nonempty segment without slashes."
+            "`warp::path({segment:?})` panics. Pass one nonempty segment without slashes."
         ))
         .help(help)
         .docs_url("https://docs.rs/warp/latest/warp/filters/path/fn.path.html")

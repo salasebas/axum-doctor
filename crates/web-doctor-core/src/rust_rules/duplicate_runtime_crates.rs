@@ -11,10 +11,8 @@ pub const fn spec(id: &'static str) -> RuleMetadataSpec {
         severity: Severity::Warn,
         confidence: Confidence::High,
         tags: &["dependencies"],
-        explanation:
-            "Reports duplicate core runtime crates that can indicate dependency hygiene issues.",
-        remediation:
-            "Align runtime crate versions or remove duplicate direct dependencies where possible.",
+        explanation: "Reports core runtime crates with multiple major versions.",
+        remediation: "Align major versions or remove duplicate direct dependencies.",
     }
 }
 
@@ -38,7 +36,7 @@ pub fn check<'a, M>(
                         versions.iter().cloned().collect::<Vec<_>>().join(", ")
                     ))
                     .evidence("cargo_metadata", format!("{crate_name}: {versions:?}"))
-                    .help("Review duplicate core runtime crates. cargo-deny can enforce broader dependency policy.")
+                    .help("Use `cargo tree -d` to see which dependencies pull in each version.")
                     .fingerprint(format!("{}:{crate_name}:multiple-majors", metadata.id))
                     .build()
             })
