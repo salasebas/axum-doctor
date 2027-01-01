@@ -6,7 +6,7 @@
       "severity": "error",
       "file_suffix": "src/main.rs",
       "line": 6,
-      "message_contains": "route_layer appears before any route"
+      "message_contains": "`route_layer` will panic"
     }
   ],
   "allow_extra_diagnostics": true

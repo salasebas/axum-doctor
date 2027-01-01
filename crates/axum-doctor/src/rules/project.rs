@@ -18,15 +18,13 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 severity: Severity::Info,
                 confidence: Confidence::High,
                 tags: &["project"],
-                explanation: "Reports selected Rust workspaces where no package has a direct Axum dependency.",
-                remediation: "Select the intended Axum package or add the direct axum dependency to the application package.",
+                explanation: "Reports workspaces where no member depends directly on `axum`.",
+                remediation:
+                    "Check the workspace path and the app's `axum` dependency in `Cargo.toml`.",
             },
             check_no_axum,
         ),
-        workspace_rule(
-            missing_lockfile::spec("AXD0003"),
-            check_missing_lockfile,
-        ),
+        workspace_rule(missing_lockfile::spec("AXD0003"), check_missing_lockfile),
         workspace_rule(
             suppression_missing_reason::spec("AXD0006"),
             check_suppression_missing_reason,
@@ -41,9 +39,12 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
 pub(super) fn check_no_axum(context: &RuleContext<'_>, metadata: &RuleMetadata) -> Vec<Diagnostic> {
     if context.project.workspace.axum_packages().is_empty() {
         vec![base(metadata)
-            .message("Found a Rust workspace, but no workspace package has a direct dependency on `axum`.")
-            .evidence("cargo_metadata", "no direct `axum` dependency in workspace packages")
-            .help("Add `axum` to the application package or pass `--package <name>` if the app package was not selected.")
+            .message("No workspace member depends directly on `axum`.")
+            .evidence(
+                "cargo_metadata",
+                "no direct `axum` dependency in workspace packages",
+            )
+            .help(metadata.remediation)
             .fingerprint("AXD0001:workspace:no-axum")
             .build()]
     } else {

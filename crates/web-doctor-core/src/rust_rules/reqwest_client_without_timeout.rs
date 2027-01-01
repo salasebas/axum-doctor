@@ -23,8 +23,8 @@ pub const fn spec(id: &'static str) -> RuleMetadataSpec {
         severity: Severity::Warn,
         confidence: Confidence::Medium,
         tags: &["http-client", "reqwest"],
-        explanation: "Reports async reqwest clients built without a visible total timeout. Individual requests can still set their own deadline.",
-        remediation: "Set ClientBuilder::timeout, or set RequestBuilder::timeout on every request the client sends.",
+        explanation: "Reports async `reqwest` clients built without a visible total timeout.",
+        remediation: "Set `ClientBuilder::timeout` for the client or `RequestBuilder::timeout` for each request.",
     }
 }
 
@@ -48,13 +48,13 @@ pub fn check<M>(
                 .diagnostic_builder()
                 .package(file.package)
                 .span(SourceSpan::new(file.path, line, column))
-                .message("This reqwest client is built without a visible total timeout.")
+                .message("This `reqwest` client is built without a visible total timeout.")
                 .evidence(super::CONSTRUCTOR, client.constructor);
             if let Some(identifier) = client.identifier {
                 diagnostic = diagnostic.evidence(super::IDENTIFIER, identifier);
             }
             diagnostic
-                .help("Set ClientBuilder::timeout, or set RequestBuilder::timeout on every request. Connect and read timeouts do not limit the whole request.")
+                .help(metadata.remediation)
                 .fingerprint(format!(
                     "{}:{}:{}:{line}:{column}",
                     metadata.id, file.package, file.path

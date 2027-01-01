@@ -9,12 +9,12 @@
     {
       "id": "AXD2003",
       "severity": "error",
-      "message_contains": "defined 2 times"
+      "message_contains": "registers `GET /users/{}` 2 times"
     },
     {
       "id": "AXD6001",
       "severity": "error",
-      "message_contains": "reqwest Client"
+      "message_contains": "reqwest::Client"
     },
     {
       "id": "AXD7002",

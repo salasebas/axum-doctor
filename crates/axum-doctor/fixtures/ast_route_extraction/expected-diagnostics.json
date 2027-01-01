@@ -5,7 +5,7 @@
       "id": "AXD6001",
       "severity": "error",
       "file_suffix": "src/main.rs",
-      "message_contains": "reqwest Client"
+      "message_contains": "reqwest::Client"
     }
   ],
   "absent": [

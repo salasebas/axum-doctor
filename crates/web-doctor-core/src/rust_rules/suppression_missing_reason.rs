@@ -10,8 +10,8 @@ pub const fn spec(id: &'static str) -> RuleMetadataSpec {
         severity: Severity::Info,
         confidence: Confidence::High,
         tags: &["project", "suppressions"],
-        explanation: "Reports inline suppression directives that omit the configured reason field.",
-        remediation: "Add reason=\"...\" to each suppression directive that is meant to remain.",
+        explanation: "Reports inline suppressions missing a required reason.",
+        remediation: "Add reason=\"...\" to each suppression you keep.",
     }
 }
 
@@ -40,7 +40,7 @@ pub fn check<M>(
                     suppression.rule_id
                 ))
                 .evidence("suppression", format!("ignore {}", suppression.rule_id))
-                .help("Add `reason=\"...\"` to explain why the suppression is intentional.")
+                .help("Add `reason=\"...\"` to explain the suppression.")
                 .fingerprint(format!(
                     "{}:{}:{}",
                     metadata.id, suppression.file, suppression.start_line

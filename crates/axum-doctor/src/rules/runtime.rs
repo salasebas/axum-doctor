@@ -13,8 +13,8 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 severity: Severity::Warn,
                 confidence: Confidence::High,
                 tags: &["runtime", "shutdown"],
-                explanation: "Reports axum::serve calls that do not appear to use graceful shutdown.",
-                remediation: "Add graceful shutdown handling to axum::serve so in-flight requests can finish during termination.",
+                explanation: "Without graceful shutdown, stopping the server can interrupt requests in progress.",
+                remediation: "Pass a shutdown future to `.with_graceful_shutdown(...)` before awaiting `axum::serve`.",
             },
             check_missing_graceful_shutdown,
         )
@@ -35,8 +35,8 @@ pub(super) fn check_missing_graceful_shutdown(
                 base(metadata)
                     .package(file.package.clone())
                     .range(source_range(file, call.span))
-                    .message("axum::serve is used without `.with_graceful_shutdown(...)`.")
-                    .help("Add a shutdown future that handles Ctrl+C and SIGTERM before awaiting the server.")
+                    .message("This `axum::serve` call has no visible shutdown signal.")
+                    .help("Call `.with_graceful_shutdown(...)` with a future that resolves on Ctrl+C or SIGTERM.")
                     .evidence("source_call", "axum::serve")
                     .build()
             })

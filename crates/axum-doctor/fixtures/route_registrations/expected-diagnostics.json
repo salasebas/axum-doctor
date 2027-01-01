@@ -5,7 +5,7 @@
       "id": "AXD2003",
       "severity": "error",
       "line": 15,
-      "message_contains": "GET /v1//users/{}/ is defined 2 times"
+      "message_contains": "registers `GET /v1//users/{}/` 2 times"
     },
     { "id": "AXD2006" },
     { "id": "AXD2010", "severity": "warn", "line": 27 },

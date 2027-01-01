@@ -12,8 +12,8 @@ pub const fn spec(id: &'static str) -> RuleMetadataSpec {
         severity: Severity::Warn,
         confidence: Confidence::High,
         tags: &["deployment", "docker"],
-        explanation: "Reports Dockerfiles that run or build debug artifacts.",
-        remediation: "Build and run release artifacts in Docker images intended for deployment.",
+        explanation: "Reports Dockerfiles that build debug artifacts.",
+        remediation: "Build production images with `cargo build --release`.",
     }
 }
 
@@ -39,7 +39,7 @@ pub fn check<M>(metadata: &RuleMetadata<M>, path: &Utf8Path, text: &str) -> Vec<
                 .span(SourceSpan::new(path, line_number, 1))
                 .message("Dockerfile appears to run a debug cargo build.")
                 .evidence("dockerfile", line.text.trim())
-                .help("Use `cargo build --release` or another optimized production build path.")
+                .help("Use `cargo build --release` or another optimized profile.")
                 .fingerprint(format!("{}:{path}:{line_number}", metadata.id))
                 .build()
         })

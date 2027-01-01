@@ -5,27 +5,27 @@
       "id": "AXD1003",
       "severity": "warn",
       "file_suffix": "src/main.rs",
-      "message_contains": "without `.with_graceful_shutdown"
+      "message_contains": "`axum::serve` call has no visible shutdown signal"
     },
     {
       "id": "AXD2001",
       "severity": "warn",
-      "message_contains": "no Router::fallback"
+      "message_contains": "No `Router::fallback` call"
     },
     {
       "id": "AXD2006",
       "severity": "warn",
-      "message_contains": "No health endpoint"
+      "message_contains": "No route matches a configured health check path"
     },
     {
       "id": "AXD2007",
       "severity": "warn",
-      "message_contains": "No readiness endpoint"
+      "message_contains": "No route matches a configured readiness path"
     },
     {
       "id": "AXD3001",
       "severity": "warn",
-      "message_contains": "No TraceLayer"
+      "message_contains": "no reference to `TraceLayer`"
     },
     {
       "id": "AXD3002",
@@ -65,13 +65,13 @@
       "id": "AXD8002",
       "severity": "warn",
       "file_suffix": "src/main.rs",
-      "message_contains": "unwrap/expect"
+      "message_contains": "`unwrap` and `expect`"
     },
     {
       "id": "AXD8003",
       "severity": "error",
       "file_suffix": "src/main.rs",
-      "message_contains": "todo!/unimplemented"
+      "message_contains": "`todo!` and `unimplemented!`"
     },
     {
       "id": "AXD8004",

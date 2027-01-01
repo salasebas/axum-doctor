@@ -29,7 +29,7 @@ pub fn check<M>(metadata: &RuleMetadata<M>, path: &Utf8Path, text: &str) -> Vec<
                 .span(SourceSpan::new(path, line_number, 1))
                 .message("Dockerfile base image uses the `latest` tag.")
                 .evidence("dockerfile", line.trim())
-                .help("Pin base images to a specific version or digest for reproducible builds.")
+                .help("Pin the base image to a version or digest.")
                 .fingerprint(format!("{}:{path}:{line_number}", metadata.id))
                 .build()
         })

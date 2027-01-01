@@ -17,7 +17,7 @@
       "severity": "info",
       "file_suffix": "src/public.rs",
       "line": 11,
-      "message_contains": "could not be confirmed"
+      "message_contains": "Could not verify a request timeout"
     }
   ],
   "allow_extra_diagnostics": false

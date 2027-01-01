@@ -6,7 +6,7 @@
       "severity": "error",
       "file_suffix": "src/main.rs",
       "line": 5,
-      "message_contains": "defined 2 times"
+      "message_contains": "registers `GET /users/{}` 2 times"
     }
   ],
   "allow_extra_diagnostics": true

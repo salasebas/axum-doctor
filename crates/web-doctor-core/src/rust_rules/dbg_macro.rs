@@ -26,8 +26,8 @@ pub fn check<M>(
     macro_calls::diagnostics(metadata, file, calls)
         .map(|diagnostic| {
             diagnostic
-                .message("`dbg!` was found in production code.")
-                .help("Remove temporary debugging, or use a tracing event for data you need in production.")
+                .message("`dbg!` prints to stderr even in release builds.")
+                .help("Remove `dbg!` or replace it with a tracing event.")
                 .build()
         })
         .collect()

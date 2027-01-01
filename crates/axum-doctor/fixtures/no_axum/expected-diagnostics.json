@@ -4,7 +4,7 @@
     {
       "id": "AXD0001",
       "severity": "info",
-      "message_contains": "no workspace package has a direct dependency on `axum`"
+      "message_contains": "No workspace member depends directly on `axum`"
     }
   ],
   "allow_extra_diagnostics": true
