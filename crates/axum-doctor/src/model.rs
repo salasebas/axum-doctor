@@ -188,6 +188,7 @@ pub struct SourceFile {
     pub(crate) real_module_path: Vec<String>,
     pub(crate) diagnostic_scopes: OnceCell<Vec<DiagnosticScope>>,
     pub(crate) server_ranges: Vec<Range<LineColumn>>,
+    pub(crate) serve_calls: Vec<crate::source_index::ServeCall>,
     pub overlay_version: Option<String>,
     pub content_hash: String,
 }

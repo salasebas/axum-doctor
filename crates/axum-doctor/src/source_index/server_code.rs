@@ -8,6 +8,7 @@ use syn::{Block, Expr, ExprCall, ExprMethodCall, Ident, ItemFn, ItemMod, Stmt};
 use web_doctor_core::rust_rules::TestCode;
 
 use super::production_args;
+use super::serve_calls::{is_serve_call, is_serve_import};
 use crate::model::UseImport;
 
 pub(super) fn server_ranges(
@@ -25,9 +26,7 @@ pub(super) fn server_ranges(
         module_path: module_path.to_vec(),
         serve_imports: uses
             .iter()
-            .filter(|import| {
-                !import.test_only && !import.type_only && import.target == ["axum", "serve"]
-            })
+            .filter(|import| !import.test_only && !import.type_only && is_serve_import(import))
             .collect(),
         shutdown_functions: BTreeSet::new(),
         functions: Vec::new(),
@@ -148,17 +147,7 @@ impl<'ast> Visit<'ast> for ServeCall<'_> {
         if self.test_code.contains(call.paren_token.span.open()) {
             return;
         }
-        if let Expr::Path(function) = call.func.as_ref() {
-            let segments = &function.path.segments;
-            self.found |= match function.path.get_ident() {
-                Some(name) => self.aliases.contains(name.to_string().as_str()),
-                None => {
-                    segments.len() == 2
-                        && segments[0].ident == "axum"
-                        && segments[1].ident == "serve"
-                }
-            };
-        }
+        self.found |= is_serve_call(call, |name| self.aliases.contains(name));
         syn::visit::visit_expr_call(self, call);
     }
 

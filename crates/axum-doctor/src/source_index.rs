@@ -2,6 +2,7 @@ mod facts;
 mod overlay;
 mod production;
 mod scopes;
+mod serve_calls;
 mod server_code;
 mod suppressions;
 mod walk;
@@ -11,7 +12,9 @@ use crate::model::{FileOverlay, SourceIndex, WorkspaceInfo};
 use crate::DoctorResult;
 
 pub(crate) use self::facts::{function_start, imports_of};
-pub(crate) use self::production::production_args;
+pub(crate) use self::production::{binding_name, call_span, production_args, ungrouped_expression};
+
+pub(crate) use self::serve_calls::ServeCall;
 
 use self::overlay::SourceBoundary;
 use self::walk::scan_package;

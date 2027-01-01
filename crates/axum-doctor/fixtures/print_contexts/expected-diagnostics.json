@@ -1,6 +1,7 @@
 {
   "version": 1,
   "expect": [
+    { "id": "AXD1003", "severity": "warn", "file_suffix": "src/main.rs", "line": 95 },
     { "id": "AXD4003", "severity": "info", "file_suffix": "src/main.rs", "line": 29 },
     { "id": "AXD4003", "severity": "info", "file_suffix": "src/main.rs", "line": 34 },
     { "id": "AXD4003", "severity": "info", "file_suffix": "src/main.rs", "line": 41 },

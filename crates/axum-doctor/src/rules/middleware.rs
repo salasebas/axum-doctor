@@ -3,9 +3,9 @@ use std::collections::BTreeSet;
 use crate::model::{Category, Confidence, Diagnostic, Severity};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
+use super::cors::cors_policies;
 use super::helpers::{
-    active_cors_credentials_wildcard, base, find_lines, missing_package_pattern, package,
-    source_file_scan_rule, RuleSpec,
+    base, missing_package_pattern, package, source_file_scan_rule, source_range, RuleSpec,
 };
 use super::inbound::{Coverage, Service, Wait};
 
@@ -286,29 +286,25 @@ pub(super) fn check_permissive_cors(
     if !context.config.profile.is_production_like() {
         return Vec::new();
     }
-    find_lines(context, |line| {
-        line.contains("CorsLayer::permissive()")
-            || line.contains("allow_origin(Any)")
-            || line.contains("allow_methods(Any)")
-            || line.contains("allow_headers(Any)")
-    })
-    .into_iter()
-    .map(|(file, line, text)| {
-        base(metadata)
-            .package(file.package.clone())
-            .span(file.span_at(line, 1))
-            .message("A permissive CORS policy was detected in a production-like profile.")
-            .evidence("source", text.trim())
-            .help(
-                "Configure explicit allowed origins, methods and headers for browser-facing APIs.",
-            )
-            .fingerprint(format!(
-                "AXD3005:{}:{}:{line}",
-                file.package, file.relative_path
-            ))
-            .build()
-    })
-    .collect()
+    context
+        .project
+        .source_index
+        .production_files()
+        .flat_map(|file| {
+            cors_policies(file)
+                .into_iter()
+                .filter(|policy| policy.is_permissive())
+                .map(|policy| {
+                    base(metadata)
+                        .package(file.package.clone())
+                        .range(source_range(file, policy.expression))
+                        .message("A permissive CORS policy was detected in a production-like profile.")
+                        .help("Configure explicit allowed origins, methods and headers for browser-facing APIs.")
+                        .evidence("source", policy.constructor)
+                        .build()
+                })
+        })
+        .collect()
 }
 
 pub(super) fn check_cors_credentials_wildcard(
@@ -320,7 +316,13 @@ pub(super) fn check_cors_credentials_wildcard(
         .source_index
         .production_files()
         .filter_map(|file| {
-            active_cors_credentials_wildcard(file).map(|range| (file, range))
+            let credentials = cors_policies(file)
+                .into_iter()
+                .filter_map(|policy| policy.wildcard_credentials())
+                .min_by_key(|span| span.start())?;
+            let mut range = source_range(file, credentials);
+            range.fact = Some("allow_credentials(true)".to_string());
+            Some((file, range))
         })
         .map(|(file, range)| {
             base(metadata)

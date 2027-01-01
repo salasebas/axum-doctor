@@ -23,6 +23,28 @@ pub(crate) fn production_args<'a>(
     args.iter().filter(|arg| !tests.contains(arg.span()))
 }
 
+pub(crate) fn ungrouped_expression(expression: &Expr) -> &Expr {
+    match expression {
+        Expr::Group(group) => ungrouped_expression(&group.expr),
+        Expr::Paren(paren) => ungrouped_expression(&paren.expr),
+        _ => expression,
+    }
+}
+
+pub(crate) fn binding_name(pattern: &syn::Pat) -> Option<&syn::Ident> {
+    match pattern {
+        syn::Pat::Ident(pattern) => Some(&pattern.ident),
+        syn::Pat::Type(pattern) => binding_name(&pattern.pat),
+        syn::Pat::Paren(pattern) => binding_name(&pattern.pat),
+        _ => None,
+    }
+}
+
+pub(crate) fn call_span(call: &syn::ExprCall) -> Span {
+    let start = call.func.span();
+    start.join(call.paren_token.span.close()).unwrap_or(start)
+}
+
 pub(super) fn source_views(
     package: &PackageInfo,
     sources: &Sources,

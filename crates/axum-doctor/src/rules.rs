@@ -1,4 +1,5 @@
 mod config;
+mod cors;
 mod deployment;
 mod handlers;
 mod helpers;
