@@ -14,6 +14,10 @@ fn scan_nested_parentheses(depth: usize) -> TestResult {
         &manifest,
         "[package]\nname = 'app'\nversion = '0.1.0'\nedition = '2021'\n[workspace]\n",
     )?;
+    fs::write(
+        project.path().join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )?;
     fs::create_dir(project.path().join("src"))?;
     let (open, close) = ("(".repeat(depth), ")".repeat(depth));
     fs::write(
