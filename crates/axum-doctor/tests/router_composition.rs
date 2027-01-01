@@ -85,6 +85,7 @@ fn calls_that_cannot_be_followed_stay_unresolved() -> TestResult {
                 let mut router = Router::new().route("/late", get(show));
                 if flag { return Router::new().route("/early", get(show)); }
                 if flag { router = router.typed_get(show); }
+                let router = { if flag { return alternate(); } router };
                 router
             }
             pub fn first() -> Router { Router::new().merge(second()) }
@@ -105,6 +106,7 @@ fn calls_that_cannot_be_followed_stay_unresolved() -> TestResult {
             "first()",
             "typed_get(show)",
             r#"Router::new().route("/early", get(show))"#,
+            "alternate()",
             "items::missing()",
             "items::with_layer(Router::new())",
         ]
@@ -164,6 +166,22 @@ fn clones_are_separate_only_when_they_differ() -> TestResult {
             "unused plain clone",
             r#"let copy = public.clone(); Router::new().nest("/a", public).layer(auth())"#,
             &["/a/x [auth()]"],
+        ),
+        (
+            "unused clone of an unused original",
+            "let _backup = public.clone();",
+            &["/x []"],
+        ),
+        (
+            "unused clone beside a mounted clone",
+            r#"let _backup = public.clone(); Router::new().nest("/a", public.clone())"#,
+            &["/a/x []"],
+        ),
+        (
+            "state with the name of the router",
+            r#"let api = Router::new().route("/y", get(show)).with_state(api);
+            Router::new().nest("/a", api.clone()).merge(public)"#,
+            &["/a/y []", "/x []"],
         ),
         (
             "original also cloned in test code",
@@ -251,17 +269,18 @@ fn a_router_from_a_workspace_crate_reports_from_its_own_package() -> TestResult 
 #[test]
 fn servers_sharing_a_crate_are_checked_separately() -> TestResult {
     let api = r#"use axum::{routing::get, Router};
-        pub fn router() -> Router { Router::new().route("/items", get(show)) }"#;
+        fn probes() -> Router {
+            Router::new().route("/health", get(show)).route("/ready", get(show))
+        }
+        pub fn router() -> Router { Router::new().route("/items", get(show)).merge(probes()) }"#;
     let healthy = r#"use axum::{routing::get, Router};
         fn app() -> Router {
             Router::new()
-                .route("/health", get(show))
-                .route("/ready", get(show))
                 .merge(api::router())
                 .fallback(show)
         }"#;
     let bare = r#"use axum::{routing::get, Router};
-        fn app() -> Router { Router::new().route("/", get(show)).merge(api::router()) }"#;
+        fn app() -> Router { Router::new().route("/", get(show)).nest("/api", api::router()) }"#;
     let bare_manifest = WORKSPACE[2].1.replace("\"server\"", "\"bare\"");
     let (_temp, options) = project(&[
         (

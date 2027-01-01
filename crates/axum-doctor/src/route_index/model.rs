@@ -30,7 +30,7 @@ pub(super) struct FileId(pub(super) usize);
 pub(super) struct RouterSummary {
     pub(super) id: String,
     pub(super) origin: String,
-    pub(super) is_plain_clone: bool,
+    pub(super) plain_clone_of: Option<String>,
     pub(super) file: FileId,
     pub(super) label: Option<String>,
     pub(super) span: SourceSpan,

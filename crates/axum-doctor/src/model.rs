@@ -455,12 +455,16 @@ impl RouteIndex {
     pub(crate) fn package_missing_endpoint(&self, package: &str, paths: &[String]) -> bool {
         self.package_routes(package).next().is_some()
             && !self.package_has_unresolved_routes(package)
-            && self.package_trees(package).iter().flatten().all(|router| {
-                router.unresolved_references.is_empty()
-                    && !router
-                        .routes
+            && self.package_trees(package).iter().all(|tree| {
+                let lists_endpoint = tree.first().is_some_and(|root| {
+                    root.routes
                         .iter()
                         .any(|node| paths.contains(&node.route.path))
+                });
+                !lists_endpoint
+                    && tree
+                        .iter()
+                        .all(|router| router.unresolved_references.is_empty())
             })
     }
 

@@ -11,7 +11,7 @@ use crate::model::{
 };
 use crate::source_index::{function_start, production_args};
 
-use super::bindings::{count_uses, FollowedUses, UnfollowedCode};
+use super::bindings::{binding_uses, BindingFlow, UnfollowedCode};
 use super::materialize::TopologyMaterializer;
 use super::model::{
     ExtractedTopology, FallbackCall, FileId, FunctionSymbolKey, HandlerReference, LayerCall,
@@ -148,7 +148,7 @@ impl<'a> RouteCollector<'a> {
             scope: Scope::new(file, module_path, function),
             collector: self,
             env: BTreeMap::new(),
-            binding_uses: BTreeMap::new(),
+            flows: BTreeMap::new(),
             unfollowed_returns: Vec::new(),
             candidate_roots: Vec::new(),
             return_summary: None,
@@ -254,7 +254,7 @@ struct FunctionRouteAnalyzer<'a, 'file> {
     scope: Scope,
     collector: &'a mut RouteCollector<'file>,
     env: BTreeMap<String, RouterSummary>,
-    binding_uses: BTreeMap<String, FollowedUses>,
+    flows: BTreeMap<String, BindingFlow>,
     unfollowed_returns: Vec<RouterCall>,
     candidate_roots: Vec<RouterSummary>,
     return_summary: Option<RouterSummary>,
@@ -281,17 +281,23 @@ impl FunctionRouteAnalyzer<'_, '_> {
             }
         }
 
-        let uses = count_uses(body, &self.file.test_code);
-        for (name, summary) in std::mem::take(&mut self.env) {
-            let count = uses.get(&name).copied().unwrap_or_default();
-            let is_tracked_elsewhere = if count == 0 {
-                summary.is_plain_clone
-            } else {
-                self.binding_uses
-                    .get(&name)
-                    .is_some_and(|uses| uses.only_forwarded(count))
+        let uses = binding_uses(body, &self.file.test_code);
+        let positions = |name: &str| uses.get(name).map(Vec::as_slice).unwrap_or_default();
+        let mut routers = std::mem::take(&mut self.env);
+        routers.retain(|name, summary| {
+            let Some(source) = &summary.plain_clone_of else {
+                return true;
             };
-            if !is_tracked_elsewhere {
+            if self.flows[name].uses(positions(name)) > 0 {
+                return true;
+            }
+            if let Some(flow) = self.flows.get_mut(source) {
+                flow.discard_clone();
+            }
+            false
+        });
+        for (name, summary) in routers {
+            if !self.flows[&name].only_forwarded(positions(&name)) {
                 self.push_candidate_root(summary);
             }
         }
@@ -381,9 +387,9 @@ impl FunctionRouteAnalyzer<'_, '_> {
         let (receiver, calls) = method_chain(value);
         if self.env.contains_key(&name) && expr_path_ident(receiver).as_ref() == Some(&name) {
             let operations = self.router_operations(calls);
-            self.binding_uses.entry(name.clone()).or_default().rebind();
+            self.mark_assigned(&name, value);
             if let Some(summary) = self.env.get_mut(&name) {
-                summary.is_plain_clone = false;
+                summary.plain_clone_of = None;
                 summary.operations.extend(operations);
             }
             return true;
@@ -393,11 +399,14 @@ impl FunctionRouteAnalyzer<'_, '_> {
             return false;
         };
         summary.label = Some(name.clone());
-        if let Some(uses) = self.binding_uses.get_mut(&name) {
-            uses.replace_value();
-        }
+        self.mark_assigned(&name, value);
         self.env.insert(name, summary);
         true
+    }
+
+    fn mark_assigned(&mut self, name: &str, value: &Expr) {
+        let flow = BindingFlow::assigned_at(value.span().end());
+        self.flows.insert(name.to_owned(), flow);
     }
 
     fn analyze_expression_statement(&mut self, expr: &Expr, is_tail_expression: bool) -> bool {
@@ -405,9 +414,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
             let Some(name) = expr_path_ident(&assign.left) else {
                 return false;
             };
-            let followed = self.bind_router(name.clone(), &assign.right);
-            self.binding_uses.entry(name).or_default().rebind();
-            return followed;
+            return self.bind_router(name, &assign.right);
         }
 
         let returned = match expr {
@@ -462,13 +469,13 @@ impl FunctionRouteAnalyzer<'_, '_> {
                         .any(|call| registers_routes_macro(call, self.file))
                         .then(|| self.new_router_summary(receiver.span(), Confidence::Low))
                 })?;
-                let clone = calls.last().filter(|call| {
-                    call.method == "clone"
-                        && call.args.is_empty()
-                        && expr_path_ident(receiver).is_some()
-                });
-                summary.is_plain_clone = clone.is_some() && calls.len() == 1;
-                if let Some(call) = clone {
+                let clone = calls
+                    .last()
+                    .filter(|call| call.method == "clone" && call.args.is_empty())
+                    .zip(expr_path_ident(receiver));
+                summary.plain_clone_of = None;
+                if let Some((call, source)) = clone {
+                    summary.plain_clone_of = (calls.len() == 1).then_some(source);
                     summary.span = method_span(self.file, call);
                     summary.id = router_id(self.file, &summary.span);
                     summary.file = self.file_id;
@@ -499,6 +506,12 @@ impl FunctionRouteAnalyzer<'_, '_> {
                 }
                 let summary = self.router_from_expr(tail);
                 self.scope = outer;
+                if summary.is_some() {
+                    let (_, preceding) = block.block.stmts.split_last()?;
+                    for statement in preceding {
+                        self.record_unfollowed_code(statement);
+                    }
+                }
                 summary
             }
             _ => None,
@@ -510,7 +523,9 @@ impl FunctionRouteAnalyzer<'_, '_> {
         if segments.len() == 1 {
             let name = segments.first()?;
             let summary = self.env.get(name).cloned()?;
-            self.binding_uses.entry(name.clone()).or_default().forward();
+            if let Some(flow) = self.flows.get_mut(name) {
+                flow.forward();
+            }
             return Some(summary);
         }
 
@@ -527,7 +542,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
         summary.span = self.file.span_at(start.line, start.column + 1);
         summary.id = router_id(self.file, &summary.span);
         summary.file = self.file_id;
-        summary.is_plain_clone = false;
+        summary.plain_clone_of = None;
         Some(summary)
     }
 
@@ -538,7 +553,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
         RouterSummary {
             id: id.clone(),
             origin: id,
-            is_plain_clone: false,
+            plain_clone_of: None,
             file: self.file_id,
             label: None,
             span: source_span,

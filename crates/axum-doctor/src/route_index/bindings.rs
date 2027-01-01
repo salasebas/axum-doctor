@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use proc_macro2::Ident;
+use proc_macro2::{Ident, LineColumn};
 use syn::visit::Visit;
 use syn::{Block, Expr, ExprMethodCall, ExprPath, Item, Stmt};
 
@@ -11,50 +11,65 @@ use crate::identifiers::identifiers;
 use super::extract::method_chain;
 use super::paths::expr_path_ident;
 
-#[derive(Default)]
-pub(super) struct FollowedUses {
-    total: usize,
+pub(super) struct BindingFlow {
+    assigned_at: LineColumn,
     forwarded: usize,
+    discarded: usize,
 }
 
-impl FollowedUses {
+impl BindingFlow {
+    pub(super) fn assigned_at(assigned_at: LineColumn) -> Self {
+        Self {
+            assigned_at,
+            forwarded: 0,
+            discarded: 0,
+        }
+    }
+
     pub(super) fn forward(&mut self) {
-        self.total += 1;
         self.forwarded += 1;
     }
 
-    pub(super) fn rebind(&mut self) {
-        self.total += 1;
-        self.forwarded = 0;
+    pub(super) fn discard_clone(&mut self) {
+        self.discarded += 1;
     }
 
-    pub(super) fn replace_value(&mut self) {
-        self.forwarded = 0;
+    pub(super) fn uses(&self, positions: &[LineColumn]) -> usize {
+        positions
+            .iter()
+            .filter(|position| **position >= self.assigned_at)
+            .count()
     }
 
-    pub(super) fn only_forwarded(&self, uses: usize) -> bool {
-        self.forwarded > 0 && self.total == uses
+    pub(super) fn only_forwarded(&self, positions: &[LineColumn]) -> bool {
+        self.forwarded > self.discarded && self.forwarded == self.uses(positions)
     }
 }
 
-pub(super) fn count_uses(body: &Block, test_code: &TestCode) -> BTreeMap<String, usize> {
+pub(super) fn binding_uses(
+    body: &Block,
+    test_code: &TestCode,
+) -> BTreeMap<String, Vec<LineColumn>> {
     let mut uses = BindingUses {
         test_code,
-        counts: BTreeMap::new(),
+        positions: BTreeMap::new(),
     };
     uses.visit_block(body);
-    uses.counts
+    uses.positions
 }
 
 struct BindingUses<'a> {
     test_code: &'a TestCode,
-    counts: BTreeMap<String, usize>,
+    positions: BTreeMap<String, Vec<LineColumn>>,
 }
 
 impl BindingUses<'_> {
-    fn count(&mut self, ident: &Ident) {
+    fn record(&mut self, ident: &Ident) {
         if !self.test_code.contains(ident.span()) {
-            *self.counts.entry(ident.to_string()).or_default() += 1;
+            self.positions
+                .entry(ident.to_string())
+                .or_default()
+                .push(ident.span().start());
         }
     }
 }
@@ -62,13 +77,13 @@ impl BindingUses<'_> {
 impl<'ast> Visit<'ast> for BindingUses<'_> {
     fn visit_expr_path(&mut self, path: &'ast ExprPath) {
         if let Some(name) = path.path.get_ident() {
-            self.count(name);
+            self.record(name);
         }
     }
 
     fn visit_macro(&mut self, call: &'ast syn::Macro) {
         for name in identifiers(call.tokens.clone()) {
-            self.count(&name);
+            self.record(&name);
         }
     }
 }
