@@ -1,8 +1,9 @@
 # Warp Doctor
 
-Pass the exact argument for [`warp::path`](https://docs.rs/warp/latest/warp/filters/path/fn.path.html)
-to `check_path_segment`. The library returns a `WRP2001` error if the string
-is empty or contains `/`. Either input makes `warp::path` panic.
+Pass the argument to [`warp::path`](https://docs.rs/warp/latest/warp/filters/path/fn.path.html)
+to `check_path_segment`. It reports `WRP2001` for an empty string or any string
+containing `/`, both of which make `warp::path` panic. This check excludes
+`warp::path!` macros.
 
 ```rust
 use warp_doctor::check_path_segment;
@@ -10,6 +11,3 @@ use warp_doctor::check_path_segment;
 assert!(check_path_segment("users/active").is_some());
 assert!(check_path_segment("users").is_none());
 ```
-
-This crate provides a library only. It does not scan Rust source or check
-`warp::path!` macros.
