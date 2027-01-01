@@ -4,17 +4,13 @@
 
 ## Unreleased
 
-### Eighteen rules now off by default
+### Nine rules now off by default
 
 - AXD9001 misses custom authentication extractors.
 - AXD3001, AXD3002 and AXD3004 infer a missing feature from text in one package.
 - AXD2001, AXD2006 and AXD2007 depend on deployment policy or on the path that
   serves an endpoint.
 - AXD2010 and AXD3005 often report intentional code.
-- AXD3003, AXD4003, AXD6002, AXD7003 and AXD8002 fell below 70% precision in
-  [our measurements](https://github.com/salasebas/web-doctor/blob/main/benchmarks/precision/README.md).
-- AXD1003, AXD6001, AXD7002 and AXD11003 had too few findings to measure and
-  report some valid uses.
 
 To restore a check, add its ID under `[rules]`, for example
 `AXD3001 = { enabled = true }`.
