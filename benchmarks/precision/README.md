@@ -65,7 +65,8 @@ With the new defaults, the 15 applications report no findings at all.
 
 The results come from 15 applications and cannot show what the rules miss. They do
 show that the previous default rules found little to fix in them, and that the
-remaining ones found nothing. Whether that justifies the
+remaining ones found nothing. A later study measured those on
+[unfinished code](../unfinished/README.md). Whether the results justify the
 project is still open in [#2](https://github.com/salasebas/web-doctor/issues/2).
 
 ## Check the numbers
