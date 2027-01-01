@@ -6,7 +6,7 @@ use axum_doctor::{
 use camino::Utf8PathBuf;
 use tempfile::TempDir;
 
-use crate::support::cargo_home::use_private_cargo_home;
+use crate::support::cargo_env::set_cargo_env;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -268,7 +268,7 @@ fn configuration_and_cargo_changes_need_a_new_workspace() -> TestResult {
 
 #[test]
 fn new_targets_and_lockfiles_need_a_new_workspace() -> TestResult {
-    use_private_cargo_home();
+    set_cargo_env();
     let project = Project::new()?;
     let options = project.options();
     project.use_local_axum()?;
@@ -291,7 +291,7 @@ fn new_targets_and_lockfiles_need_a_new_workspace() -> TestResult {
 
 #[test]
 fn loading_verifies_a_locked_workspace_once() -> TestResult {
-    use_private_cargo_home();
+    set_cargo_env();
     let project = Project::new()?;
     project.use_local_axum()?;
     let options = ScanOptions {

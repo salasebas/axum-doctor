@@ -7,14 +7,13 @@ use axum_doctor::JsonReport;
 use tempfile::TempDir;
 
 #[cfg(feature = "unstable-api")]
-use crate::support::cargo_home::use_private_cargo_home;
+use crate::support::cargo_env::set_cargo_env;
+use crate::support::cargo_env::SHARED_TARGET_DIR;
 use crate::support::cases::check_cases;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const CHECKSUM: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-/// Cargo keeps its `rustc` probes here, so only the first command runs them.
-const SHARED_TARGET_DIR: &str = env!("CARGO_TARGET_TMPDIR");
 const LEGACY_ROUTE: &str = "AXD2009";
 const ROUTES: &str = "use axum::{routing::get, Router};\n\
     pub fn app() -> Router { Router::new().route(\"/users/:id\", get(show)) }\n\
@@ -923,7 +922,7 @@ fn dependency_outputs_ignore_packages_that_only_the_lock_lists() -> TestResult {
 fn public_snapshot_keeps_the_dependency_graph() -> TestResult {
     use axum_doctor::{unstable::build_project_snapshot, ScanOptions};
 
-    use_private_cargo_home();
+    set_cargo_env();
     let project = Project::new()?;
     project.write_crate("ws/axum", "axum", "0.8.1")?;
     project.write("ws/axum/Cargo.toml", &manifest("axum", ""))?;

@@ -4,13 +4,13 @@ use std::path::Path;
 
 use tempfile::TempDir;
 
-use super::cargo_home::use_private_cargo_home;
+use super::cargo_env::set_cargo_env;
 use super::lockfile::lock_dependencies;
 use super::stubs::stub_dependencies;
 
 /// Copies a fixture to a directory where it can be scanned without a registry.
 pub fn copy_fixture(name: &str) -> Result<TempDir, Box<dyn Error>> {
-    use_private_cargo_home();
+    set_cargo_env();
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures")
         .join(name);
