@@ -49,7 +49,7 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 remediation: "Apply request timeout middleware to the service after its last route is registered.",
             },
             check_missing_timeout,
-        ),
+        ).opt_in(),
         source_file_scan_rule(
             RuleSpec {
                 id: "AXD3004",

@@ -6,7 +6,7 @@ use super::helpers::source_file_scan_rule;
 
 pub(super) fn rules() -> Vec<RuleDefinition> {
     vec![
-        source_file_scan_rule(debug_prints::spec("AXD4003"), check_debug_prints),
+        source_file_scan_rule(debug_prints::spec("AXD4003"), check_debug_prints).opt_in(),
         source_file_scan_rule(dbg_macro::spec("AXD4004"), check_dbg_macro),
     ]
 }

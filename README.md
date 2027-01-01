@@ -3,7 +3,7 @@
 Static diagnostics for Rust web backends, starting with Axum.
 
 Web Doctor reads your Cargo workspace and Rust source to flag issues such as
-duplicate routes, missing request timeouts, and invalid route layers. Each
+duplicate routes, outdated path syntax, and invalid route layers. Each
 finding includes a rule ID and guidance on how to address it.
 
 ## Quick start

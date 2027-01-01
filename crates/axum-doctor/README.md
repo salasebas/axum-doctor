@@ -165,7 +165,7 @@ uses_browser_clients = false
 
 [rules]
 AXD3005 = "error"
-AXD1003 = "off"
+AXD4004 = "off"
 ```
 
 Some rules, such as AXD3005, are off by default. Run `cargo axum-doctor rules`

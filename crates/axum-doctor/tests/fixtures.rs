@@ -8,9 +8,10 @@ use camino::{Utf8Path, Utf8PathBuf};
 use serde::Deserialize;
 
 const EXPECTATIONS_FILE: &str = "expected-diagnostics.json";
-const OFF_BY_DEFAULT: [&str; 9] = [
-    "AXD2001", "AXD2006", "AXD2007", "AXD2010", "AXD3001", "AXD3002", "AXD3004", "AXD3005",
-    "AXD9001",
+const OFF_BY_DEFAULT: [&str; 18] = [
+    "AXD1003", "AXD2001", "AXD2006", "AXD2007", "AXD2010", "AXD3001", "AXD3002", "AXD3003",
+    "AXD3004", "AXD3005", "AXD4003", "AXD6001", "AXD6002", "AXD7002", "AXD7003", "AXD8002",
+    "AXD9001", "AXD11003",
 ];
 
 #[test]

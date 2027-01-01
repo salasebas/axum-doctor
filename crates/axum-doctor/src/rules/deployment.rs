@@ -12,7 +12,8 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
     vec![workspace_file_scan_rule(
         docker_debug_build::spec("AXD11003"),
         check_docker_debug_build,
-    )]
+    )
+    .opt_in()]
 }
 
 fn check_docker_debug_build(context: &RuleContext<'_>, metadata: &RuleMetadata) -> Vec<Diagnostic> {

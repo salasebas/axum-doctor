@@ -81,6 +81,10 @@ fn scan_manifest_tracks_sources_without_changing_the_report() -> TestResult {
 
 fn check_handler(project: &TempDir, body: &str, args: &[&str]) -> TestResult<JsonReport> {
     fs::write(
+        project.path().join("web-doctor.toml"),
+        "[rules]\nAXD6001.enabled = true\nAXD7002.enabled = true\nAXD8002.enabled = true\n",
+    )?;
+    fs::write(
         project.path().join("src/lib.rs"),
         format!(
             r#"use axum::{{Router, routing::get}};

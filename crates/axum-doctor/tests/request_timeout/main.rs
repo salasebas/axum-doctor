@@ -53,6 +53,10 @@ fn scan(root: &Path) -> Result<Vec<Finding>, Box<dyn std::error::Error>> {
 fn diagnostics(root: &Path) -> Result<Vec<Diagnostic>, Box<dyn std::error::Error>> {
     let manifest = Utf8PathBuf::from_path_buf(root.join("Cargo.toml"))
         .map_err(|path| format!("path is not UTF-8: {}", path.display()))?;
+    let config = root.join("axum-doctor.toml");
+    if !config.exists() {
+        fs::write(config, "[rules]\nAXD3003.enabled = true\n")?;
+    }
     let report = run_check(&ScanOptions {
         manifest_path: Some(manifest),
         workspace: true,

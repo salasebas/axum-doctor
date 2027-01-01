@@ -3,3 +3,6 @@ version = 1
 [baseline]
 enabled = true
 file = "baselines/current.json"
+
+[rules.AXD7003]
+enabled = true

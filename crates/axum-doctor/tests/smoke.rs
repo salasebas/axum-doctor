@@ -192,7 +192,7 @@ fn reports_no_axum_workspace() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn cli_json_reports_axum_findings() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("cli_smoke_axum_findings")?;
+    let fixture = copy_fixture_enabling("cli_smoke_axum_findings", "AXD6001")?;
     let manifest = fixture.path().join("Cargo.toml");
 
     let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
@@ -284,7 +284,7 @@ fn introduced_only_cli_reports_fingerprints_missing_from_base_report(
 
 #[test]
 fn output_format_uses_config_when_cli_format_absent() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("cli_smoke_axum_findings")?;
+    let fixture = copy_fixture_enabling("cli_smoke_axum_findings", "AXD6001")?;
     let manifest = fixture.path().join("Cargo.toml");
     fs::write(
         fixture.path().join("axum-doctor.toml"),
@@ -292,6 +292,9 @@ fn output_format_uses_config_when_cli_format_absent() -> Result<(), Box<dyn std:
 
 [output]
 format = "json"
+
+[rules.AXD6001]
+enabled = true
 "#,
     )?;
 
@@ -310,7 +313,7 @@ format = "json"
 
 #[test]
 fn output_format_uses_env_when_cli_format_absent() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("cli_smoke_axum_findings")?;
+    let fixture = copy_fixture_enabling("cli_smoke_axum_findings", "AXD6001")?;
     let manifest = fixture.path().join("Cargo.toml");
 
     let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
@@ -329,7 +332,7 @@ fn output_format_uses_env_when_cli_format_absent() -> Result<(), Box<dyn std::er
 #[test]
 fn output_format_cli_human_overrides_config_and_env_json() -> Result<(), Box<dyn std::error::Error>>
 {
-    let fixture = copy_fixture("cli_smoke_axum_findings")?;
+    let fixture = copy_fixture_enabling("cli_smoke_axum_findings", "AXD6001")?;
     let manifest = fixture.path().join("Cargo.toml");
     fs::write(
         fixture.path().join("axum-doctor.toml"),
@@ -359,7 +362,7 @@ format = "json"
 #[test]
 fn fail_on_ci_profile_defaults_to_warn_when_not_explicit() -> Result<(), Box<dyn std::error::Error>>
 {
-    let fixture = copy_fixture("cli_smoke_axum_findings")?;
+    let fixture = copy_fixture_enabling("cli_smoke_axum_findings", "AXD6001")?;
     let manifest = fixture.path().join("Cargo.toml");
     fs::write(
         fixture.path().join("axum-doctor.toml"),
@@ -389,7 +392,7 @@ format = "json"
 
 #[test]
 fn fail_on_explicit_config_survives_ci_profile_default() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("cli_smoke_axum_findings")?;
+    let fixture = copy_fixture_enabling("cli_smoke_axum_findings", "AXD6001")?;
     let manifest = fixture.path().join("Cargo.toml");
     fs::write(
         fixture.path().join("axum-doctor.toml"),
@@ -420,7 +423,7 @@ format = "json"
 
 #[test]
 fn fail_on_env_survives_ci_profile_default() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("cli_smoke_axum_findings")?;
+    let fixture = copy_fixture_enabling("cli_smoke_axum_findings", "AXD6001")?;
     let manifest = fixture.path().join("Cargo.toml");
 
     let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
@@ -493,7 +496,7 @@ fn max_warnings_exact_count_passes() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn fail_on_cli_overrides_env_and_allows_findings() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("cli_smoke_axum_findings")?;
+    let fixture = copy_fixture_enabling("cli_smoke_axum_findings", "AXD6001")?;
     let manifest = fixture.path().join("Cargo.toml");
 
     let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
@@ -585,7 +588,7 @@ fn include_low_confidence_cli_changes_exit_code() -> Result<(), Box<dyn std::err
 
 #[test]
 fn show_suppressions_cli_surfaces_hidden_diagnostics() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("suppressed_hardcoded_secret")?;
+    let fixture = copy_fixture_enabling("suppressed_hardcoded_secret", "AXD7003")?;
     let manifest = fixture.path().join("Cargo.toml");
 
     let hidden = std::process::Command::cargo_bin("cargo-axum-doctor")?
@@ -1389,7 +1392,7 @@ fn route_topology_tracks_nested_merged_layers_fallback_state_and_unresolved(
 
 #[test]
 fn config_relative_baseline_resolves_from_subdirectory() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("config_relative_baseline")?;
+    let fixture = copy_fixture_enabling("config_relative_baseline", "AXD7003")?;
     let nested = fixture.path().join("nested");
     fs::create_dir(&nested)?;
 
@@ -1418,7 +1421,7 @@ fn config_relative_baseline_resolves_from_subdirectory() -> Result<(), Box<dyn s
 #[test]
 fn cli_baseline_override_is_workspace_relative_from_subdirectory(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("config_relative_baseline")?;
+    let fixture = copy_fixture_enabling("config_relative_baseline", "AXD7003")?;
     let nested = fixture.path().join("nested");
     fs::create_dir(&nested)?;
 
@@ -1440,7 +1443,7 @@ fn cli_baseline_override_is_workspace_relative_from_subdirectory(
 
 #[test]
 fn baseline_write_ignores_enabled_config_baseline() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("config_relative_baseline")?;
+    let fixture = copy_fixture_enabling("config_relative_baseline", "AXD7003")?;
     let current_baseline = fixture.path().join("config/baselines/current.json");
     let current_value: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&current_baseline)?)?;
@@ -1481,7 +1484,7 @@ fn baseline_write_ignores_enabled_config_baseline() -> Result<(), Box<dyn std::e
 
 #[test]
 fn stale_baseline_items_are_counted() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("config_relative_baseline")?;
+    let fixture = copy_fixture_enabling("config_relative_baseline", "AXD7003")?;
     let current_baseline = fixture.path().join("config/baselines/current.json");
     let current_value: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&current_baseline)?)?;
@@ -1535,7 +1538,7 @@ fn stale_baseline_items_are_counted() -> Result<(), Box<dyn std::error::Error>> 
 #[test]
 fn baseline_check_exits_zero_for_fresh_baseline_with_current_findings(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("config_relative_baseline")?;
+    let fixture = copy_fixture_enabling("config_relative_baseline", "AXD7003")?;
 
     let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
         .current_dir(fixture.path())
@@ -1559,7 +1562,7 @@ fn baseline_check_exits_zero_for_fresh_baseline_with_current_findings(
 
 #[test]
 fn baseline_check_exits_one_for_stale_entries() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("config_relative_baseline")?;
+    let fixture = copy_fixture_enabling("config_relative_baseline", "AXD7003")?;
     let stale_baseline = fixture.path().join("stale-baseline.json");
     fs::write(
         &stale_baseline,
@@ -1596,7 +1599,7 @@ fn baseline_check_exits_one_for_stale_entries() -> Result<(), Box<dyn std::error
 #[test]
 fn baseline_prune_removes_stale_entries_and_preserves_reasons(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("config_relative_baseline")?;
+    let fixture = copy_fixture_enabling("config_relative_baseline", "AXD7003")?;
     let current_baseline = fixture.path().join("config/baselines/current.json");
     let current_value: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&current_baseline)?)?;
@@ -1799,7 +1802,7 @@ confidence = "low"
 
 #[test]
 fn missing_configured_baseline_is_error() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("config_relative_baseline")?;
+    let fixture = copy_fixture_enabling("config_relative_baseline", "AXD7003")?;
     let config = fixture.path().join("config/missing-baseline.toml");
     fs::write(
         &config,
@@ -1834,7 +1837,7 @@ file = "baselines/missing.json"
 #[test]
 #[cfg(feature = "unstable-api")]
 fn hardcoded_secret_literal_is_not_rendered() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("hardcoded_secret")?;
+    let fixture = copy_fixture_enabling("hardcoded_secret", "AXD7003")?;
     let report = run_check(&ScanOptions {
         manifest_path: Some(path(fixture.path().join("Cargo.toml"))?),
         format: Some(OutputFormat::Json),
@@ -2063,6 +2066,18 @@ fn copy_fixture(name: &str) -> Result<tempfile::TempDir, Box<dyn std::error::Err
     let destination = tempfile::tempdir()?;
     copy_dir(&source, destination.path())?;
     Ok(destination)
+}
+
+fn copy_fixture_enabling(
+    name: &str,
+    rule: &str,
+) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+    let fixture = copy_fixture(name)?;
+    fs::write(
+        fixture.path().join("axum-doctor.toml"),
+        format!("[rules.{rule}]\nenabled = true\n"),
+    )?;
+    Ok(fixture)
 }
 
 fn copy_dir(source: &Path, destination: &Path) -> Result<(), Box<dyn std::error::Error>> {

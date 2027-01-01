@@ -9,8 +9,9 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
         handler_body_rule(
             HandlerRule::Environment.spec("AXD7002"),
             check_env_inside_handler,
-        ),
-        source_file_scan_rule(hardcoded_secret::spec("AXD7003"), check_hardcoded_secret),
+        )
+        .opt_in(),
+        source_file_scan_rule(hardcoded_secret::spec("AXD7003"), check_hardcoded_secret).opt_in(),
     ]
 }
 

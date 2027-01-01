@@ -30,7 +30,8 @@ impl Project {
             "[package]\nname = 'axum'\nversion = '0.8.0'\nedition = '2021'\n",
         )?;
         fs::write(root.join("axum/src/lib.rs"), "")?;
-        fs::write(root.join("axum-doctor.toml"), "[rules]\nAXD9001 = 'warn'\n")?;
+        fs::write(root.join("axum-doctor.toml"), "[rules]\nAXD1003 = { enabled = true }\nAXD4003 = { enabled = true }\nAXD6002 = { enabled = true }\n\
+             AXD7003 = { enabled = true }\nAXD9001 = 'warn'\n")?;
         let project = Self {
             dir,
             options: ScanOptions {
@@ -727,7 +728,7 @@ async fn test_run() {
     )?;
     fs::write(
         project.dir.path().join("axum-doctor.toml"),
-        "[rules]\nAXD3005 = 'warn'\n",
+        "[rules]\nAXD1003 = 'warn'\nAXD3005 = 'warn'\n",
     )?;
     let report = run_check(&project.options)?;
     assert_eq!(lines(&report, "AXD1003"), [7, 8]);
@@ -763,7 +764,7 @@ fn expression_findings_follow_local_builders_and_macro_arguments() -> TestResult
     )?;
     fs::write(
         project.dir.path().join("axum-doctor.toml"),
-        "[rules]\nAXD3005 = 'warn'\n",
+        "[rules]\nAXD1003 = 'warn'\nAXD3005 = 'warn'\n",
     )?;
     let report = run_check(&project.options)?;
     assert_eq!(lines(&report, "AXD1003"), [5, 8, 9, 9]);
@@ -785,7 +786,7 @@ fn expression_locations_exclude_attributes_and_evidence_excludes_arguments() -> 
     )?;
     fs::write(
         project.dir.path().join("axum-doctor.toml"),
-        "[rules]\nAXD3005 = 'warn'\n",
+        "[rules]\nAXD1003 = 'warn'\nAXD3005 = 'warn'\n",
     )?;
     let report = run_check(&project.options)?;
     assert_eq!(lines(&report, "AXD1003"), [3]);
@@ -830,7 +831,7 @@ fn cors_clones_keep_independent_policies() -> TestResult {
     )?;
     fs::write(
         project.dir.path().join("axum-doctor.toml"),
-        "[rules]\nAXD3005 = 'warn'\n",
+        "[rules]\nAXD1003 = 'warn'\nAXD3005 = 'warn'\n",
     )?;
     let report = run_check(&project.options)?;
     assert_eq!(lines(&report, "AXD3005"), [2, 6, 7, 8]);

@@ -1,0 +1,82 @@
+[
+  {
+    "name": "lrclib",
+    "url": "https://github.com/tranxuanthang/lrclib.git",
+    "sha": "c7770d3a62555f4a55f2b0cb0b877018cc60cff8",
+    "manifest": "Cargo.toml",
+    "profile": "prod",
+    "license": "MIT"
+  },
+  {
+    "name": "monitor",
+    "url": "https://github.com/monitor-probe/monitor.git",
+    "sha": "0d55ea20354ccb913dfba9a8b854b37123856315",
+    "manifest": "Cargo.toml",
+    "profile": "prod",
+    "license": "MIT"
+  },
+  {
+    "name": "rustical",
+    "url": "https://github.com/lennart-k/rustical.git",
+    "sha": "47488e4699ece7ea0c6507d800740d83fcdc52f1",
+    "manifest": "Cargo.toml",
+    "profile": "prod",
+    "license": "AGPL-3.0"
+  },
+  {
+    "name": "paraph",
+    "url": "https://github.com/mr-karan/paraph.git",
+    "sha": "aa4bd5c5639a255d0edcb10220ff8eb7e5fa7da1",
+    "manifest": "Cargo.toml",
+    "profile": "prod",
+    "license": "AGPL-3.0"
+  },
+  {
+    "name": "waxum",
+    "url": "https://github.com/imtaqin/waxum.git",
+    "sha": "b0d92fabf1cf64119609478d4765da452cd7b4a9",
+    "manifest": "Cargo.toml",
+    "profile": "prod",
+    "license": "MIT"
+  },
+  {
+    "name": "RAST",
+    "url": "https://github.com/Enricko/RAST.git",
+    "sha": "4e85853d4b45c48941638781ccd7325fbafb3518",
+    "manifest": "Cargo.toml",
+    "profile": "prod",
+    "license": "AGPL-3.0"
+  },
+  {
+    "name": "url-shortener",
+    "url": "https://github.com/lee-lou2/url-shortener.git",
+    "sha": "079b7fbe5fb9ffc130922ce56f2bf8c22f8ca3e6",
+    "manifest": "Cargo.toml",
+    "profile": "prod",
+    "license": "MIT"
+  },
+  {
+    "name": "delta-sharing-rs",
+    "url": "https://github.com/delta-incubator/delta-sharing-rs.git",
+    "sha": "315723e1692709202ab6bb62b82f81e19d48080b",
+    "manifest": "Cargo.toml",
+    "profile": "prod",
+    "license": "MIT"
+  },
+  {
+    "name": "DropBridge",
+    "url": "https://github.com/jorjanion/DropBridge.git",
+    "sha": "4d13eedb12852f3dc14e2ca83d82b555c8f6f53c",
+    "manifest": "Cargo.toml",
+    "profile": "prod",
+    "license": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "sculptor",
+    "url": "https://github.com/shiroyashik/sculptor.git",
+    "sha": "4dc2d2384be48428654719ddf3bd078c1f5f38da",
+    "manifest": "Cargo.toml",
+    "profile": "prod",
+    "license": "GPL-3.0"
+  }
+]
