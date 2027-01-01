@@ -565,14 +565,49 @@ fn an_absolute_path_names_an_external_crate() -> Result<(), Box<dyn std::error::
 }
 
 #[test]
-fn a_function_import_is_not_replaced_by_a_name_of_its_module(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn handlers_follow_function_imports_in_their_namespace() -> Result<(), Box<dyn std::error::Error>> {
     for (items, import, handler, expected) in [
+        (
+            "use users::*;",
+            "use crate::admins::list;",
+            "list",
+            Some("admins::list"),
+        ),
+        (
+            "use users::list;",
+            "use crate::admins::*;",
+            "list",
+            Some("admins::list"),
+        ),
+        (
+            "use users::list;",
+            "use crate::admins::*; use crate::users::*;",
+            "list",
+            None,
+        ),
+        (
+            "mod other { pub async fn remote() {} }",
+            "use ::sdk::remote;",
+            "remote",
+            None,
+        ),
+        (
+            "",
+            "use crate::admins as api; use api::list;",
+            "list",
+            Some("admins::list"),
+        ),
+        (
+            "",
+            "use crate::admins as api;",
+            "api::list",
+            Some("admins::list"),
+        ),
         (
             "mod api { pub use crate::users::*; }",
             "use crate::admins as api;",
             "api::list",
-            None,
+            Some("admins::list"),
         ),
         (
             "pub mod sdk { pub use crate::users::list; }",
@@ -593,6 +628,18 @@ fn a_function_import_is_not_replaced_by_a_name_of_its_module(
             "users::list",
             Some("users::list"),
         ),
+        (
+            "",
+            "use users::list as users;",
+            "users",
+            Some("users::list"),
+        ),
+        (
+            "",
+            "use users::list as users;",
+            "users::list",
+            Some("users::list"),
+        ),
     ] {
         let source = format!(
             "{HANDLERS}{items}
@@ -607,6 +654,39 @@ fn a_function_import_is_not_replaced_by_a_name_of_its_module(
             "{import}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn nested_imports_shadow_outer_imports_only_inside_the_block(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let source = format!(
+        "{HANDLERS}
+        fn app() -> axum::Router {{
+            use crate::users::list;
+            let router = {{
+                use crate::admins::*;
+                axum::Router::new().route(\"/admins\", axum::routing::get(list))
+            }};
+            router.route(\"/users\", axum::routing::get(list))
+        }}"
+    );
+    let (_temp, options) = project(&[("src/lib.rs", &source)])?;
+    let (snapshot, _) = build_project_snapshot(&options)?;
+    let mut routes = snapshot
+        .route_index
+        .routes
+        .iter()
+        .map(|route| (route.path.as_str(), route.handler_qualified_path.as_deref()))
+        .collect::<Vec<_>>();
+    routes.sort();
+    assert_eq!(
+        routes,
+        [
+            ("/admins", Some("admins::list")),
+            ("/users", Some("users::list"))
+        ]
+    );
     Ok(())
 }
 

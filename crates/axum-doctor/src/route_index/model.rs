@@ -7,11 +7,11 @@ use syn::{Block, Expr, ExprPath, Item, ItemFn, Stmt, Type};
 
 use crate::model::{
     Confidence, HttpMethod, RouteInfo, RouterTopology, SourceFile, SourceSpan, SourceTarget,
-    UnresolvedRouteReference, UnresolvedRouteReferenceKind,
+    UnresolvedRouteReference, UnresolvedRouteReferenceKind, UseImport,
 };
 use crate::source_index::imports_of;
 
-use super::paths::{path_segments, rooted_segments, ABSOLUTE};
+use super::paths::{path_segments, rooted_segments, rooted_target, ABSOLUTE};
 use super::symbols::{Caller, FunctionSymbolIndex};
 
 #[derive(Debug, Default)]
@@ -47,6 +47,7 @@ pub(super) struct Scope {
     target: SourceTarget,
     pub(super) module_path: Vec<String>,
     bindings: BTreeMap<String, LocalBinding>,
+    pub(super) imports: Vec<Rc<[UseImport]>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,12 +79,14 @@ impl Scope {
             target: file.target.clone(),
             module_path,
             bindings,
+            imports: Vec::new(),
         };
         scope.add_bindings(file, &function.block);
         scope
     }
 
     pub(super) fn add_bindings(&mut self, file: &SourceFile, block: &Block) {
+        let mut imports = Vec::new();
         for statement in &block.stmts {
             let Stmt::Item(item) = statement else {
                 continue;
@@ -93,13 +96,16 @@ impl Scope {
             }
             let (ident, binding) = match item {
                 Item::Use(item) => {
-                    for import in imports_of(item, &self.module_path, false, file.span_at(1, 1)) {
+                    for mut import in imports_of(item, &self.module_path, false, file.span_at(1, 1))
+                    {
+                        import.target = rooted_target(&import);
                         let binding = if is_axum_router_path(&import.target) {
                             LocalBinding::RouterImport
                         } else {
                             LocalBinding::OtherImport
                         };
-                        self.bindings.insert(import.alias, binding);
+                        self.bindings.insert(import.alias.clone(), binding);
+                        imports.push(import);
                     }
                     continue;
                 }
@@ -123,6 +129,9 @@ impl Scope {
             };
             self.bindings.insert(ident.to_string(), binding);
         }
+        if !imports.is_empty() {
+            self.imports.push(imports.into());
+        }
     }
 
     pub(super) fn is_axum_router(
@@ -144,10 +153,16 @@ impl Scope {
         }
     }
 
-    pub(super) fn caller(&self, path: &[String]) -> Caller<'_> {
+    pub(super) fn module_caller(&self) -> Caller<'_> {
         Caller {
             target: &self.target,
             module: &self.module_path,
+            is_shadowed: false,
+        }
+    }
+
+    pub(super) fn caller(&self, path: &[String]) -> Caller<'_> {
+        Caller {
             is_shadowed: path
                 .first()
                 .and_then(|name| self.bindings.get(name))
@@ -157,6 +172,7 @@ impl Scope {
                         LocalBinding::RouterImport | LocalBinding::OtherImport
                     )
                 }),
+            ..self.module_caller()
         }
     }
 }

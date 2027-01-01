@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 use camino::Utf8Path;
 
@@ -14,13 +15,13 @@ enum Namespace {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Item<'a> {
+pub(super) enum Item<'a> {
     Module(Module),
     Function(&'a FunctionSymbol),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Binding<'a> {
+pub(super) enum Binding<'a> {
     Unbound,
     Unresolved,
     Item(Item<'a>, Confidence),
@@ -50,6 +51,7 @@ type Lookup<'a> = (Module, &'a str, Namespace, Option<Module>);
 pub(super) struct NameResolver<'a> {
     index: &'a FunctionSymbolIndex,
     bindings: HashMap<Lookup<'a>, Binding<'a>>,
+    local: HashMap<(usize, &'a str, Namespace), Binding<'a>>,
 }
 
 impl<'a> NameResolver<'a> {
@@ -57,6 +59,7 @@ impl<'a> NameResolver<'a> {
         Self {
             index,
             bindings: HashMap::new(),
+            local: HashMap::new(),
         }
     }
 
@@ -94,6 +97,85 @@ impl<'a> NameResolver<'a> {
             .collect()
     }
 
+    pub(super) fn local_function(
+        &mut self,
+        from: Module,
+        path: &'a [String],
+        blocks: &'a [Rc<[UseImport]>],
+    ) -> Binding<'a> {
+        match self.resolve_local(from, path, Namespace::Function, blocks) {
+            None => Binding::Unbound,
+            Some(Binding::Unbound) => Binding::Unresolved,
+            Some(binding) => binding,
+        }
+    }
+
+    fn resolve_local(
+        &mut self,
+        from: Module,
+        path: &'a [String],
+        namespace: Namespace,
+        blocks: &'a [Rc<[UseImport]>],
+    ) -> Option<Binding<'a>> {
+        let (name, rest) = path.split_first()?;
+        if matches!(name.as_str(), ABSOLUTE | "crate" | "self" | "super") {
+            return None;
+        }
+        let wanted = if rest.is_empty() {
+            namespace
+        } else {
+            Namespace::Module
+        };
+        for depth in (1..=blocks.len()).rev() {
+            let binding = self.lookup_local(from, name, wanted, &blocks[..depth]);
+            match binding {
+                Binding::Unbound => continue,
+                Binding::Item(Item::Module(module), confidence) if !rest.is_empty() => {
+                    return Some(
+                        self.walk(from, module, rest, namespace, false)
+                            .at_most(confidence),
+                    );
+                }
+                _ => return Some(binding),
+            }
+        }
+        None
+    }
+
+    fn lookup_local(
+        &mut self,
+        from: Module,
+        name: &'a str,
+        namespace: Namespace,
+        blocks: &'a [Rc<[UseImport]>],
+    ) -> Binding<'a> {
+        let key = (blocks.len(), name, namespace);
+        if let Some(binding) = self.local.get(&key) {
+            return *binding;
+        }
+        let Some(imports) = blocks.last() else {
+            return Binding::Unbound;
+        };
+        self.local.insert(key, Binding::Unbound);
+        let mut binding = Binding::Unbound;
+        for import in imports.iter().filter(|i| !i.is_glob && i.alias == name) {
+            binding = binding.or_conflict(self.import_binding(from, import, namespace, blocks));
+        }
+        if binding == Binding::Unbound {
+            for import in imports.iter().filter(|i| i.is_glob) {
+                let target = self.import_target(from, import, Namespace::Module, blocks);
+                if let Binding::Item(Item::Module(target), _) = target {
+                    binding = binding.or_conflict(
+                        self.lookup(target, name, namespace, Some(from))
+                            .at_most(Confidence::Medium),
+                    );
+                }
+            }
+        }
+        self.local.insert(key, binding);
+        binding
+    }
+
     fn resolve(&mut self, from: Module, path: &'a [String], namespace: Namespace) -> Binding<'a> {
         let mut module = from;
         let mut names = path;
@@ -115,6 +197,17 @@ impl<'a> NameResolver<'a> {
             names = rest;
         }
         let is_bare = names.len() == path.len();
+        self.walk(from, module, names, namespace, is_bare)
+    }
+
+    fn walk(
+        &mut self,
+        from: Module,
+        mut module: Module,
+        names: &'a [String],
+        namespace: Namespace,
+        is_bare: bool,
+    ) -> Binding<'a> {
         let mut confidence = Confidence::High;
         for (index, name) in names.iter().enumerate() {
             let wanted = if index + 1 == names.len() {
@@ -216,14 +309,10 @@ impl<'a> NameResolver<'a> {
         }
 
         for (file, import) in scope.imports.get(name).into_iter().flatten() {
-            if namespace == Namespace::Function && import.type_only {
+            let binding = self.import_binding(owner, import, namespace, &[]);
+            if binding == Binding::Unbound {
                 continue;
             }
-            let binding = match self.resolve(owner, &import.target, namespace) {
-                Binding::Unbound if self.names_only_the_other(owner, import, namespace) => continue,
-                Binding::Unbound => Binding::Unresolved,
-                binding => binding,
-            };
             let declared = files.entry(file.as_path()).or_insert(Binding::Unbound);
             if self.is_importable(import, owner, viewer) {
                 *declared = declared.or_conflict(binding);
@@ -232,20 +321,39 @@ impl<'a> NameResolver<'a> {
         files
     }
 
-    fn names_only_the_other(
+    fn import_target(
         &mut self,
         owner: Module,
         import: &'a UseImport,
         namespace: Namespace,
-    ) -> bool {
+        blocks: &'a [Rc<[UseImport]>],
+    ) -> Binding<'a> {
+        self.resolve_local(owner, &import.target, namespace, blocks)
+            .unwrap_or_else(|| self.resolve(owner, &import.target, namespace))
+    }
+
+    fn import_binding(
+        &mut self,
+        owner: Module,
+        import: &'a UseImport,
+        namespace: Namespace,
+        blocks: &'a [Rc<[UseImport]>],
+    ) -> Binding<'a> {
+        if namespace == Namespace::Function && import.type_only {
+            return Binding::Unbound;
+        }
+        let binding = self.import_target(owner, import, namespace, blocks);
+        if binding != Binding::Unbound {
+            return binding;
+        }
         let other = match namespace {
             Namespace::Module => Namespace::Function,
             Namespace::Function => Namespace::Module,
         };
-        matches!(
-            self.resolve(owner, &import.target, other),
-            Binding::Item(..)
-        )
+        match self.import_target(owner, import, other, blocks) {
+            Binding::Item(..) => Binding::Unbound,
+            _ => Binding::Unresolved,
+        }
     }
 
     fn globbed(
