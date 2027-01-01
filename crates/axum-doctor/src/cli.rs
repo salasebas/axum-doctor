@@ -1,3 +1,5 @@
+mod console;
+
 use std::fs;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -20,6 +22,7 @@ use crate::runner::{
 };
 use crate::workspace::{discover_workspace, DiscoverOptions};
 use crate::{DoctorError, DoctorResult};
+use console::{errln, outln, write_stdout};
 
 /// Check Rust web backends for production issues. Currently supports Axum.
 #[derive(Debug, Parser)]
@@ -310,7 +313,7 @@ pub fn run_cli_for<T: Tool>() -> ExitCode {
     match run_command::<T>(cli) {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("error: {error}");
+            let _ = errln!("error: {error}");
             ExitCode::from(error.exit_code())
         }
     }
@@ -338,7 +341,8 @@ fn run_command<T: Tool>(cli: Cli) -> DoctorResult<ExitCode> {
 }
 
 fn warn_retired_rule(id: &str) {
-    eprintln!("warning: ignoring retired rule `{id}`. Please remove its override from [rules].");
+    let _ =
+        errln!("warning: ignoring retired rule `{id}`. Please remove its override from [rules].");
 }
 
 fn run_check<T: Tool>(args: CheckArgs) -> DoctorResult<ExitCode> {
@@ -354,7 +358,7 @@ fn run_check<T: Tool>(args: CheckArgs) -> DoctorResult<ExitCode> {
     options.base_report = args.base_report;
     let (run, analysis_time) = run_with_config(&options, warn_retired_rule)?;
     for package in &run.empty_packages {
-        eprintln!("warning: scanned 0 source files for package `{package}`. Check paths.include and paths.exclude.");
+        errln!("warning: scanned 0 source files for package `{package}`. Check paths.include and paths.exclude.")?;
     }
     let report = run.report.with_tool::<T>();
     let render_options = RenderOptions {
@@ -376,7 +380,7 @@ fn run_check<T: Tool>(args: CheckArgs) -> DoctorResult<ExitCode> {
     if args.github_annotations {
         let annotations = render_github_annotations(&report);
         if !annotations.is_empty() {
-            eprintln!("{annotations}");
+            errln!("{annotations}")?;
         }
     }
     if let Some(output) = args.output {
@@ -389,15 +393,10 @@ fn run_check<T: Tool>(args: CheckArgs) -> DoctorResult<ExitCode> {
                 "analysis_ns": analysis_time.as_nanos(),
                 "files": run.scanned_files,
             });
-            serde_json::to_writer(std::io::stdout().lock(), &measurement).map_err(|source| {
-                DoctorError::Io {
-                    message: "failed to write benchmark measurements".to_string(),
-                    source: source.to_string(),
-                }
-            })?;
+            write_stdout(format_args!("{measurement}"))?;
         }
     } else if !args.quiet {
-        println!("{rendered}");
+        outln!("{rendered}")?;
     }
 
     if report.has_failures(report.fail_on)
@@ -435,7 +434,7 @@ fn run_init(args: InitArgs, subcommand: &str) -> DoctorResult<ExitCode> {
             source: source.to_string(),
         }
     })?;
-    println!("wrote {path}");
+    outln!("wrote {path}")?;
     if args.github_action {
         let workflow = root.join(format!(".github/workflows/{subcommand}.yml"));
         if workflow.exists() && !args.yes {
@@ -455,7 +454,7 @@ fn run_init(args: InitArgs, subcommand: &str) -> DoctorResult<ExitCode> {
                 source: source.to_string(),
             }
         })?;
-        println!("wrote {workflow}");
+        outln!("wrote {workflow}")?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -463,14 +462,14 @@ fn run_init(args: InitArgs, subcommand: &str) -> DoctorResult<ExitCode> {
 fn run_explain(args: ExplainArgs) -> DoctorResult<ExitCode> {
     if let Some(page) = retired_rule(&args.rule_id) {
         match args.format {
-            ExplainFormat::Human => print!("{page}"),
+            ExplainFormat::Human => write_stdout(format_args!("{page}"))?,
             ExplainFormat::Json => {
                 let entry = serde_json::json!({
                     "id": args.rule_id,
                     "retired": true,
                     "explanation": page,
                 });
-                println!("{entry}");
+                outln!("{entry}")?;
             }
         }
         return Ok(ExitCode::SUCCESS);
@@ -488,25 +487,25 @@ fn run_explain(args: ExplainArgs) -> DoctorResult<ExitCode> {
                 source: Some(source.to_string()),
             }
         })?;
-        println!("{text}");
+        outln!("{text}")?;
         return Ok(ExitCode::SUCCESS);
     }
-    println!("Rule: {}", metadata.id);
-    println!("Title: {}", metadata.title);
-    println!("Category: {}", metadata.category.as_str());
-    println!("Enabled by default: {}", metadata.enabled_by_default);
-    println!("Default severity: {}", metadata.default_severity.as_str());
-    println!("Default confidence: {:?}", metadata.default_confidence);
-    println!("Execution mode: {}", metadata.execution_mode.as_str());
-    println!("Tags: {}", metadata.tags.join(", "));
-    println!();
-    println!("{}", metadata.explanation);
-    println!();
-    println!("Remediation: {}", metadata.remediation);
+    outln!("Rule: {}", metadata.id)?;
+    outln!("Title: {}", metadata.title)?;
+    outln!("Category: {}", metadata.category.as_str())?;
+    outln!("Enabled by default: {}", metadata.enabled_by_default)?;
+    outln!("Default severity: {}", metadata.default_severity.as_str())?;
+    outln!("Default confidence: {:?}", metadata.default_confidence)?;
+    outln!("Execution mode: {}", metadata.execution_mode.as_str())?;
+    outln!("Tags: {}", metadata.tags.join(", "))?;
+    outln!("")?;
+    outln!("{}", metadata.explanation)?;
+    outln!("")?;
+    outln!("Remediation: {}", metadata.remediation)?;
     if let Some(docs_url) = metadata.docs_url() {
-        println!("Docs: {docs_url}");
+        outln!("Docs: {docs_url}")?;
     } else if let Some(reason) = metadata.docs_missing_reason() {
-        println!("Docs: intentionally absent ({reason})");
+        outln!("Docs: intentionally absent ({reason})")?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -525,14 +524,14 @@ fn run_rules<T: Tool>(args: RulesArgs) -> DoctorResult<ExitCode> {
     match OutputFormat::from(args.format) {
         OutputFormat::Human => {
             for rule in rules {
-                println!(
+                outln!(
                     "{}\t{}\t{}\t{}\t{} by default",
                     rule.id,
                     rule.category.as_str(),
                     rule.default_severity.as_str(),
                     rule.title,
                     if rule.enabled_by_default { "on" } else { "off" }
-                );
+                )?;
             }
         }
         OutputFormat::Json => {
@@ -542,11 +541,11 @@ fn run_rules<T: Tool>(args: RulesArgs) -> DoctorResult<ExitCode> {
                     source: Some(source.to_string()),
                 }
             })?;
-            println!("{text}");
+            outln!("{text}")?;
         }
         OutputFormat::Sarif => {
             let text = render_rule_catalog_sarif::<T>(rules)?;
-            println!("{text}");
+            outln!("{text}")?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -559,11 +558,11 @@ fn run_baseline(args: BaselineArgs) -> DoctorResult<ExitCode> {
             let report = run_for_baseline(&check_options, warn_retired_rule)?.report;
             let output = resolve_baseline_path(&args.output, &report.workspace_root);
             write_baseline(&output, &report.diagnostics)?;
-            println!(
+            outln!(
                 "wrote {} with {} findings",
                 output,
                 report.diagnostics.len()
-            );
+            )?;
             Ok(ExitCode::SUCCESS)
         }
         BaselineOperation::Check => run_baseline_check(args.scan, args.output),
@@ -576,10 +575,10 @@ fn run_baseline_check(scan: ScanArgs, output: Utf8PathBuf) -> DoctorResult<ExitC
     let (output, baseline, run) = run_against_baseline(&check_options, &output, warn_retired_rule)?;
     let stale = baseline.stale_count(&run.report.diagnostics, &run.config.rule_settings());
     if stale == 0 {
-        println!("baseline {output} is fresh");
+        outln!("baseline {output} is fresh")?;
         Ok(ExitCode::SUCCESS)
     } else {
-        println!("baseline {output} has {stale} stale entries");
+        outln!("baseline {output} has {stale} stale entries")?;
         Ok(ExitCode::from(1))
     }
 }
@@ -592,7 +591,7 @@ fn run_baseline_prune(scan: ScanArgs, output: Utf8PathBuf) -> DoctorResult<ExitC
     if removed > 0 {
         write_baseline_file(&output, &baseline)?;
     }
-    println!("removed {removed} stale baseline entries from {output}");
+    outln!("removed {removed} stale baseline entries from {output}")?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -628,64 +627,65 @@ fn inspect_config(args: ScanArgs) -> DoctorResult<ExitCode> {
         None,
         warn_retired_rule,
     )?;
-    print_config(&config, include_base);
+    print_config(&config, include_base)?;
     Ok(ExitCode::SUCCESS)
 }
 
-fn print_config(config: &DoctorConfig, include_base: IncludeBase) {
+fn print_config(config: &DoctorConfig, include_base: IncludeBase) -> DoctorResult<()> {
     match &config.origin.config_file {
-        Some(path) => println!("origin: {path}"),
-        None => println!("origin: workspace defaults"),
+        Some(path) => outln!("origin: {path}")?,
+        None => outln!("origin: workspace defaults")?,
     }
-    println!("workspace_root: {}", config.origin.workspace_root);
-    println!("config_dir: {}", config.origin.config_dir);
-    println!("profile: {}", config.profile.as_str());
-    println!("fail_on: {}", format_fail_on(config.fail_on));
-    println!("respect_gitignore: {}", config.respect_gitignore);
-    println!("include_low_confidence: {}", config.include_low_confidence);
-    println!("max_warnings: {}", format_max_warnings(config.max_warnings));
-    println!("paths.include: {}", format_list(&config.paths.include));
+    outln!("workspace_root: {}", config.origin.workspace_root)?;
+    outln!("config_dir: {}", config.origin.config_dir)?;
+    outln!("profile: {}", config.profile.as_str())?;
+    outln!("fail_on: {}", format_fail_on(config.fail_on))?;
+    outln!("respect_gitignore: {}", config.respect_gitignore)?;
+    outln!("include_low_confidence: {}", config.include_low_confidence)?;
+    outln!("max_warnings: {}", format_max_warnings(config.max_warnings))?;
+    outln!("paths.include: {}", format_list(&config.paths.include))?;
     let base = match include_base {
         IncludeBase::Package => "package",
         IncludeBase::Workspace => "workspace",
     };
-    println!("paths.include_base: {base}");
-    println!("paths.exclude: {}", format_list(&config.paths.exclude));
-    println!("baseline.enabled: {}", config.baseline.enabled);
-    println!(
+    outln!("paths.include_base: {base}")?;
+    outln!("paths.exclude: {}", format_list(&config.paths.exclude))?;
+    outln!("baseline.enabled: {}", config.baseline.enabled)?;
+    outln!(
         "baseline.file: {}",
         config.resolve_config_path(&config.baseline.file)
-    );
+    )?;
     if config.rules.is_empty() {
-        println!("rules: []");
+        outln!("rules: []")?;
     } else {
-        println!("rules:");
+        outln!("rules:")?;
         let settings = config.rule_settings();
         for (rule_id, rule) in &config.rules {
-            println!(
+            outln!(
                 "  {rule_id}: enabled={} severity={} confidence={}",
                 settings.is_enabled(rule_id),
                 format_optional_rule_severity(rule.severity),
                 format_optional_confidence(rule.confidence)
-            );
+            )?;
         }
     }
+    Ok(())
 }
 
 fn inspect_routes(args: ScanArgs) -> DoctorResult<ExitCode> {
     let options = check_options_from_scan_args(args, None, None);
     let (snapshot, _) = build_snapshot_with_warnings(&options, warn_retired_rule)?;
-    warn_about_unparsed_files(&snapshot);
+    warn_about_unparsed_files(&snapshot)?;
     for package in snapshot.workspace.selected() {
         if snapshot
             .route_index
             .package_has_unresolved_routes(&package.name)
         {
-            println!("Route coverage is partial for package `{}`.", package.name);
+            outln!("Route coverage is partial for package `{}`.", package.name)?;
         }
     }
     for route in &snapshot.route_index.routes {
-        println!(
+        outln!(
             "{:<7} {:<32} {:<24} route_layers={} router_layers={} state={} confidence={:?} source={}:{}",
             route.method.as_str(),
             route.path,
@@ -700,11 +700,11 @@ fn inspect_routes(args: ScanArgs) -> DoctorResult<ExitCode> {
             route.confidence,
             route.span.file,
             route.span.line
-        );
+        )?;
     }
     for router in &snapshot.route_index.routers {
         for fallback in &router.fallbacks {
-            println!(
+            outln!(
                 "{:<7} {:<32} {:<24} router={} confidence={:?} source={}:{}",
                 "FALLBACK",
                 "-",
@@ -717,11 +717,11 @@ fn inspect_routes(args: ScanArgs) -> DoctorResult<ExitCode> {
                 fallback.confidence,
                 fallback.span.file,
                 fallback.span.line
-            );
+            )?;
         }
     }
     for unresolved in &snapshot.route_index.unresolved_references {
-        println!(
+        outln!(
             "{:<7} {:<32} {:<24} router={} confidence={:?} source={}:{}",
             "UNRESOLVED",
             format!("{:?}", unresolved.kind),
@@ -730,53 +730,54 @@ fn inspect_routes(args: ScanArgs) -> DoctorResult<ExitCode> {
             unresolved.confidence,
             unresolved.span.file,
             unresolved.span.line
-        );
+        )?;
     }
     Ok(ExitCode::SUCCESS)
 }
 
-fn warn_about_unparsed_files(snapshot: &ProjectSnapshot) {
+fn warn_about_unparsed_files(snapshot: &ProjectSnapshot) -> DoctorResult<()> {
     for file in unparsed_files(snapshot) {
-        eprintln!("warning: could not parse {file}");
+        errln!("warning: could not parse {file}")?;
     }
+    Ok(())
 }
 
 fn inspect_modules(args: ScanArgs) -> DoctorResult<ExitCode> {
     let options = check_options_from_scan_args(args, None, None);
     let (snapshot, _) = build_snapshot_with_warnings(&options, warn_retired_rule)?;
-    warn_about_unparsed_files(&snapshot);
+    warn_about_unparsed_files(&snapshot)?;
     for package in snapshot.workspace.selected() {
         for target in &package.targets {
-            println!(
+            outln!(
                 "{:<6} {:<32} kind={} source={}",
                 "TARGET",
                 format!("{}::{}", package.name, target.name),
                 target.kind.join(","),
                 target.src_path
-            );
+            )?;
         }
     }
     for file in &snapshot.source_index.files {
-        println!(
+        outln!(
             "{:<6} {:<32} file={}",
             "FILE",
             format_module_path(&file.module_path),
             file.relative_path
-        );
+        )?;
         for module in &file.modules {
-            println!(
+            outln!(
                 "{:<6} {:<32} kind={:?} source={}:{}",
                 "MOD",
                 format_module_path(&module.module_path),
                 module.kind,
                 module.span.file,
                 module.span.line
-            );
+            )?;
         }
         for import in &file.uses {
             let visibility = if import.is_public { "pub" } else { "private" };
             let kind = if import.is_glob { "glob" } else { "named" };
-            println!(
+            outln!(
                 "{:<6} {:<32} target={} visibility={} kind={} source={}:{}",
                 "USE",
                 import.alias,
@@ -785,7 +786,7 @@ fn inspect_modules(args: ScanArgs) -> DoctorResult<ExitCode> {
                 kind,
                 import.span.file,
                 import.span.line
-            );
+            )?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -820,11 +821,11 @@ fn inspect_deps(args: ScanArgs) -> DoctorResult<ExitCode> {
         "tracing-subscriber",
     ] {
         if let Some(versions) = dependencies.versions_for(crate_name) {
-            println!(
+            outln!(
                 "{:<20} {}",
                 crate_name,
                 versions.iter().cloned().collect::<Vec<_>>().join(", ")
-            );
+            )?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -832,7 +833,7 @@ fn inspect_deps(args: ScanArgs) -> DoctorResult<ExitCode> {
 
 fn inspect_public_api() -> DoctorResult<ExitCode> {
     for symbol in crate::api::public_api_symbols() {
-        println!("{symbol}");
+        outln!("{symbol}")?;
     }
     Ok(ExitCode::SUCCESS)
 }

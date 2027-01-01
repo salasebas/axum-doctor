@@ -15,7 +15,9 @@ The following command reports `LRV2001` because `summary` follows `{year?}`.
 cargo laravel-doctor check '/archive/{year?}/summary'
 ```
 
-The command exits with `0` for no findings, `1` for findings, or `2` for a usage error.
+The command exits with `0` for no findings, `1` for findings, `2` for a usage error,
+or `4` if it cannot write the report. Closing the pipe early, as with `| head`, does
+not change the code.
 
 ## Rust API
 

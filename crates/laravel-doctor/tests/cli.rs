@@ -60,3 +60,16 @@ fn help_and_version_identify_the_cargo_command() -> Result<(), Box<dyn std::erro
         ));
     Ok(())
 }
+
+#[test]
+fn closing_the_pipe_early_keeps_the_failure_status() -> Result<(), Box<dyn std::error::Error>> {
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    let output = std::process::Command::new(assert_cmd::cargo::cargo_bin!("cargo-laravel-doctor"))
+        .args(["check", "/archive/{year?}/summary"])
+        .stdout(writer)
+        .output()?;
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(String::from_utf8(output.stderr)?, "");
+    Ok(())
+}

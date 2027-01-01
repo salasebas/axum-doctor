@@ -437,3 +437,64 @@ fn web_settings_precede_legacy_settings_and_cli_flags_win() -> TestResult {
     check_profile(command.args(["--profile", "prod"]), "prod")?;
     Ok(())
 }
+
+#[test]
+fn closing_the_pipe_early_keeps_the_exit_code_without_a_panic() -> TestResult {
+    let project = axum_project()?;
+    for (args, code) in [
+        (&["check", "--offline", "--fail-on", "error"][..], 1),
+        (&["check", "--offline", "--fail-on", "off"], 0),
+        (&["inspect", "routes", "--offline"], 0),
+        (&["explain", "AXD1004"], 0),
+    ] {
+        let (reader, writer) = std::io::pipe()?;
+        drop(reader);
+        let output = std::process::Command::new(cargo_bin!("cargo-web-doctor"))
+            .current_dir(project.path())
+            .args(args)
+            .stdout(writer)
+            .output()?;
+        assert_eq!(output.status.code(), Some(code), "{args:?}");
+        assert_eq!(String::from_utf8(output.stderr)?, "", "{args:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn init_writes_every_file_after_both_streams_close() -> TestResult {
+    let project = axum_project()?;
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    let status = std::process::Command::new(cargo_bin!("cargo-web-doctor"))
+        .current_dir(project.path())
+        .args(["init", "--github-action"])
+        .stdout(writer.try_clone()?)
+        .stderr(writer.try_clone()?)
+        .status()?;
+    assert_eq!(status.code(), Some(0));
+    assert!(project
+        .path()
+        .join(".github/workflows/web-doctor.yml")
+        .exists());
+
+    let rerun = std::process::Command::new(cargo_bin!("cargo-web-doctor"))
+        .current_dir(project.path())
+        .arg("init")
+        .stdout(writer.try_clone()?)
+        .stderr(writer)
+        .status()?;
+    assert_eq!(rerun.code(), Some(2));
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_disk_fails_with_a_clear_message() -> TestResult {
+    let output = std::process::Command::new(cargo_bin!("cargo-web-doctor"))
+        .arg("rules")
+        .stdout(fs::OpenOptions::new().write(true).open("/dev/full")?)
+        .output()?;
+    assert_eq!(output.status.code(), Some(4));
+    assert!(String::from_utf8(output.stderr)?.starts_with("error: failed to write to stdout: "));
+    Ok(())
+}

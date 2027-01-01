@@ -16,6 +16,8 @@ For `check` and `ci`, 0 means the scan passed and 1 means it hit a
 configuration return 2, Cargo discovery failures return 3, and I/O or
 internal errors return 4.
 
+If the program reading the output exits early, as with `| head`, the command
+finishes without an error and returns the same code as a complete read.
 
 ## Human output
 
