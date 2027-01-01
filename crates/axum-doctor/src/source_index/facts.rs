@@ -137,6 +137,7 @@ impl ParsedSource {
             uses: facts.uses,
             functions: facts.functions,
             constants: facts.constants,
+            macro_rules: facts.macro_rules,
             real_module_path: self.real_module_path.clone(),
             diagnostic_scopes: Default::default(),
             server_ranges: ranges,
@@ -153,6 +154,7 @@ struct SourceFacts {
     uses: Vec<UseImport>,
     functions: Vec<FunctionInfo>,
     constants: Vec<ConstantInfo>,
+    macro_rules: Vec<(Vec<String>, String)>,
 }
 
 struct SourceCollector<'a> {
@@ -175,6 +177,23 @@ impl SourceCollector<'_> {
 }
 
 impl<'ast> Visit<'ast> for SourceCollector<'_> {
+    fn visit_block(&mut self, _: &'ast syn::Block) {}
+
+    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+        if !item.mac.path.is_ident("macro_rules") {
+            return;
+        }
+        if let Some(name) = item
+            .ident
+            .as_ref()
+            .filter(|name| !self.test_code.contains(name.span()))
+        {
+            self.facts
+                .macro_rules
+                .push((self.module_path.clone(), name.to_string()));
+        }
+    }
+
     fn visit_item_fn(&mut self, function: &'ast ItemFn) {
         let start = function_start(function);
         let mut identifiers = BTreeSet::new();

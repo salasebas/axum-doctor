@@ -1,5 +1,8 @@
 #![cfg(feature = "unstable-api")]
 
+#[path = "reexports/private_imports.rs"]
+mod private_imports;
+
 use std::fs;
 
 use axum_doctor::unstable::build_project_snapshot;

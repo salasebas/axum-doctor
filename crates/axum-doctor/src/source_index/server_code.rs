@@ -24,6 +24,7 @@ pub(super) fn server_ranges(
     let mut collector = ServerCode {
         test_code,
         module_path: module_path.to_vec(),
+        local_aliases: Vec::new(),
         serve_imports: uses
             .iter()
             .filter(|import| !import.test_only && !import.type_only && is_serve_import(import))
@@ -53,6 +54,7 @@ type Symbol = (Vec<String>, String);
 struct ServerCode<'a> {
     test_code: &'a TestCode,
     module_path: Vec<String>,
+    local_aliases: Vec<String>,
     serve_imports: Vec<&'a UseImport>,
     shutdown_functions: BTreeSet<Symbol>,
     functions: Vec<(Symbol, &'a ItemFn)>,
@@ -79,17 +81,35 @@ impl<'ast> Visit<'ast> for ServerCode<'ast> {
         if self.test_code.contains(module.ident.span()) {
             return;
         }
+        let outer = std::mem::take(&mut self.local_aliases);
         self.module_path.push(module.ident.to_string());
         syn::visit::visit_item_mod(self, module);
         self.module_path.pop();
+        self.local_aliases = outer;
     }
 
     fn visit_block(&mut self, block: &'ast Block) {
+        let outer = self.local_aliases.len();
+        for statement in &block.stmts {
+            let item = match statement {
+                Stmt::Item(syn::Item::Use(item)) if !self.test_code.contains(item.span()) => item,
+                _ => continue,
+            };
+            let imports =
+                super::imports_of(item, &[], false, crate::model::SourceSpan::new("", 1, 1));
+            self.local_aliases.extend(
+                imports
+                    .into_iter()
+                    .filter(|import| !import.type_only && import.target == ["axum", "serve"])
+                    .map(|import| import.alias),
+            );
+        }
         let aliases = self
             .serve_imports
             .iter()
             .filter(|import| import.module_path == self.module_path)
             .map(|import| import.alias.as_str())
+            .chain(self.local_aliases.iter().map(String::as_str))
             .collect::<BTreeSet<_>>();
         let serves = |statement: &Stmt| {
             let mut search = ServeCall {
@@ -110,6 +130,7 @@ impl<'ast> Visit<'ast> for ServerCode<'ast> {
             self.ranges.extend(ranges);
         }
         syn::visit::visit_block(self, block);
+        self.local_aliases.truncate(outer);
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
