@@ -40,6 +40,7 @@ pub(super) struct RouterSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CloneSource {
+    pub(super) block: usize,
     pub(super) binding: String,
     pub(super) cloned_at: LineColumn,
 }
