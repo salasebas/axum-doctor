@@ -63,6 +63,7 @@ Test mounts leave production paths unchanged.
 
 Each `UNRESOLVED` entry marks one registration the analyzer could not resolve.
 For example, `.routes(routes!(list, create))` counts as one registration.
+So does a `.route(...)` call inside a loop or branch.
 The analyzer checks known routes, but the health and readiness rules
 (`AXD2006` and `AXD2007`) skip packages with partial coverage.
 

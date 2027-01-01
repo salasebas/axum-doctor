@@ -418,18 +418,61 @@ impl RouteIndex {
             .any(|reference| reference.package == package)
     }
 
+    pub(crate) fn root_routers(&self) -> impl Iterator<Item = &RouterTopology> {
+        let children = self
+            .routers
+            .iter()
+            .flat_map(RouterTopology::child_ids)
+            .collect::<BTreeSet<_>>();
+        self.routers
+            .iter()
+            .filter(move |router| !children.contains(router.id.as_str()))
+    }
+
+    fn package_trees(&self, package: &str) -> Vec<Vec<&RouterTopology>> {
+        let by_id = self
+            .routers
+            .iter()
+            .map(|router| (router.id.as_str(), router))
+            .collect::<BTreeMap<_, _>>();
+        self.root_routers()
+            .map(|root| {
+                let mut seen = BTreeSet::from([root.id.as_str()]);
+                let mut tree = vec![root];
+                let mut next = 0;
+                while let Some(router) = tree.get(next).copied() {
+                    next += 1;
+                    for id in router.child_ids().filter(|id| seen.insert(id)) {
+                        tree.extend(by_id.get(id));
+                    }
+                }
+                tree
+            })
+            .filter(|tree| tree.iter().any(|router| router.involves(package)))
+            .collect()
+    }
+
     pub(crate) fn package_missing_endpoint(&self, package: &str, paths: &[String]) -> bool {
-        let mut routes = self.package_routes(package).peekable();
-        routes.peek().is_some()
+        self.package_routes(package).next().is_some()
             && !self.package_has_unresolved_routes(package)
-            && !routes.any(|route| paths.contains(&route.path))
+            && self.package_trees(package).iter().all(|tree| {
+                let lists_endpoint = tree.first().is_some_and(|root| {
+                    root.routes
+                        .iter()
+                        .any(|node| paths.contains(&node.route.path))
+                });
+                !lists_endpoint
+                    && tree
+                        .iter()
+                        .all(|router| router.unresolved_references.is_empty())
+            })
     }
 
     #[must_use]
     pub fn package_has_fallback(&self, package: &str) -> bool {
-        self.routers
+        self.package_trees(package)
             .iter()
-            .filter(|router| router.package == package)
+            .flatten()
             .any(|router| !router.fallbacks.is_empty())
     }
 
@@ -439,8 +482,8 @@ impl RouteIndex {
     ) -> impl Iterator<Item = &'a RouterLayer> {
         self.routers
             .iter()
-            .filter(move |router| router.package == package)
             .flat_map(|router| router.router_layers.iter())
+            .filter(move |layer| layer.package == package)
     }
 
     pub fn package_route_layers<'a>(
@@ -449,8 +492,8 @@ impl RouteIndex {
     ) -> impl Iterator<Item = &'a RouteLayer> {
         self.routers
             .iter()
-            .filter(move |router| router.package == package)
             .flat_map(|router| router.route_layers.iter())
+            .filter(move |layer| layer.package == package)
     }
 }
 
@@ -529,6 +572,23 @@ pub struct RouterTopology {
     pub confidence: Confidence,
 }
 
+impl RouterTopology {
+    fn child_ids(&self) -> impl Iterator<Item = &str> {
+        let nested = self.nested.iter().map(|edge| &edge.child_router_id);
+        let merged = self.merges.iter().map(|edge| &edge.child_router_id);
+        nested.chain(merged).flatten().map(String::as_str)
+    }
+
+    fn involves(&self, package: &str) -> bool {
+        self.package == package
+            || self.routes.iter().any(|node| node.route.package == package)
+            || self
+                .unresolved_references
+                .iter()
+                .any(|call| call.package == package)
+    }
+}
+
 /// Route node within a router topology.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteNode {
@@ -572,6 +632,8 @@ pub struct FallbackInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteLayer {
     pub router_id: String,
+    /// Package that contains the call.
+    pub package: String,
     pub layer: String,
     pub span: SourceSpan,
     pub routes_before: usize,
@@ -583,6 +645,8 @@ pub struct RouteLayer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouterLayer {
     pub router_id: String,
+    /// Package that contains the call.
+    pub package: String,
     pub layer: String,
     pub span: SourceSpan,
     pub routes_before: usize,

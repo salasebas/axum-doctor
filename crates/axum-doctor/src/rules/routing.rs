@@ -152,33 +152,8 @@ pub(super) fn check_duplicate_routes(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    let referenced_router_ids = context
-        .project
-        .route_index
-        .routers
-        .iter()
-        .flat_map(|router| {
-            router
-                .nested
-                .iter()
-                .filter_map(|edge| edge.child_router_id.as_ref())
-                .chain(
-                    router
-                        .merges
-                        .iter()
-                        .filter_map(|edge| edge.child_router_id.as_ref()),
-                )
-        })
-        .cloned()
-        .collect::<BTreeSet<_>>();
     let mut groups: BTreeMap<(&str, HttpMethod, &str), Vec<&RouteInfo>> = BTreeMap::new();
-    for root in context
-        .project
-        .route_index
-        .routers
-        .iter()
-        .filter(|router| !referenced_router_ids.contains(&router.id))
-    {
+    for root in context.project.route_index.root_routers() {
         for node in &root.routes {
             let route = &node.route;
             groups

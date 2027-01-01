@@ -264,16 +264,6 @@ fn push_non_empty_path(paths: &mut Vec<Vec<String>>, path: &[String]) {
     }
 }
 
-pub(super) fn qualified_function_key(module_path: &[String], function_name: &str) -> String {
-    let mut path = module_path.to_vec();
-    path.push(function_name.to_string());
-    qualified_path_key(&path)
-}
-
-fn qualified_path_key(path: &[String]) -> String {
-    path.join("::")
-}
-
 pub(super) fn auth_markers(expr: &Expr, config: &DoctorConfig, file: &SourceFile) -> Vec<String> {
     let names = production_identifiers(expr, &file.test_code);
     config
