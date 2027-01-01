@@ -1,6 +1,6 @@
 # Web Doctor
 
-Static diagnostics for Rust web backends, starting with Axum.
+Run Web Doctor from your Axum project to check routes, middleware, and handlers.
 
 ```sh
 cargo install web-doctor --locked
@@ -11,14 +11,12 @@ cargo web-doctor check --format json
 cargo web-doctor check --format sarif --output findings.sarif
 ```
 
-The installed binary is `cargo-web-doctor`. It runs the Axum analyzer in
-process. Run `cargo web-doctor init` to create `web-doctor.toml`.
-Existing `axum-doctor.toml`
-settings, inline suppressions, and baselines work with either CLI.
+Run `cargo web-doctor init` to create `web-doctor.toml`. You can also keep your
+existing `axum-doctor.toml`, inline suppressions, and baselines.
 
-The scanner reads source files and runs `cargo metadata` without building or
-running your application. Use `--locked --offline` to keep dependency discovery
-offline and require an up-to-date lockfile.
+Web Doctor runs `cargo metadata` and reads source files without building or
+running your app. Use `--locked --offline` to prevent lockfile changes and
+network access.
 
-See the [project](https://github.com/salasebas/web-doctor) for source and
-[analyzer documentation](https://github.com/salasebas/web-doctor/tree/main/crates/axum-doctor/docs).
+See the [Axum analyzer guide](https://github.com/salasebas/web-doctor/tree/main/crates/axum-doctor)
+for configuration and CI options.
