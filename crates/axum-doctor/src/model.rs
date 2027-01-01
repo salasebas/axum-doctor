@@ -418,18 +418,56 @@ impl RouteIndex {
             .any(|reference| reference.package == package)
     }
 
+    /// Packages whose routers are joined with this package's routers, itself included.
+    fn joined_packages<'a>(&'a self, package: &'a str) -> BTreeSet<&'a str> {
+        let links = self
+            .routers
+            .iter()
+            .flat_map(|router| {
+                let routes = router.routes.iter().map(|node| &node.route.package);
+                let unresolved = router
+                    .unresolved_references
+                    .iter()
+                    .map(|call| &call.package);
+                routes
+                    .chain(unresolved)
+                    .map(|other| (router.package.as_str(), other.as_str()))
+            })
+            .filter(|(left, right)| left != right)
+            .collect::<BTreeSet<_>>();
+        let mut joined = BTreeSet::from([package]);
+        loop {
+            let known = joined.len();
+            for (left, right) in &links {
+                if joined.contains(left) || joined.contains(right) {
+                    joined.extend([left, right]);
+                }
+            }
+            if joined.len() == known {
+                return joined;
+            }
+        }
+    }
+
     pub(crate) fn package_missing_endpoint(&self, package: &str, paths: &[String]) -> bool {
-        let mut routes = self.package_routes(package).peekable();
-        routes.peek().is_some()
-            && !self.package_has_unresolved_routes(package)
-            && !routes.any(|route| paths.contains(&route.path))
+        let joined = self.joined_packages(package);
+        self.package_routes(package).next().is_some()
+            && !self
+                .unresolved_references
+                .iter()
+                .any(|reference| joined.contains(reference.package.as_str()))
+            && !self
+                .routes
+                .iter()
+                .any(|route| joined.contains(route.package.as_str()) && paths.contains(&route.path))
     }
 
     #[must_use]
     pub fn package_has_fallback(&self, package: &str) -> bool {
+        let joined = self.joined_packages(package);
         self.routers
             .iter()
-            .filter(|router| router.package == package)
+            .filter(|router| joined.contains(router.package.as_str()))
             .any(|router| !router.fallbacks.is_empty())
     }
 
@@ -439,8 +477,8 @@ impl RouteIndex {
     ) -> impl Iterator<Item = &'a RouterLayer> {
         self.routers
             .iter()
-            .filter(move |router| router.package == package)
             .flat_map(|router| router.router_layers.iter())
+            .filter(move |layer| layer.package == package)
     }
 
     pub fn package_route_layers<'a>(
@@ -449,8 +487,8 @@ impl RouteIndex {
     ) -> impl Iterator<Item = &'a RouteLayer> {
         self.routers
             .iter()
-            .filter(move |router| router.package == package)
             .flat_map(|router| router.route_layers.iter())
+            .filter(move |layer| layer.package == package)
     }
 }
 
@@ -572,6 +610,8 @@ pub struct FallbackInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteLayer {
     pub router_id: String,
+    /// Package that contains the call.
+    pub package: String,
     pub layer: String,
     pub span: SourceSpan,
     pub routes_before: usize,
@@ -583,6 +623,8 @@ pub struct RouteLayer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouterLayer {
     pub router_id: String,
+    /// Package that contains the call.
+    pub package: String,
     pub layer: String,
     pub span: SourceSpan,
     pub routes_before: usize,

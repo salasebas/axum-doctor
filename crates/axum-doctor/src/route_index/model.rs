@@ -20,26 +20,22 @@ pub(super) struct ExtractedTopology {
     pub(super) routes: Vec<RouteInfo>,
     pub(super) routers: Vec<RouterTopology>,
     pub(super) unresolved_references: Vec<UnresolvedRouteReference>,
-    pub(super) handler_keys: Vec<FunctionSymbolKey>,
+    pub(super) handler_keys: BTreeSet<FunctionSymbolKey>,
 }
 
-impl ExtractedTopology {
-    pub(super) fn extend(&mut self, other: Self) {
-        self.routes.extend(other.routes);
-        self.routers.extend(other.routers);
-        self.unresolved_references
-            .extend(other.unresolved_references);
-        self.handler_keys.extend(other.handler_keys);
-    }
-}
+/// Position of a file in the collector's list of production files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct FileId(pub(super) usize);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RouterSummary {
     pub(super) id: String,
-    pub(super) package: String,
+    /// ID of the constructor call, shared by clones and factory calls.
+    pub(super) origin: String,
+    pub(super) file: FileId,
     pub(super) label: Option<String>,
     pub(super) span: SourceSpan,
-    pub(super) operations: Vec<RouterOperation>,
+    pub(super) operations: Vec<RouterCall>,
     pub(super) initial_confidence: Confidence,
 }
 
@@ -210,6 +206,13 @@ impl Scope {
     }
 }
 
+/// An operation and the file that contains it, which can differ from the router's file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RouterCall {
+    pub(super) file: FileId,
+    pub(super) operation: RouterOperation,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum RouterOperation {
     Route(Rc<RouteCall>),
@@ -281,6 +284,7 @@ pub(super) struct RouterReference {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct MaterializedRoute {
     pub(super) id: String,
+    pub(super) file: FileId,
     pub(super) info: RouteInfo,
 }
 
@@ -354,9 +358,5 @@ impl FunctionSymbolKey {
             view: file.view,
             start,
         }
-    }
-
-    pub(super) fn in_file(&self, file: &SourceFile) -> bool {
-        self.package == file.package && self.file == file.scanned_path && self.view == file.view
     }
 }

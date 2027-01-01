@@ -382,16 +382,13 @@ impl FunctionSymbolIndex {
         }
     }
 
-    pub(super) fn local_function_path(
+    pub(super) fn resolve_factory(
         &self,
-        file: &SourceFile,
         scope: &Scope,
         segments: &[String],
-    ) -> Option<String> {
+    ) -> Option<FunctionSymbolKey> {
         match self.scoped_matches(scope, segments)?.as_slice() {
-            [resolved] if resolved.symbol.key.in_file(file) => {
-                Some(resolved.symbol.qualified_name())
-            }
+            [resolved] => Some(resolved.symbol.key.clone()),
             _ => None,
         }
     }
