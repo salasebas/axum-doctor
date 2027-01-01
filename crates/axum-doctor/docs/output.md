@@ -1,126 +1,92 @@
-# Output Contract
+# Reading scan reports
 
-`cargo axum-doctor check --format json` emits a versioned JSON report built from
-explicit public DTOs in `report_schema`.
+`check` and `ci` write the report to stdout. Use `--output PATH` to save it
+to a file or `--quiet` to suppress stdout. `--format human|json|sarif`
+overrides the environment and [configuration](configuration.md).
 
-`[output].format` and `WEB_DOCTOR_FORMAT` (or `AXUM_DOCTOR_FORMAT`) use the same formats as `--format`;
-the CLI flag has the highest precedence. Human output honors
-`[output].show_confidence` and `[output].show_rule_docs`. These controls do not
-change JSON or SARIF output. `[output].color` is parsed and reserved for future
-terminal color handling.
+If a selected package has no eligible Rust files, the CLI warns on stderr
+without changing the report or exit status. A file that fails to parse
+produces [AXD0008](rules/AXD0008.md), which counts toward the summary
+and exit threshold.
 
-Human output ends with a structured summary section:
+## Exit codes
 
-```txt
-summary:
-  critical: 0
-  error: 1
-  warning: 0
-  info: 0
-```
+For `check` and `ci`, 0 means the scan passed and 1 means it hit a
+[failure threshold](configuration.md#failure-thresholds). Invalid arguments or
+configuration return 2, Cargo discovery failures return 3, and I/O or
+internal errors return 4.
 
-When suppressions or baselines hide findings, a `filtered` section is shown with
-suppressed, baseline ignored, and stale baseline counts. Stale baseline counts
-also include a `baseline --prune` hint. `--verbose` appends human-only scan
-labels such as `scan time`, `packages selected`, `source files scanned`,
-`routes detected`, and diagnostic filter counts. It also lists the names of
-the selected packages.
 
-For each selected package with zero eligible Rust files, `check` and `ci` print
-the package name and file count to stderr. This warning leaves diagnostic
-counts, exit thresholds, and JSON and SARIF output unchanged.
+## Human output
 
-A file that cannot be parsed is an [`AXD0008`](rules/AXD0008.md) finding in
-every format. It counts toward the summary and the exit threshold.
+The summary counts findings by severity. The filtered counts show inline
+suppressions, baseline matches and stale baseline entries. Add `--verbose`
+for scan time, selected packages, file and route counts, and filter counts.
 
-`--github-annotations` emits GitHub Actions workflow commands to stderr as an
-additional side channel. It does not replace normal human, JSON, or SARIF output;
-use `--quiet` to suppress normal stdout output when only annotations are needed.
-Annotation records are deduplicated by diagnostic fingerprint, map `critical`
-and `error` to `::error`, `warn` to `::warning`, and `info` to `::notice`, and
-escape `%`, carriage return, line feed, comma, and colon.
+In `[output]`, `show_confidence` and `show_rule_docs` affect only human
+output. The scanner accepts `color` but ignores it.
 
-## Compatibility
+## JSON
 
-- `version` is the JSON schema version, not the crate version.
-- Additive fields may be added within the same schema version.
-- Renaming, removing, or changing the type of an existing public field requires
-  a schema version bump.
-- Diagnostic IDs are stable automation keys. Deprecate a rule explicitly
-  before replacing it. [Retired IDs](rules.md#retired-ids) remain reserved.
-  The analyzer retired the listed rules without a deprecation period or
-  replacement IDs.
-- Full source text and internal scanner indexes must not appear in JSON output.
+`cargo axum-doctor check --format json` emits a single object. Rust callers
+can read it as `axum_doctor::JsonReport`.
 
-## Current Top-Level Shape
+| Field | Meaning |
+| --- | --- |
+| `version` | Schema version, currently the string `"1"` |
+| `tool` | Command name and version |
+| `workspace_root` | Base directory for Rust source paths |
+| `profile`, `fail_on` | Effective profile and failure threshold |
+| `summary` | Counts by severity, suppressed findings, baseline matches and stale entries |
+| `diagnostics` | Findings after filtering |
+| `mode`, `diff` | `check` and `editor` have a null diff. `introduced-only` includes comparison details. |
 
-- `version`
-- `mode`
-- `tool`
-- `workspace_root`
-- `profile`
-- `fail_on`
-- `summary`
-- `diff`
-- `diagnostics`
+Use `id` to identify a rule and `fingerprint` to match a finding across
+scans. [Retired IDs](rules.md#retired-ids) stay reserved. Readers should
+accept new fields within a schema version. Removing or renaming fields
+or changing their types requires a new version. Reports exclude full
+source files and internal indexes.
 
-Each diagnostic includes both `span` and `range`. `span` is the compatibility
-location used by existing consumers. `range` adds start/end positions and the
-source fact that produced the location so editors can draw deterministic
-squiggles.
+For editor highlights, use `range` when present. It contains a file, start
+and end positions and an optional source fact. It may mark a single point
+when only the older `span` location is available. Both locations, SARIF
+locations and fingerprints use workspace-relative Rust source paths,
+even when you select a single package.
 
-For Rust source files, `span.file`, `range.file`, and SARIF locations use the
-real file path relative to `workspace_root`. A finding in `api/src/lib.rs`
-keeps that path even when you select only the `api` package. The fingerprint
-includes the same workspace-relative path.
+## Introduced-only comparisons
 
-For normal check runs, `mode` is `check` and `diff` is `null`.
+[Introduced-only CI](configuration.md#ci) keeps findings whose fingerprints are absent
+from a local base report. Identical findings get suffixes in source order
+starting with `occurrence-2`. Visible suppressed findings include
+`suppressed` and have their own numbering.
 
-Editor integrations call the library entry points `run_editor_check` or
-`EditorWorkspace::check` with `FileOverlay` values for unsaved buffers. Editor
-JSON reports use `mode = "editor"` and keep `diff = null`; they otherwise use
-the same diagnostic fields, fingerprints, summaries, and range contract as normal
-check reports. Current editor ranges are best-effort static ranges. Diagnostics with
-only a compatibility `span` still serialize a point-like `range`; diagnostics
-with known source facts can emit wider ranges, for example the
-`allow_credentials(true)` token for AXD3006.
+In the [Rust API](public-api.md), `ScanOptions.changed_files` and
+`changed_ranges` accept absolute or workspace-relative paths. Use line
+numbers from the current source. Identical findings outside the changed
+ranges get numbered first so they match the base report first.
 
-Introduced-only reports are emitted by:
+After comparison, either a matching file or an overlapping line range
+keeps a new finding. With no filters, all new findings remain. New
+AXD0008 findings and findings with a route identity in the fingerprint
+always survive these filters.
 
-```bash
-cargo axum-doctor check --introduced-only --base-report base-report.json --format json
-```
+The `diff` object records the resolved `base` path, a null `head`, the
+supplied `changed_files` and `changed_ranges`, and five counts.
 
-Introduced-only JSON uses `mode = "introduced-only"` and fills `diff` with:
+| Count | Findings |
+| --- | --- |
+| `base_diagnostic_count` | Read from the base report |
+| `current_diagnostic_count` | Found before comparison |
+| `unchanged_diagnostic_count` | Matched a base fingerprint |
+| `scoped_out_diagnostic_count` | New but outside the requested files and ranges |
+| `introduced_diagnostic_count` | New and included in the report |
 
-- `base`: the resolved local base report path,
-- `head`: reserved for future local head metadata and currently `null`,
-- `changed_files`: optional API-supplied secondary changed-file filters,
-- `changed_ranges`: optional API-supplied secondary changed-range filters,
-- `base_diagnostic_count`: diagnostics read from the base report,
-- `current_diagnostic_count`: diagnostics found before introduced-only filtering,
-- `introduced_diagnostic_count`: diagnostics emitted after filtering,
-- `unchanged_diagnostic_count`: current diagnostics with fingerprints already in
-  the base report,
-- `scoped_out_diagnostic_count`: fingerprint-new non-route diagnostics removed
-  by optional changed-file/range filters.
+## GitHub Actions
 
-The primary comparison key is each diagnostic `fingerprint`. The first of
-several identical findings keeps the plain fingerprint. Later ones end in
-`occurrence-2`, `occurrence-3` and so on, in source order. Suppressed findings
-shown by `show_suppressions` add `suppressed` before any occurrence suffix and
-are numbered separately.
+Use [SARIF 2.1.0](configuration.md#ci) for code scanning. It carries the same findings
+as JSON. Each rule's `defaultConfiguration.enabled` reflects the catalog
+default even when you override it locally.
 
-In `ScanOptions`, `changed_files` and `changed_ranges` accept absolute paths
-or paths relative to `workspace_root`.
-
-When an introduced-only run sets `changed_ranges`, findings outside the ranges
-are numbered first, so unchanged code keeps matching the base report. After that
-comparison, changed files and ranges only filter the result. They do not hide
-AXD0008, or route diagnostics whose stable fingerprint contains a new route
-identity.
-
-SARIF output follows the SARIF 2.1.0 format and uses the same processed
-diagnostic stream and rule metadata as JSON output.
-The SARIF rule descriptor records the catalog default in
-`defaultConfiguration.enabled`, even when a local override enables the rule.
+`--github-annotations` also writes one annotation per fingerprint to
+stderr. Critical and error findings become errors, warnings become
+warnings and informational findings become notices.

@@ -1,94 +1,86 @@
-# Writing Rules
+# Add an Axum rule
 
-Rules are deterministic functions over `RuleContext`:
+Describe the failure, the runtime behavior that causes it and a similar case
+that should pass. Identify evidence the scanner can collect without building
+or running the project.
 
-```rust
-fn check_example(context: &RuleContext<'_>, metadata: &RuleMetadata) -> Vec<Diagnostic>
+Check the [rule catalog](rules.md) and `docs/rules/` for active and retired IDs.
+`AXD0007` belongs to unused suppressions. Reserve unassigned IDs starting at
+`AXD7004` for config validation.
+
+## Choose the evidence
+
+A check takes `&RuleContext<'_>` and `&RuleMetadata` and returns `Vec<Diagnostic>`.
+Keep it deterministic and free of side effects. Choose one `RuleExecutionMode`.
+
+| Evidence | Mode |
+| --- | --- |
+| Cargo metadata, workspace facts or suppressions | `Workspace` |
+| Non-Rust files such as Dockerfiles | `WorkspaceFileScan` |
+| Rust source patterns | `SourceFileScan` |
+| Registered routes | `RouteIndex` |
+| Router topology and layer order | `RouteTree` |
+| Handler or function bodies | `HandlerBody` |
+| Diagnostics emitted during post-processing | `DiagnosticPipeline` |
+
+Prefer parsed syntax and indexed facts. Extend the scanner if a fact is missing.
+Use raw text only in file scan modes when structured facts cannot express the
+pattern. Give each finding a stable fingerprint and a concrete fix. For secrets,
+report only safe identifiers and value classes. Omit excerpts, values and prefixes.
+
+## Diagnostic wording
+
+Describe the general trigger in `explanation` and the specific finding in
+`message`. Put the fix in `remediation` and reuse it for `help` when it applies.
+If coverage is uncertain, tell the reader what to verify. See
+[AXD3003](rules/AXD3003.md) for both outcomes.
+
+## Rule page template
+
+Use [AXD2003](rules/AXD2003.md) as an example. For retired IDs, keep the
+title, retirement reason and migration advice. The CLI displays that page
+verbatim.
+
+```markdown
+# <ID> - <Catalog title>
+
+## What it checks
+
+State the trigger and any limits that change how to interpret the finding.
+For opt-in rules, show how to enable the check.
+
+## How to fix
+
+Give the smallest correct change. Include an example when order or syntax matters.
+
+## Fixtures
+
+- [scenario](../../fixtures/scenario/)
 ```
 
-Rules should:
+Link to a failing case and, when useful, a similar case that passes.
+Consider a table when comparing outcomes.
 
-- avoid side effects
-- avoid executing project code
-- emit diagnostics only with concrete evidence
-- include remediation help
-- set confidence honestly
-- produce stable fingerprints
-- be configurable through rule severity/confidence overrides
+## Register and test the rule
 
-Before adding a rule, write down the problem in concrete operational terms:
+1. Define metadata and the check in the owning category. Set severity and
+   confidence to match the evidence and respect configuration overrides.
+   `src/rules/registry.rs` combines registries. Pipeline diagnostics need only
+   catalog metadata.
+2. Add `docs/rules/<ID>.md` or record why local docs are unavailable. Update
+   `expected_rule_catalog()` and `built_in_rule_modes_match_expected_ids()` in `src/rules.rs`.
+3. If the pattern is often intentional or depends on unseen policy, call
+   `.opt_in()` and update `OFF_BY_DEFAULT` in `tests/fixtures.rs` and the
+   [opt-in list](rules.md).
+4. Add [fixtures](https://github.com/salasebas/web-doctor/tree/main/crates/axum-doctor/fixtures)
+   for the failure and a valid case. Add focused tests for complex logic.
 
-- what production failure or maintenance risk the rule is meant to prevent
-- which Axum, Tower, Cargo, or deployment behavior makes the check valid
-- which common project shapes should not be reported
-- what evidence the scanner can collect without building or running user code
+Run the fixture and catalog checks from the workspace root.
 
-Research runtime behavior before encoding a heuristic. Prefer facts from Cargo
-metadata, parsed Rust syntax, route topology, and structured scanner indexes.
-Use raw source scanning only when the rule mode allows file scanning and the
-pattern cannot be represented with existing facts.
-
-Every new rule should have:
-
-- one fixture that triggers it and records the expected diagnostic in
-  `expected-diagnostics.json`
-- one fixture that does not trigger it, usually with
-  `"allow_extra_diagnostics": false`
-- a positive fixture expectation so the built-in rule inventory guard stays
-  complete
-- a focused test when the logic is not trivial
-- metadata next to the owning rule implementation or category-local registry:
-  id, title, category, default severity, default confidence, whether the rule is
-  on by default, tags, docs location, explanation, and remediation
-- a local docs page under `docs/rules/<RULE_ID>.md`, or an explicit missing-docs
-  reason when local docs are intentionally absent
-
-Choose one `RuleExecutionMode` for the rule:
-
-- `Workspace` for package/workspace facts and suppressions
-- `WorkspaceFileScan` for non-Rust workspace files such as Dockerfiles
-- `DiagnosticPipeline` for diagnostics created by post-processing rather than a
-  runnable rule check, such as stale suppression reporting
-- `SourceFileScan` for Rust source-file pattern checks
-- `RouteIndex` for route facts
-- `RouteTree` for router topology facts such as layering order
-- `HandlerBody` for handler/function-body checks
-
-If a rule needs facts outside its mode, improve the scanner fact layer instead
-of reaching into unrelated raw data.
-
-Prefer source and Cargo metadata evidence over broad text guesses. If a rule is
-mostly opinion, default to `info` or `warn` and `medium` or `low` confidence.
-Rules that detect secret-like material must emit structured, non-sensitive
-facts such as the rule id, safe identifier name, and value class instead of
-source excerpts, literal values, or credential prefixes.
-
-Fixture expectations should stay narrow: rule id, severity, stable file suffix,
-stable line, and an optional message substring. Do not snapshot the full report
-unless the report schema itself is under test.
-
-Call `.opt_in()` on the rule definition when findings are often intentional or
-depend on facts the analyzer cannot see. Add the rule to `OFF_BY_DEFAULT` in
-`tests/fixtures.rs` and to the list in `docs/rules.md`.
-
-Before raising severity or confidence, or shipping a broad default rule that
-could be opinion-heavy, run a real-repo noise sweep. Convert confirmed
-false-positive or noisy shapes into strict fixtures while keeping fixture
-expectations narrow.
-
-Run the fixture matrix while developing a rule:
-
-```bash
-cargo test -p axum-doctor --test fixtures --all-features
+```sh
+cargo test -p axum-doctor --all-features --test fixtures
+cargo test -p axum-doctor --all-features --lib built_in_rule_
 ```
 
-Run the full rule metadata invariants before sending a rule change:
-
-```bash
-cargo test -p axum-doctor --all-features built_in_rule_metadata_is_complete
-```
-
-When changing metadata for an existing rule, update the structured catalog
-characterization in `src/rules.rs` intentionally. `src/rules/registry.rs` should
-only compose local registries and pipeline metadata; it should not own rule
-prose or point executable rules at no-op checks.
+[Review findings on real projects](noise-sweeps.md) before introducing a broad
+default check or raising severity or confidence.

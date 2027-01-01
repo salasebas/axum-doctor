@@ -31,6 +31,21 @@ again, then the baseline commit. Pass the baseline summary first each time.
 The [saved runs](baseline/) produced two false alarms for Atuin analysis
 even though all six runs used the same binary.
 
+## Baseline on 2026-12-30
+
+Six [runs](baseline/) of the same binary (`b429700`, Apple M5 Pro) covered
+608 files. Times show the median of six run medians, with the range in
+brackets. The last two columns show the smallest simulated time reduction needed for
+[detection in at least 90% of comparisons](#check-repeatability).
+
+| Project | Files | Diagnostics | Analysis ms | CLI ms | Analysis sensitivity | CLI sensitivity |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| crates.io | 363 | 4 | 340.59 [331.41, 436.75] | 825.79 [774.35, 991.35] | 68% | 69% |
+| docs.rs | 47 | 0 | 86.66 [80.21, 100.53] | 528.80 [494.75, 589.76] | Not reached | 72% |
+| atuin | 36 | 3 | 28.07 [25.92, 33.17] | 485.23 [426.62, 608.54] | 42% | 54% |
+| chroma | 102 | 4 | 160.91 [147.93, 194.41] | 682.09 [613.46, 861.05] | 83% | 68% |
+| kanidm | 60 | 2 | 134.58 [124.85, 141.39] | 542.45 [500.45, 634.46] | 80% | 64% |
+
 ## Interpret the verdict
 
 The [runner](run.py) builds a locked release binary and scans each
