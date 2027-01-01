@@ -1,5 +1,8 @@
 #![cfg(feature = "unstable-api")]
 
+#[path = "reexports/private_imports.rs"]
+mod private_imports;
+
 use std::fs;
 
 use axum_doctor::unstable::build_project_snapshot;
@@ -797,59 +800,6 @@ fn a_reexport_cycle_resolves_from_any_module_in_any_order() -> Result<(), Box<dy
         }
     }
     assert_eq!(resolved_handlers(&[("src/lib.rs", &source)])?, expected);
-    Ok(())
-}
-
-#[test]
-fn private_imports_are_visible_to_descendants() -> Result<(), Box<dyn std::error::Error>> {
-    assert_handlers(&[
-        (
-            "use self::users::list; mod routes { APP }",
-            "super::list",
-            Some("users::list"),
-        ),
-        (
-            "use self::users::list; mod routes { use super::*; APP }",
-            "list",
-            Some("users::list"),
-        ),
-        (
-            "use self::users::*; mod routes { APP }",
-            "super::list",
-            Some("users::list"),
-        ),
-        (
-            "mod api { use super::users::list; } mod routes { APP }",
-            "super::api::list",
-            None,
-        ),
-    ])
-}
-
-#[test]
-fn method_imports_do_not_shadow_module_handlers() -> Result<(), Box<dyn std::error::Error>> {
-    assert_handlers(&[(
-        "use self::users::*;
-        struct Server;
-        impl Server { fn run() { use self::admins::list; let _ = list; } }
-        mod routes { APP }",
-        "super::list",
-        Some("users::list"),
-    )])
-}
-
-#[test]
-fn private_imports_stay_in_their_cargo_target() -> Result<(), Box<dyn std::error::Error>> {
-    let other = "mod users { pub fn list() {} } use users::list;";
-    assert_eq!(
-        resolved_handlers(&[
-            ("src/lib.rs", "mod routes;"),
-            ("src/routes.rs", &app("super::list")),
-            ("src/main.rs", other),
-            ("tests/api.rs", other),
-        ])?,
-        [("src/routes.rs".to_owned(), None)]
-    );
     Ok(())
 }
 
