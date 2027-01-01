@@ -1,15 +1,14 @@
-#[cfg(feature = "unstable-api")]
-mod private_cargo_home;
-
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread;
 
 use assert_cmd::cargo::CommandCargoExt;
 use axum_doctor::JsonReport;
 use tempfile::TempDir;
+
+#[cfg(feature = "unstable-api")]
+use crate::support::cargo_home::use_private_cargo_home;
+use crate::support::cases::check_cases;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -419,7 +418,6 @@ fn current_lock_needs_no_registry() -> TestResult {
     Ok(())
 }
 
-#[path = "cargo_discovery/patches.rs"]
 mod patches;
 
 struct Case {
@@ -562,38 +560,6 @@ const UNSUPPORTED_WORKSPACES: &[Case] = &[
         p.write("ws/.cargo/config.toml", "include = ['extra.toml']\n")
     }),
 ];
-
-fn check_cases<T: Sync>(
-    cases: &[T],
-    name: impl Fn(&T) -> String + Sync,
-    check: impl Fn(&T, &str) -> TestResult + Sync,
-) -> TestResult {
-    let next = AtomicUsize::new(0);
-    let worker = || {
-        while let Some(case) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let name = name(case);
-            check(case, &name).map_err(|error| format!("{name}: {error}"))?;
-        }
-        Ok::<_, String>(())
-    };
-    let workers = thread::available_parallelism()?.get().min(cases.len());
-    let failures = thread::scope(|scope| {
-        let workers = (0..workers)
-            .map(|_| scope.spawn(worker))
-            .collect::<Vec<_>>();
-        workers
-            .into_iter()
-            .map(|worker| {
-                worker
-                    .join()
-                    .unwrap_or_else(|_| Err("a case panicked".into()))
-            })
-            .filter_map(Result::err)
-            .collect::<Vec<_>>()
-    });
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-    Ok(())
-}
 
 fn assert_resolved_by_cargo(cases: &[Case]) -> TestResult {
     check_cases(
@@ -955,25 +921,24 @@ fn dependency_outputs_ignore_packages_that_only_the_lock_lists() -> TestResult {
 #[test]
 #[cfg(feature = "unstable-api")]
 fn public_snapshot_keeps_the_dependency_graph() -> TestResult {
-    private_cargo_home::run("public_snapshot_keeps_the_dependency_graph", || {
-        use axum_doctor::{unstable::build_project_snapshot, ScanOptions};
+    use axum_doctor::{unstable::build_project_snapshot, ScanOptions};
 
-        let project = Project::new()?;
-        project.write_crate("ws/axum", "axum", "0.8.1")?;
-        project.write("ws/axum/Cargo.toml", &manifest("axum", ""))?;
-        project.replace("ws/Cargo.toml", "'zeta', 'alpha'", "'zeta', 'axum'")?;
-        project.write(
-            "ws/zeta/Cargo.toml",
-            &manifest("zeta", "axum = { path = '../axum' }"),
-        )?;
-        project.lock()?;
-        let (snapshot, _) = build_project_snapshot(&ScanOptions {
-            manifest_path: Some(project.path("ws/Cargo.toml").try_into()?),
-            offline: true,
-            ..ScanOptions::default()
-        })?;
-        let names = snapshot.dependencies.versions.keys().collect::<Vec<_>>();
-        assert_eq!(names, ["axum", "zeta"]);
-        Ok(())
-    })
+    use_private_cargo_home();
+    let project = Project::new()?;
+    project.write_crate("ws/axum", "axum", "0.8.1")?;
+    project.write("ws/axum/Cargo.toml", &manifest("axum", ""))?;
+    project.replace("ws/Cargo.toml", "'zeta', 'alpha'", "'zeta', 'axum'")?;
+    project.write(
+        "ws/zeta/Cargo.toml",
+        &manifest("zeta", "axum = { path = '../axum' }"),
+    )?;
+    project.lock()?;
+    let (snapshot, _) = build_project_snapshot(&ScanOptions {
+        manifest_path: Some(project.path("ws/Cargo.toml").try_into()?),
+        offline: true,
+        ..ScanOptions::default()
+    })?;
+    let names = snapshot.dependencies.versions.keys().collect::<Vec<_>>();
+    assert_eq!(names, ["axum", "zeta"]);
+    Ok(())
 }

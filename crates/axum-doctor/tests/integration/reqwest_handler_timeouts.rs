@@ -1,12 +1,10 @@
-#[path = "support/lockfile.rs"]
-mod lockfile;
-
 use std::error::Error;
 use std::fs;
 
 use axum_doctor::{run_check, Diagnostic, ScanOptions, Severity};
 use camino::Utf8PathBuf;
-use lockfile::lock_dependencies;
+
+use crate::support::lockfile::lock_dependencies;
 
 type TestResult = Result<(), Box<dyn Error>>;
 

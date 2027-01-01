@@ -1,13 +1,11 @@
-#[path = "cargo_home.rs"]
-mod cargo_home;
-
 use std::error::Error;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
-pub use cargo_home::use_private_cargo_home;
 use toml::{Table, Value};
+
+use super::cargo_home::use_private_cargo_home;
 
 /// Replaces registry dependencies with empty local crates, so Cargo resolves them offline.
 pub fn stub_dependencies(root: &Path) -> Result<(), Box<dyn Error>> {

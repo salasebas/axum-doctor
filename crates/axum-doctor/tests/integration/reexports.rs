@@ -1,19 +1,14 @@
-#![cfg(feature = "unstable-api")]
-
-#[path = "reexports/block_scopes.rs"]
 mod block_scopes;
-#[path = "reexports/private_imports.rs"]
 mod private_imports;
-#[path = "support/stubs.rs"]
-mod stubs;
-mod support;
 
 use std::fs;
 
 use axum_doctor::unstable::build_project_snapshot;
 use axum_doctor::{run_check, Confidence, Profile, ScanOptions};
 use camino::Utf8PathBuf;
-use stubs::stub_dependencies;
+
+use crate::support;
+use crate::support::stubs::stub_dependencies;
 
 const HANDLERS: &str = "
 pub mod users {

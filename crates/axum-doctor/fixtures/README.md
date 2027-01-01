@@ -25,5 +25,5 @@ should pass. This example comes from [cors_builder_chains](cors_builder_chains/)
   If unrelated findings are allowed, use `absent` to forbid specific matches.
 - Use `summary` to check counts for `suppressed`, `baseline_ignored` or `baseline_stale`.
 
-Run `cargo test -p axum-doctor --all-features --test fixtures` from the workspace root.
+Run `cargo test -p axum-doctor --all-features --test integration fixtures::` from the workspace root.
 See [Writing rules](../docs/writing-rules.md) for registration and metadata checks.

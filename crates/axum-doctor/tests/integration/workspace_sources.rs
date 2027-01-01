@@ -1,6 +1,3 @@
-#[path = "support/cargo_home.rs"]
-mod cargo_home;
-
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -8,8 +5,9 @@ use std::process::Command;
 use assert_cmd::cargo::CommandCargoExt;
 use axum_doctor::{run_check, FileOverlay, JsonReport, ScanOptions, SourceRange};
 use camino::Utf8PathBuf;
-use cargo_home::use_private_cargo_home;
 use tempfile::TempDir;
+
+use crate::support::cargo_home::use_private_cargo_home;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

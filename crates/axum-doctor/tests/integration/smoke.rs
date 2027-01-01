@@ -1,11 +1,3 @@
-#[path = "support/fixture.rs"]
-mod fixture;
-#[path = "support/lockfile.rs"]
-mod lockfile;
-#[path = "support/stubs.rs"]
-mod stubs;
-mod support;
-
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
@@ -21,9 +13,11 @@ use axum_doctor::{
     FileOverlay, JsonReport, JsonScanMode, OutputFormat, Profile, RuleSeverity, ScanOptions,
 };
 use camino::Utf8PathBuf;
-use fixture::copy_fixture;
+
+use crate::support;
+use crate::support::fixture::copy_fixture;
 #[cfg(feature = "unstable-api")]
-use stubs::{stub_dependencies, use_private_cargo_home};
+use crate::support::{cargo_home::use_private_cargo_home, stubs::stub_dependencies};
 
 #[cfg(feature = "unstable-api")]
 const HARD_CODED_SECRET_SENTINEL: &str = "AXUM_DOCTOR_TEST_SENTINEL_DO_NOT_USE";

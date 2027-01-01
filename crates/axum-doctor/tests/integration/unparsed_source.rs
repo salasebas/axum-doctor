@@ -1,6 +1,3 @@
-#[path = "support/lockfile.rs"]
-mod lockfile;
-
 use std::collections::BTreeSet;
 use std::fs;
 use std::process::{Command, Output};
@@ -11,8 +8,9 @@ use axum_doctor::{
     SourceRange,
 };
 use camino::Utf8PathBuf;
-use lockfile::lock_dependencies;
 use tempfile::TempDir;
+
+use crate::support::lockfile::lock_dependencies;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

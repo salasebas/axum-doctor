@@ -1,11 +1,9 @@
-#[path = "support/lockfile.rs"]
-mod lockfile;
-
 use std::fs;
 
 use axum_doctor::{run_check, Diagnostic, Profile, ScanOptions, Severity};
 use camino::Utf8PathBuf;
-use lockfile::lock_dependencies;
+
+use crate::support::lockfile::lock_dependencies;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -20,7 +18,7 @@ fn scan_files<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result
     fs::create_dir(root.join("src"))?;
     fs::write(
         root.join("Cargo.toml"),
-        include_str!("../fixtures/request_body_defaults/Cargo.toml"),
+        include_str!("../../fixtures/request_body_defaults/Cargo.toml"),
     )?;
     fs::write(
         root.join("axum-doctor.toml"),
