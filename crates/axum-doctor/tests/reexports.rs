@@ -1,5 +1,7 @@
 #![cfg(feature = "unstable-api")]
 
+#[path = "reexports/block_scopes.rs"]
+mod block_scopes;
 #[path = "reexports/private_imports.rs"]
 mod private_imports;
 
