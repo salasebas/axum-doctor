@@ -1,9 +1,16 @@
+#[path = "support/lockfile.rs"]
+mod lockfile;
+#[cfg(feature = "unstable-api")]
+#[path = "support/stubs.rs"]
+mod stubs;
+
 use std::fs;
 use std::process::Command;
 
 use assert_cmd::cargo::CommandCargoExt;
 use axum_doctor::{run_check, ScanOptions, ScanReport};
 use camino::Utf8PathBuf;
+use lockfile::lock_dependencies;
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -22,20 +29,15 @@ impl Project {
     fn new(source: &str) -> TestResult<Self> {
         let dir = tempfile::tempdir()?;
         let root = Utf8PathBuf::try_from(dir.path().canonicalize()?)?;
-        fs::create_dir_all(root.join("axum/src"))?;
         fs::create_dir(root.join("src"))?;
-        fs::write(
-            root.join("axum/Cargo.toml"),
-            "[package]\nname = 'axum'\nversion = '0.8.0'\nedition = '2021'\n",
-        )?;
-        fs::write(root.join("axum/src/lib.rs"), "")?;
         fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = 'app'\nversion = '0.1.0'\nedition = '2021'\n\
-             [dependencies]\naxum = { path = 'axum' }\n\
-             [workspace]\nresolver = '2'\nexclude = ['axum']\n",
+             [dependencies]\naxum = '0.8'\n\
+             [workspace]\nresolver = '2'\n",
         )?;
         fs::write(root.join("src/lib.rs"), source)?;
+        lock_dependencies(root.as_std_path())?;
         Ok(Self { root, _dir: dir })
     }
 
@@ -116,6 +118,7 @@ pub mod api {
   pub(crate) fn other() { #![allow(unused)] }
   const unsafe extern "C" fn run() {}"#,
     )?;
+    stubs::stub_dependencies(project.root.as_std_path())?;
     let (snapshot, _) = axum_doctor::unstable::build_project_snapshot(&ScanOptions {
         manifest_path: Some(project.root.join("Cargo.toml")),
         offline: true,

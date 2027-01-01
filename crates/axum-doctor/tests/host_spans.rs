@@ -1,8 +1,12 @@
+#[path = "support/lockfile.rs"]
+mod lockfile;
+
 use std::fs;
 
 use axum_doctor::{
     run_check, run_editor_check, DoctorResult, EditorWorkspace, ScanOptions, ScanReport,
 };
+use lockfile::lock_dependencies;
 use proc_macro2::{extra::invalidate_current_thread_spans, Ident, Span};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -20,6 +24,7 @@ fn assert_host_spans_untouched(check: fn(&ScanOptions) -> DoctorResult<ScanRepor
     )?;
     fs::create_dir(project.path().join("src"))?;
     fs::write(project.path().join("src/main.rs"), "fn main() {}\n")?;
+    lock_dependencies(project.path())?;
     let options = ScanOptions {
         manifest_path: Some(manifest.try_into()?),
         workspace: true,

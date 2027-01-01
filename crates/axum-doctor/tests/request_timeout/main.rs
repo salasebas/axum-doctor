@@ -1,4 +1,6 @@
 mod branch_joins;
+#[path = "../support/lockfile.rs"]
+mod lockfile;
 mod modules_and_packages;
 #[path = "../support/mod.rs"]
 mod support;
@@ -9,6 +11,7 @@ use std::path::Path;
 
 use axum_doctor::{run_check, Diagnostic, Profile, ScanOptions, Severity};
 use camino::Utf8PathBuf;
+use lockfile::lock_dependencies;
 
 const IMPORTS: &str = "
 use std::time::Duration;
@@ -53,6 +56,7 @@ fn scan(root: &Path) -> Result<Vec<Finding>, Box<dyn std::error::Error>> {
 }
 
 fn diagnostics(root: &Path) -> Result<Vec<Diagnostic>, Box<dyn std::error::Error>> {
+    lock_dependencies(root)?;
     support::enable_rules(root, &["AXD3003"])?;
     let manifest = Utf8PathBuf::from_path_buf(root.join("Cargo.toml"))
         .map_err(|path| format!("path is not UTF-8: {}", path.display()))?;

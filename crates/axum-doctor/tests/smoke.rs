@@ -1,8 +1,14 @@
+#[path = "support/fixture.rs"]
+mod fixture;
+#[path = "support/lockfile.rs"]
+mod lockfile;
+#[path = "support/stubs.rs"]
+mod stubs;
 mod support;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use assert_cmd::cargo::CommandCargoExt;
 #[cfg(feature = "unstable-api")]
@@ -15,6 +21,9 @@ use axum_doctor::{
     FileOverlay, JsonReport, JsonScanMode, OutputFormat, Profile, RuleSeverity, ScanOptions,
 };
 use camino::Utf8PathBuf;
+use fixture::copy_fixture;
+#[cfg(feature = "unstable-api")]
+use stubs::{stub_dependencies, use_private_cargo_home};
 
 #[cfg(feature = "unstable-api")]
 const HARD_CODED_SECRET_SENTINEL: &str = "AXUM_DOCTOR_TEST_SENTINEL_DO_NOT_USE";
@@ -863,6 +872,7 @@ fn rules_sarif_outputs_rule_catalog() -> Result<(), Box<dyn std::error::Error>> 
 fn ast_route_extraction_resolves_handlers_and_ignores_text(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("ast_route_extraction")?;
+    stub_dependencies(fixture.path())?;
     let manifest = path(fixture.path().join("Cargo.toml"))?;
     let (snapshot, _) = build_project_snapshot(&ScanOptions {
         manifest_path: Some(manifest.clone()),
@@ -950,6 +960,7 @@ fn ast_route_extraction_resolves_handlers_and_ignores_text(
 fn module_index_resolves_imports_reexports_and_duplicate_handlers(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("module_resolution")?;
+    stub_dependencies(fixture.path())?;
     let manifest = path(fixture.path().join("Cargo.toml"))?;
     let (snapshot, _) = build_project_snapshot(&ScanOptions {
         manifest_path: Some(manifest.clone()),
@@ -1069,6 +1080,7 @@ fn module_index_resolves_imports_reexports_and_duplicate_handlers(
 #[cfg(feature = "unstable-api")]
 fn scanner_accepts_in_memory_file_overlays() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("module_resolution")?;
+    stub_dependencies(fixture.path())?;
     let manifest = path(fixture.path().join("Cargo.toml"))?;
     let source = fs::read_to_string(fixture.path().join("src/main.rs"))?;
     let overlaid_source = source.replace("/detail", "/profile");
@@ -1313,6 +1325,7 @@ fn scanner_ignores_overlay_for_symlink_escape() -> Result<(), Box<dyn std::error
 fn route_topology_tracks_nested_merged_layers_fallback_state_and_unresolved(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("route_topology")?;
+    stub_dependencies(fixture.path())?;
     let manifest = path(fixture.path().join("Cargo.toml"))?;
     let (snapshot, _) = build_project_snapshot(&ScanOptions {
         manifest_path: Some(manifest.clone()),
@@ -2061,15 +2074,6 @@ fn enable_permissive_cors_rule(root: &Path) -> std::io::Result<()> {
     )
 }
 
-fn copy_fixture(name: &str) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
-    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("fixtures")
-        .join(name);
-    let destination = tempfile::tempdir()?;
-    copy_dir(&source, destination.path())?;
-    Ok(destination)
-}
-
 fn copy_fixture_enabling(
     name: &str,
     rule: &str,
@@ -2079,27 +2083,9 @@ fn copy_fixture_enabling(
     Ok(fixture)
 }
 
-fn copy_dir(source: &Path, destination: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    fs::create_dir_all(destination)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let source_path = entry.path();
-        if entry.file_name() == "target" {
-            continue;
-        }
-
-        let destination_path = destination.join(entry.file_name());
-        if source_path.is_dir() {
-            copy_dir(&source_path, &destination_path)?;
-        } else if source_path.is_file() {
-            fs::copy(&source_path, &destination_path)?;
-        }
-    }
-    Ok(())
-}
-
 #[cfg(feature = "unstable-api")]
 fn write_basic_workspace(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    use_private_cargo_home();
     fs::write(
         root.join("Cargo.toml"),
         r#"[package]
