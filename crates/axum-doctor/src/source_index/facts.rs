@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fs;
+use std::path::MAIN_SEPARATOR;
 use std::rc::Rc;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -69,7 +70,7 @@ pub(super) fn read_source(
     };
 
     Ok(ParsedSource {
-        relative_path: relative_path.to_owned(),
+        relative_path: with_forward_slashes(relative_path),
         text: text.into(),
         test_only,
         test_code,
@@ -121,10 +122,9 @@ impl ParsedSource {
         SourceFile {
             package: package.name.clone(),
             path: path.to_owned(),
-            scanned_path: path
-                .strip_prefix(&package.package_root)
-                .unwrap_or(path)
-                .to_owned(),
+            scanned_path: with_forward_slashes(
+                path.strip_prefix(&package.package_root).unwrap_or(path),
+            ),
             relative_path: self.relative_path.clone(),
             module_path,
             text: self.text.clone(),
@@ -418,19 +418,23 @@ fn import_target(prefix: &[String], name: &syn::Ident) -> Vec<String> {
     target
 }
 
+fn with_forward_slashes(path: &Utf8Path) -> Utf8PathBuf {
+    path.as_str().replace(MAIN_SEPARATOR, "/").into()
+}
+
 pub(super) fn file_module_path(relative_path: &Utf8Path) -> Vec<String> {
-    let Some(source_path) = relative_path.as_str().strip_prefix("src/") else {
+    let Ok(source_path) = relative_path.strip_prefix("src") else {
         return Vec::new();
     };
-    if matches!(source_path, "lib.rs" | "main.rs") {
+    if matches!(source_path.as_str(), "lib.rs" | "main.rs") {
         return Vec::new();
     }
 
     module_segments(source_path)
 }
 
-pub(super) fn module_segments(source_path: &str) -> Vec<String> {
-    let mut segments = source_path.split('/').collect::<Vec<_>>();
+pub(super) fn module_segments(source_path: &Utf8Path) -> Vec<String> {
+    let mut segments = source_path.iter().collect::<Vec<_>>();
     if segments.last() == Some(&"mod.rs") {
         segments.pop();
     } else {

@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 use assert_cmd::cargo::CommandCargoExt;
@@ -233,10 +234,13 @@ fn inspect_reports_the_absolute_path_of_an_unparsed_member_file() -> TestResult 
         .output()?;
     let stderr = String::from_utf8(output.stderr)?;
     assert!(output.status.success(), "{stderr}");
-    assert!(
-        stderr.contains(&format!("{}:1:", file.display())),
-        "{stderr}"
-    );
+    let reported = stderr
+        .split_once("could not parse ")
+        .and_then(|(_, rest)| rest.split_once(":1:"))
+        .map(|(path, _)| Path::new(path))
+        .ok_or_else(|| stderr.clone())?;
+    assert!(reported.is_absolute(), "{stderr}");
+    assert_eq!(reported.canonicalize()?, file);
     Ok(())
 }
 

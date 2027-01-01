@@ -195,7 +195,12 @@ pub(crate) fn unparsed_files(snapshot: &ProjectSnapshot) -> Vec<String> {
         .unparsed()
         .map(|(file, error)| {
             let span = unparsed_source::span(file.rust_source(), error);
-            let path = snapshot.workspace.root.join(&file.relative_path);
+            let path = snapshot
+                .workspace
+                .root
+                .join(&file.relative_path)
+                .components()
+                .collect::<Utf8PathBuf>();
             format!("{path}:{}:{}: {error}", span.line, span.column)
         })
         .collect()

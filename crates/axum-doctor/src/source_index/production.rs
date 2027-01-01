@@ -111,7 +111,7 @@ impl<'a> ModuleWalk<'a> {
                 continue;
             }
             let relative = path.strip_prefix(directory).unwrap_or(path);
-            let module = module_segments(relative.as_str());
+            let module = module_segments(relative);
             let origins = roots
                 .map(|target| source_target(package, target))
                 .filter(|target| {

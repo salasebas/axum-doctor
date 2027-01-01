@@ -59,7 +59,7 @@ impl Discovery {
         let Some(versions) = versions.as_ref().filter(|_| self.options.locked) else {
             return analyze(verify()?);
         };
-        let Ok(candidate) = self.workspace_info(&self.members, versions) else {
+        let Ok(candidate) = self.workspace_info(versions) else {
             return analyze(verify()?);
         };
         thread::scope(|scope| {
@@ -97,7 +97,7 @@ impl Discovery {
                 return Ok(self.resolved()?.0);
             }
         }
-        self.workspace_info(&self.members, axum_versions)
+        self.workspace_info(axum_versions)
     }
 
     /// Resolves the dependency graph with Cargo, which can access the network.
@@ -117,20 +117,18 @@ impl Discovery {
                 )),
             });
         }
-        let workspace = self.workspace_info(metadata, &resolved_axum_versions(metadata))?;
+        let workspace = self.workspace_info(&resolved_axum_versions(metadata))?;
         Ok((workspace, dependency_index(metadata)))
     }
 
     fn workspace_info(
         &self,
-        metadata: &Metadata,
         resolved_axum: &BTreeMap<String, Version>,
     ) -> DoctorResult<WorkspaceInfo> {
-        let member_ids: BTreeSet<_> = metadata.workspace_members.iter().collect();
+        let metadata = &self.members;
         let mut packages = metadata
             .packages
             .iter()
-            .filter(|package| member_ids.contains(&package.id))
             .map(|package| package_info(package, resolved_axum))
             .collect::<DoctorResult<Vec<_>>>()?;
         packages.sort_by(|left, right| left.name.cmp(&right.name));
