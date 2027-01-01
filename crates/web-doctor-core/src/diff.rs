@@ -135,7 +135,7 @@ fn lines_overlap(left_start: usize, left_end: usize, right_start: usize, right_e
 }
 
 fn normalized_scope_path(path: &Utf8Path, workspace_root: &Utf8Path) -> String {
-    let relative = if path.is_absolute() {
+    let relative = if path.has_root() {
         path.strip_prefix(workspace_root).unwrap_or(path)
     } else {
         path

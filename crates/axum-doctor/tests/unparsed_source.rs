@@ -181,6 +181,7 @@ fn baseline_commands_refuse_an_incomplete_scan() -> TestResult {
     assert!(project.cli(&["baseline", "--write"])?.status.success());
     let before = fs::read_to_string(&baseline)?;
     project.break_admin()?;
+    let unparsed_admin = format!("{}:2:12", project.root.join("src").join("admin.rs"));
 
     for config in ["", "AXD0008 = 'off'"] {
         project.configure(config)?;
@@ -188,7 +189,7 @@ fn baseline_commands_refuse_an_incomplete_scan() -> TestResult {
             let output = project.cli(&["baseline", operation])?;
             let stderr = String::from_utf8(output.stderr)?;
             assert_eq!(output.status.code(), Some(2), "{operation}: {stderr}");
-            assert!(stderr.contains("src/admin.rs:2:12"), "{stderr}");
+            assert!(stderr.contains(&unparsed_admin), "{stderr}");
             assert_eq!(fs::read_to_string(&baseline)?, before, "{operation}");
         }
     }
@@ -220,11 +221,12 @@ fn unparsed_files_with_non_ascii_names_keep_separate_identities() -> TestResult 
 fn inspect_warns_about_unparsed_files() -> TestResult {
     let project = Project::new()?;
     project.break_admin()?;
+    let unparsed_admin = format!("{}:2:12", project.root.join("src").join("admin.rs"));
     for command in ["routes", "modules"] {
         let output = project.cli(&["inspect", command])?;
         let stderr = String::from_utf8(output.stderr)?;
         assert!(output.status.success(), "{stderr}");
-        assert!(stderr.contains("src/admin.rs:2:12"), "{command}: {stderr}");
+        assert!(stderr.contains(&unparsed_admin), "{command}: {stderr}");
     }
     Ok(())
 }
