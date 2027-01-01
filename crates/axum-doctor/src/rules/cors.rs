@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use proc_macro2::Span;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
@@ -7,7 +5,7 @@ use syn::{Expr, ExprCall, ExprMethodCall, Lit};
 use web_doctor_core::rust_rules::{is_test_only_expr, visit_macro_arguments, TestCode};
 
 use crate::model::SourceFile;
-use crate::source_index::{binding_name, call_span, production_args, ungrouped_expression};
+use crate::source_index::{call_span, production_args, ungrouped_expression, LocalValues};
 
 pub(super) fn cors_policies(file: &SourceFile) -> Vec<CorsPolicy> {
     let Some(parsed) = file.parsed() else {
@@ -19,7 +17,7 @@ pub(super) fn cors_policies(file: &SourceFile) -> Vec<CorsPolicy> {
     let mut collector = CorsPolicies {
         tests: &file.test_code,
         policies: Vec::new(),
-        bindings: BTreeMap::new(),
+        bindings: LocalValues::default(),
     };
     collector.visit_file(parsed);
     collector.policies
@@ -28,9 +26,10 @@ pub(super) fn cors_policies(file: &SourceFile) -> Vec<CorsPolicy> {
 struct CorsPolicies<'a> {
     tests: &'a TestCode,
     policies: Vec<CorsPolicy>,
-    bindings: BTreeMap<String, usize>,
+    bindings: LocalValues,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct CorsPolicy {
     pub(super) expression: Span,
     pub(super) constructor: &'static str,
@@ -38,15 +37,17 @@ pub(super) struct CorsPolicy {
     wildcard_methods: bool,
     wildcard_headers: bool,
     credentials: Option<Span>,
+    configured: bool,
 }
 
 impl CorsPolicy {
     pub(super) fn is_permissive(&self) -> bool {
-        self.wildcard_origin || self.wildcard_methods || self.wildcard_headers
+        self.configured && (self.wildcard_origin || self.wildcard_methods || self.wildcard_headers)
     }
 
     pub(super) fn wildcard_credentials(&self) -> Option<Span> {
-        self.credentials.filter(|_| self.wildcard_origin)
+        self.credentials
+            .filter(|_| self.configured && self.wildcard_origin)
     }
 }
 
@@ -69,31 +70,21 @@ impl<'ast> Visit<'ast> for CorsPolicies<'_> {
             .init
             .as_ref()
             .and_then(|init| self.inspect(&init.expr));
-        if let Some(name) = binding_name(&local.pat) {
-            let name = name.to_string();
-            self.bindings.remove(&name);
-            if let Some((index, _)) = policy {
-                self.bindings.insert(name, index);
-            }
-        }
         if let Some((_, otherwise)) = local.init.as_ref().and_then(|init| init.diverge.as_ref()) {
             self.visit_expr(otherwise);
         }
+        self.bindings
+            .bind(&local.pat, policy.map(|(index, _)| index));
     }
 
     fn visit_expr_assign(&mut self, assign: &'ast syn::ExprAssign) {
         let policy = self.inspect(&assign.right);
-        if let Expr::Path(path) = assign.left.as_ref() {
-            if let Some(name) = path.path.get_ident() {
-                let name = name.to_string();
-                self.bindings.remove(&name);
-                if let Some((index, _)) = policy {
-                    self.bindings.insert(name, index);
-                }
-                return;
-            }
+        if !self
+            .bindings
+            .assign(&assign.left, policy.map(|(index, _)| index))
+        {
+            self.visit_expr(&assign.left);
         }
-        self.visit_expr(&assign.left);
     }
 
     fn visit_macro(&mut self, invocation: &'ast syn::Macro) {
@@ -132,11 +123,7 @@ impl CorsPolicies<'_> {
                     }),
                 ))
             }
-            Expr::Path(path) => self
-                .bindings
-                .get(&path.path.get_ident()?.to_string())
-                .copied()
-                .map(|index| (index, None)),
+            Expr::Path(_) => self.bindings.get(expr).map(|index| (index, None)),
             expr => {
                 visit::visit_expr(self, expr);
                 None
@@ -172,6 +159,7 @@ impl CorsPolicies<'_> {
             wildcard_methods: permissive,
             wildcard_headers: permissive,
             credentials: None,
+            configured: true,
         })
     }
 
@@ -185,6 +173,15 @@ impl CorsPolicies<'_> {
         }
 
         let (index, inline) = value?;
+        if call.method == "clone" {
+            let mut policy = self.policies[index];
+            let start = call.method.span();
+            policy.expression = start.join(call.paren_token.span.close()).unwrap_or(start);
+            policy.configured = false;
+            let index = self.policies.len();
+            self.policies.push(policy);
+            return Some((index, Some(policy.expression)));
+        }
         let policy = &mut self.policies[index];
         let inline = inline.map(|start| {
             policy.expression = start
@@ -195,10 +192,20 @@ impl CorsPolicies<'_> {
         let mut args = production_args(&call.args, self.tests);
         let arg = args.next().filter(|_| args.next().is_none());
         match call.method.to_string().as_str() {
-            "allow_origin" => policy.wildcard_origin = arg.is_some_and(is_any),
-            "allow_methods" => policy.wildcard_methods = arg.is_some_and(is_any),
-            "allow_headers" => policy.wildcard_headers = arg.is_some_and(is_any),
+            "allow_origin" => {
+                policy.configured = true;
+                policy.wildcard_origin = arg.is_some_and(is_any);
+            }
+            "allow_methods" => {
+                policy.configured = true;
+                policy.wildcard_methods = arg.is_some_and(is_any);
+            }
+            "allow_headers" => {
+                policy.configured = true;
+                policy.wildcard_headers = arg.is_some_and(is_any);
+            }
             "allow_credentials" => {
+                policy.configured = true;
                 policy.credentials = if arg.is_some_and(is_true) {
                     call.method.span().join(call.paren_token.span.close())
                 } else {

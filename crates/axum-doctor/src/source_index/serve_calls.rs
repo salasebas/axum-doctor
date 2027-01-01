@@ -1,18 +1,17 @@
-use std::collections::BTreeMap;
-
 use proc_macro2::Span;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, ExprCall, Item, ItemMod, Local, Stmt};
 use web_doctor_core::rust_rules::{is_test_only_expr, visit_macro_arguments, TestCode};
 
-use super::{binding_name, call_span, imports_of, production_args, ungrouped_expression};
+use super::{call_span, imports_of, production_args, ungrouped_expression, LocalValues};
 use crate::model::{SourceSpan, UseImport};
 
 #[derive(Clone, Copy)]
 pub(crate) struct ServeCall {
     pub(crate) span: Span,
     pub(crate) graceful_shutdown: bool,
+    pub(crate) awaited_without_shutdown: bool,
 }
 
 pub(super) fn serve_calls(
@@ -30,7 +29,7 @@ pub(super) fn serve_calls(
         imports,
         module_path: module_path.to_vec(),
         local_imports: Vec::new(),
-        bindings: BTreeMap::new(),
+        bindings: LocalValues::default(),
         calls: Vec::new(),
     };
     visitor.visit_file(syntax);
@@ -42,12 +41,15 @@ struct ServeCalls<'a> {
     imports: &'a [UseImport],
     module_path: Vec<String>,
     local_imports: Vec<Vec<UseImport>>,
-    bindings: BTreeMap<String, usize>,
+    bindings: LocalValues,
     calls: Vec<ServeCall>,
 }
 
 impl ServeCalls<'_> {
     fn imported(&self, name: &str) -> bool {
+        if self.bindings.shadows(name) {
+            return false;
+        }
         self.local_imports
             .iter()
             .rev()
@@ -75,6 +77,7 @@ impl ServeCalls<'_> {
                 self.calls.push(ServeCall {
                     span: call_span(call),
                     graceful_shutdown: false,
+                    awaited_without_shutdown: false,
                 });
                 Some(index)
             }
@@ -90,10 +93,13 @@ impl ServeCalls<'_> {
                 }
                 (call.method == "tcp_nodelay").then_some(index)
             }
-            Expr::Path(path) => self
-                .bindings
-                .get(&path.path.get_ident()?.to_string())
-                .copied(),
+            Expr::Await(awaited) => {
+                if let Some(index) = self.inspect(&awaited.base) {
+                    self.calls[index].awaited_without_shutdown = true;
+                }
+                None
+            }
+            Expr::Path(_) => self.bindings.get(expr),
             expr => {
                 visit::visit_expr(self, expr);
                 None
@@ -110,7 +116,9 @@ impl<'ast> Visit<'ast> for ServeCalls<'_> {
     fn visit_item(&mut self, item: &'ast Item) {
         if !self.tests.contains(item.span()) {
             let enclosing_imports = std::mem::take(&mut self.local_imports);
+            let enclosing_bindings = std::mem::take(&mut self.bindings);
             visit::visit_item(self, item);
+            self.bindings = enclosing_bindings;
             self.local_imports = enclosing_imports;
         }
     }
@@ -122,7 +130,7 @@ impl<'ast> Visit<'ast> for ServeCalls<'_> {
     }
 
     fn visit_block(&mut self, block: &'ast Block) {
-        let outer = std::mem::take(&mut self.bindings);
+        let outer = self.bindings.clone();
         let imports = block
             .stmts
             .iter()
@@ -146,31 +154,17 @@ impl<'ast> Visit<'ast> for ServeCalls<'_> {
             .init
             .as_ref()
             .and_then(|init| self.inspect(&init.expr));
-        if let Some(name) = binding_name(&local.pat) {
-            let name = name.to_string();
-            self.bindings.remove(&name);
-            if let Some(value) = value {
-                self.bindings.insert(name, value);
-            }
-        }
         if let Some((_, otherwise)) = local.init.as_ref().and_then(|init| init.diverge.as_ref()) {
             self.visit_expr(otherwise);
         }
+        self.bindings.bind(&local.pat, value);
     }
 
     fn visit_expr_assign(&mut self, assign: &'ast syn::ExprAssign) {
         let value = self.inspect(&assign.right);
-        if let Expr::Path(path) = assign.left.as_ref() {
-            if let Some(name) = path.path.get_ident() {
-                let name = name.to_string();
-                self.bindings.remove(&name);
-                if let Some(value) = value {
-                    self.bindings.insert(name, value);
-                }
-                return;
-            }
+        if !self.bindings.assign(&assign.left, value) {
+            self.visit_expr(&assign.left);
         }
-        self.visit_expr(&assign.left);
     }
 
     fn visit_macro(&mut self, invocation: &'ast syn::Macro) {

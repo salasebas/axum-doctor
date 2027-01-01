@@ -1,4 +1,5 @@
 mod facts;
+mod local_values;
 mod overlay;
 mod production;
 mod scopes;
@@ -12,8 +13,9 @@ use crate::model::{FileOverlay, SourceIndex, WorkspaceInfo};
 use crate::DoctorResult;
 
 pub(crate) use self::facts::{function_start, imports_of};
-pub(crate) use self::production::{binding_name, call_span, production_args, ungrouped_expression};
+pub(crate) use self::production::{call_span, production_args, ungrouped_expression};
 
+pub(crate) use self::local_values::LocalValues;
 pub(crate) use self::serve_calls::ServeCall;
 
 use self::overlay::SourceBoundary;

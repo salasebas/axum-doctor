@@ -31,15 +31,6 @@ pub(crate) fn ungrouped_expression(expression: &Expr) -> &Expr {
     }
 }
 
-pub(crate) fn binding_name(pattern: &syn::Pat) -> Option<&syn::Ident> {
-    match pattern {
-        syn::Pat::Ident(pattern) => Some(&pattern.ident),
-        syn::Pat::Type(pattern) => binding_name(&pattern.pat),
-        syn::Pat::Paren(pattern) => binding_name(&pattern.pat),
-        _ => None,
-    }
-}
-
 pub(crate) fn call_span(call: &syn::ExprCall) -> Span {
     let start = call.func.span();
     start.join(call.paren_token.span.close()).unwrap_or(start)

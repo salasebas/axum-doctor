@@ -793,3 +793,62 @@ fn expression_locations_exclude_attributes_and_evidence_excludes_arguments() -> 
     }
     Ok(())
 }
+
+#[test]
+fn cors_clones_keep_independent_policies() -> TestResult {
+    let project = Project::new(
+        r#"fn run() {
+    let base = CorsLayer::new();
+    let private = base.clone().allow_origin(origin).allow_credentials(true);
+    let public = base.allow_origin(Any);
+    let base = CorsLayer::new();
+    let first = base.clone().allow_methods(Any);
+    let second = base.clone().allow_headers(Any);
+    let broad = CorsLayer::permissive();
+    let strict = broad.clone().allow_origin(o).allow_methods(m).allow_headers(h);
+    use_both(broad.clone(), broad.clone());
+    use_layer(strict);
+}
+"#,
+    )?;
+    fs::write(
+        project.dir.path().join("axum-doctor.toml"),
+        "[rules]\nAXD3005 = 'warn'\n",
+    )?;
+    let report = run_check(&project.options)?;
+    assert_eq!(lines(&report, "AXD3005"), [2, 6, 7, 8]);
+    assert!(lines(&report, "AXD3006").is_empty());
+    Ok(())
+}
+
+#[test]
+fn shutdown_tracking_respects_nested_scopes_and_local_shadowing() -> TestResult {
+    let project = Project::new(
+        r#"use axum::serve;
+async fn run() {
+    let server = serve(listener, app);
+    tokio::spawn(async move { server.with_graceful_shutdown(signal()).await });
+    let server = serve(listener, app);
+    if flag {
+        server.with_graceful_shutdown(signal()).await;
+    } else {
+        server.with_graceful_shutdown(other_signal()).await;
+    }
+    let server = serve(listener, app);
+    if flag {
+        server.with_graceful_shutdown(signal()).await;
+    } else {
+        server.await;
+    }
+    {
+        let serve = || {};
+        { serve(); }
+    }
+    serve(listener, app).await;
+}
+"#,
+    )?;
+    let report = run_check(&project.options)?;
+    assert_eq!(lines(&report, "AXD1003"), [11, 21]);
+    Ok(())
+}

@@ -30,7 +30,7 @@ pub(super) fn check_missing_graceful_shutdown(
         .source_index
         .production_files()
         .flat_map(|file| {
-            file.serve_calls.iter().filter(|call| !call.graceful_shutdown).map(|call| {
+            file.serve_calls.iter().filter(|call| !call.graceful_shutdown || call.awaited_without_shutdown).map(|call| {
                 base(metadata)
                     .package(file.package.clone())
                     .range(source_range(file, call.span))
