@@ -1,81 +1,13 @@
-# Web Doctor Agent Guide
+# Repo shape
 
-## Repo Shape
+- `web-doctor-core` owns shared rules, diagnostics, filtering, and reporting. Test it without framework dependencies.
+- `web-doctor` provides `cargo web-doctor` for Axum projects.
+- `axum-doctor` owns the Axum analyzer, Rust API, CLI, fixtures, and rule docs.
+- `actix-doctor`, `rocket-doctor`, `salvo-doctor`, `warp-doctor`, and `laravel-rust-doctor` check route patterns or path segments.
+- `laravel-doctor` re-exports `laravel-rust-doctor`’s route check and provides `cargo laravel-doctor`.
 
-- Keep framework-independent rules, filtering, and rendering in
-  `crates/web-doctor-core`. Test them without Axum in that crate's `tests/`.
-- Keep the universal Cargo command in `crates/web-doctor`.
-- Keep the Axum analyzer, its CLI and Rust API in `crates/axum-doctor`.
-  Its tests, fixtures and rule docs live alongside that package.
-- The workspace forbids unsafe code.
+# Conventions
 
-## Working Rules
-
-- Read nearby code and tests before changing behavior. Prefer existing module
-  boundaries and error styles.
-- Keep diffs focused. Do not mix documentation cleanup, behavior changes, and
-  dependency upgrades unless the task asks for it.
-- Use `rg` / `rg --files` for searches.
-- Do not commit generated/vendor trees or local scratch files.
-- Do not add dependencies casually. Keep optional framework integrations behind
-  feature flags.
-- Preserve user changes in the worktree and work around them.
-
-## Checks
-
-Run the narrowest checks that cover touched code plus plausible side effects. Set `package` to the affected crate name.
-
-```bash
-cargo fmt --all --check
-cargo clippy -p "$package" --all-targets --all-features -- -D warnings
-cargo test -p "$package" --all-features
-```
-
-For library crates, also run `cargo test -p "$package" --doc --all-features`.
-
-Use workspace-wide checks when touching shared configuration, features,
-release metadata, or multiple crates:
-
-```bash
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-targets --all-features
-```
-
-For feature boundaries, also check:
-
-```bash
-cargo check -p "$package" --no-default-features
-```
-
-If `cargo-nextest` is available, prefer:
-
-```bash
-cargo nextest run --workspace --all-features
-```
-
-## Rust Style
-
-- Prefer private modules and explicitly exported public crate API.
-- Prefer explicit `Result` errors over panics.
-- `unwrap_used`, `expect_used`, and `panic` are workspace `warn` lints; under
-  `-D warnings` they fail builds, including tests.
-- Avoid boolean or ambiguous `Option` parameters in public APIs. Prefer enums,
-  builders, or typed options when they make call sites self-documenting.
-- Keep match statements exhaustive when practical.
-- Use inline format arguments, collapse nested `if` statements when clear, and
-  prefer method references over redundant closures.
-- In tests, return `Result<(), Box<dyn std::error::Error>>` and use `?` for
-  fallible setup instead of `.unwrap()` / `.expect()`.
-- Prefer integration tests for public diagnostic behavior. Add unit tests close
-  to private parsing or analysis logic when that makes edge cases clearer.
-- Keep diagnostics structured. Avoid ad hoc string parsing when Rust syntax,
-  route metadata, or future Axum-aware helpers can express the behavior.
-- Avoid growing large modules. Add focused modules before files become hard to
-  scan.
-
-## Release Notes
-
-- This workspace uses `release-plz` and Conventional Commits to manage release
-  PRs and tags.
-- Keep README claims aligned with implemented behavior.
-- Do not hardcode future release versions in docs.
+- Prefer parsed syntax and route metadata when available.
+- Split large modules by responsibility.
+- Use Conventional Commits for `release-plz`.
