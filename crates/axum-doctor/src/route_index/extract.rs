@@ -14,9 +14,9 @@ use crate::source_index::{function_start, production_args};
 use super::bindings::{binding_uses, BindingFlow, UnfollowedCode};
 use super::materialize::TopologyMaterializer;
 use super::model::{
-    ExtractedTopology, FallbackCall, FileId, FunctionSymbolKey, HandlerReference, LayerCall,
-    MergeCall, MethodRouterCall, NestCall, RouteCall, RouterCall, RouterOperation, RouterReference,
-    RouterSummary, Scope, StateCall, UnresolvedCall,
+    CloneSource, ExtractedTopology, FallbackCall, FileId, FunctionSymbolKey, HandlerReference,
+    LayerCall, MergeCall, MethodRouterCall, NestCall, RouteCall, RouterCall, RouterOperation,
+    RouterReference, RouterSummary, Scope, StateCall, UnresolvedCall,
 };
 use super::paths::{
     auth_markers, expr_path_ident, expr_reference, is_router_constructor, method_router_calls,
@@ -284,18 +284,17 @@ impl FunctionRouteAnalyzer<'_, '_> {
         let uses = binding_uses(body, &self.file.test_code);
         let positions = |name: &str| uses.get(name).map(Vec::as_slice).unwrap_or_default();
         let mut routers = std::mem::take(&mut self.env);
-        routers.retain(|name, summary| {
-            let Some(source) = &summary.plain_clone_of else {
-                return true;
-            };
-            if self.flows[name].uses(positions(name)) > 0 {
-                return true;
+        while let Some((name, source)) = routers.iter().find_map(|(name, summary)| {
+            let source = summary.plain_clone_of.clone()?;
+            self.flows[name]
+                .is_unused(positions(name))
+                .then(|| (name.clone(), source))
+        }) {
+            routers.remove(&name);
+            if let Some(flow) = self.flows.get_mut(&source.binding) {
+                flow.discard_clone(source.cloned_at);
             }
-            if let Some(flow) = self.flows.get_mut(source) {
-                flow.discard_clone();
-            }
-            false
-        });
+        }
         for (name, summary) in routers {
             if !self.flows[&name].only_forwarded(positions(&name)) {
                 self.push_candidate_root(summary);
@@ -475,7 +474,10 @@ impl FunctionRouteAnalyzer<'_, '_> {
                     .zip(expr_path_ident(receiver));
                 summary.plain_clone_of = None;
                 if let Some((call, source)) = clone {
-                    summary.plain_clone_of = (calls.len() == 1).then_some(source);
+                    summary.plain_clone_of = (calls.len() == 1).then(|| CloneSource {
+                        binding: source,
+                        cloned_at: call.method.span().start(),
+                    });
                     summary.span = method_span(self.file, call);
                     summary.id = router_id(self.file, &summary.span);
                     summary.file = self.file_id;
@@ -504,14 +506,12 @@ impl FunctionRouteAnalyzer<'_, '_> {
                         }
                     }
                 }
+                let (_, preceding) = block.block.stmts.split_last()?;
+                for statement in preceding {
+                    self.record_unfollowed_code(statement);
+                }
                 let summary = self.router_from_expr(tail);
                 self.scope = outer;
-                if summary.is_some() {
-                    let (_, preceding) = block.block.stmts.split_last()?;
-                    for statement in preceding {
-                        self.record_unfollowed_code(statement);
-                    }
-                }
                 summary
             }
             _ => None,

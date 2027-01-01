@@ -30,12 +30,18 @@ pub(super) struct FileId(pub(super) usize);
 pub(super) struct RouterSummary {
     pub(super) id: String,
     pub(super) origin: String,
-    pub(super) plain_clone_of: Option<String>,
+    pub(super) plain_clone_of: Option<CloneSource>,
     pub(super) file: FileId,
     pub(super) label: Option<String>,
     pub(super) span: SourceSpan,
     pub(super) operations: Vec<RouterCall>,
     pub(super) initial_confidence: Confidence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CloneSource {
+    pub(super) binding: String,
+    pub(super) cloned_at: LineColumn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

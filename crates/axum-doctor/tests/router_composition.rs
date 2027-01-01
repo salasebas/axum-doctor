@@ -85,7 +85,11 @@ fn calls_that_cannot_be_followed_stay_unresolved() -> TestResult {
                 let mut router = Router::new().route("/late", get(show));
                 if flag { return Router::new().route("/early", get(show)); }
                 if flag { router = router.typed_get(show); }
-                let router = { if flag { return alternate(); } router };
+                let router = {
+                    if flag { return alternate(); }
+                    if flag { router = router.merge(other()); }
+                    router
+                };
                 router
             }
             pub fn first() -> Router { Router::new().merge(second()) }
@@ -105,6 +109,7 @@ fn calls_that_cannot_be_followed_stay_unresolved() -> TestResult {
             "name",
             "first()",
             "typed_get(show)",
+            "other()",
             r#"Router::new().route("/early", get(show))"#,
             "alternate()",
             "items::missing()",
@@ -175,6 +180,18 @@ fn clones_are_separate_only_when_they_differ() -> TestResult {
         (
             "unused clone beside a mounted clone",
             r#"let _backup = public.clone(); Router::new().nest("/a", public.clone())"#,
+            &["/a/x []"],
+        ),
+        (
+            "unused clone from before a new layer",
+            r#"let _backup = public.clone(); let public = public.layer(auth());
+            Router::new().nest("/a", public.clone())"#,
+            &["/a/x [auth()]"],
+        ),
+        (
+            "unused clone of a clone",
+            r#"let copy = public.clone(); let _backup = copy.clone();
+            Router::new().nest("/a", public.clone())"#,
             &["/a/x []"],
         ),
         (

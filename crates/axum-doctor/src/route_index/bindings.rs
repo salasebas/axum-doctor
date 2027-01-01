@@ -30,11 +30,17 @@ impl BindingFlow {
         self.forwarded += 1;
     }
 
-    pub(super) fn discard_clone(&mut self) {
-        self.discarded += 1;
+    pub(super) fn discard_clone(&mut self, cloned_at: LineColumn) {
+        if cloned_at >= self.assigned_at {
+            self.discarded += 1;
+        }
     }
 
-    pub(super) fn uses(&self, positions: &[LineColumn]) -> usize {
+    pub(super) fn is_unused(&self, positions: &[LineColumn]) -> bool {
+        self.uses(positions) == self.discarded
+    }
+
+    fn uses(&self, positions: &[LineColumn]) -> usize {
         positions
             .iter()
             .filter(|position| **position >= self.assigned_at)
