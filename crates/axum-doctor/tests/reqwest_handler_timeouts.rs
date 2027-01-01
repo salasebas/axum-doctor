@@ -402,7 +402,7 @@ fn the_same_registration_can_reach_multiple_servers() -> TestResult {
 #[test]
 fn all_mounts_count_across_packages() -> TestResult {
     let temp = tempfile::tempdir()?;
-    let root = Utf8PathBuf::try_from(temp.path().canonicalize()?)?;
+    let root = Utf8PathBuf::try_from(temp.path().to_path_buf())?;
     fs::write(
         root.join("Cargo.toml"),
         "[workspace]\nmembers = ['api', 'server']\nresolver = '2'\n",

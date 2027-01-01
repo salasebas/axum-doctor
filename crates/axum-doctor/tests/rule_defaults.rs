@@ -28,7 +28,7 @@ struct Project {
 impl Project {
     fn new(source: &str) -> TestResult<Self> {
         let dir = tempfile::tempdir()?;
-        let root = Utf8PathBuf::try_from(dir.path().canonicalize()?)?;
+        let root = Utf8PathBuf::try_from(dir.path().to_path_buf())?;
         fs::create_dir(root.join("src"))?;
         fs::write(
             root.join("Cargo.toml"),
