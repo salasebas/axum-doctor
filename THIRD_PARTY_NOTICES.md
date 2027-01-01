@@ -1,3 +1,3 @@
-# Third-Party Notices
+# Third-party notices
 
-No third-party source files have been copied into this repository.
+This repository contains no copied third-party source files.

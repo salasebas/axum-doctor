@@ -1,68 +1,29 @@
-# Fixtures
+# Axum rule fixtures
 
-Small project shapes used as reference cases for rule tests and regression
-coverage. Each matrix fixture is a minimal Cargo project in its own directory.
+Create a minimal Cargo project per scenario with `Cargo.toml`, `src/main.rs`
+or `src/lib.rs`, and `expected-diagnostics.json`. Fixtures must work without
+running project code, build scripts or external services. The matrix enables
+opt-in rules unless the fixture's `axum-doctor.toml` configures them.
 
-## Layout
-
-Use one directory per scenario:
-
-```text
-fixtures/<scenario>/
-  Cargo.toml
-  src/main.rs or src/lib.rs
-  axum-doctor.toml          # optional scenario config
-  expected-diagnostics.json
-```
-
-Keep fixtures static and minimal. They must not rely on running project code,
-build scripts, network services, databases, or generated vendor trees.
-
-## Expectations
-
-`expected-diagnostics.json` uses a narrow JSON format instead of snapshotting
-the full report:
+Every built-in rule needs a positive `expect` entry. Add a second case that
+should pass. This example comes from [cors_builder_chains](cors_builder_chains/).
 
 ```json
 {
   "version": 1,
   "expect": [
-    {
-      "id": "AXD3005",
-      "severity": "error",
-      "file_suffix": "src/main.rs",
-      "line": 7,
-      "message_contains": "permissive CORS"
-    }
+    { "id": "AXD3006", "severity": "error", "file_suffix": "src/conflict.rs", "line": 7 },
+    { "id": "AXD3006", "severity": "error", "file_suffix": "src/very_permissive.rs", "line": 3 }
   ],
-  "absent": [
-    {
-      "id": "AXD7003"
-    }
-  ],
-  "allow_extra_diagnostics": true,
-  "summary": {
-    "suppressed": 0
-  }
+  "allow_extra_diagnostics": false
 }
 ```
 
-Fields:
+- Each `expect` entry matches one distinct diagnostic. Only `id` is required.
+  Add stable location fields, severity or `message_contains` when relevant.
+- Unexpected findings fail by default. For a clean case, use `"expect": []`.
+  If unrelated findings are allowed, use `absent` to forbid specific matches.
+- Use `summary` to check counts for `suppressed`, `baseline_ignored` or `baseline_stale`.
 
-- `id`: required rule id.
-- `severity`: optional expected severity.
-- `file_suffix`: optional suffix matched after absolute path normalization.
-- `line`: optional line number when the location is stable.
-- `message_contains`: optional message substring.
-- `absent`: diagnostics that must not appear.
-- `allow_extra_diagnostics`: set to `false` for clean fixtures.
-- `summary.suppressed`: optional count for suppression regression cases.
-
-Add a positive fixture when a rule should fire and a negative fixture for likely
-false positives. The matrix turns on every rule that is off by default, unless the
-fixture's `axum-doctor.toml` configures it. Clean fixtures should set `allow_extra_diagnostics` to `false`
-so any unexpected diagnostic fails the matrix.
-
-The fixture test suite includes an inventory guard for built-in rule ids. Add a
-positive `expect` entry when registering a new rule, or document why
-non-fixture coverage is intentional.
+Run `cargo test -p axum-doctor --all-features --test fixtures` from the workspace root.
+See [Writing rules](../docs/writing-rules.md) for registration and metadata checks.

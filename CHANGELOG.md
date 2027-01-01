@@ -1,42 +1,29 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
-
-This project uses `release-plz` and Conventional Commits to prepare release
-notes. Version sections are added during release preparation.
+`release-plz` prepares version sections from Conventional Commits.
 
 ## Unreleased
 
-### Rules that are now off by default
+### Eighteen rules now off by default
 
-These nine rules no longer run unless you turn them on:
-
-- AXD9001 does not know the project's own auth extractors.
+- AXD9001 misses custom authentication extractors.
 - AXD3001, AXD3002 and AXD3004 infer a missing feature from text in one package.
 - AXD2001, AXD2006 and AXD2007 depend on deployment policy or on the path that
   serves an endpoint.
 - AXD2010 and AXD3005 often report intentional code.
+- AXD3003, AXD4003, AXD6002, AXD7003 and AXD8002 fell below 70% precision in
+  [our measurements](https://github.com/salasebas/web-doctor/blob/main/benchmarks/precision/README.md).
+- AXD1003, AXD6001, AXD7002 and AXD11003 had too few findings to measure and
+  report some valid uses.
 
-To restore the previous behavior, add the rules you want to the config file:
-
-```toml
-[rules]
-AXD2001 = { enabled = true }
-AXD2006 = { enabled = true }
-AXD2007 = { enabled = true }
-AXD2010 = { enabled = true }
-AXD3001 = { enabled = true }
-AXD3002 = { enabled = true }
-AXD3004 = { enabled = true }
-AXD3005 = { enabled = true }
-AXD9001 = { enabled = true }
-```
+To restore a check, add its ID under `[rules]`, for example
+`AXD3001 = { enabled = true }`.
 
 Rule IDs and fingerprints are unchanged. Existing baselines still load.
 Setting a severity or confidence enables the rule unless you specify
 `enabled = false` or `severity = "off"`. Empty tables keep the catalog default.
 
-### Other changes
+### Rule settings in reports and baselines
 
 - `rules` and `explain` show whether a rule is on by default. JSON output has the
   new `enabled_by_default` field.
@@ -57,13 +44,13 @@ Setting a severity or confidence enables the rule unless you specify
 
 ### Retired rules
 
-Both Cargo commands retire AXD0002, AXD0005, AXD1001, and AXD11002
-immediately. `check --verbose` lists selected packages. Scans no longer
+Both Cargo commands immediately retire AXD0002, AXD0005, AXD1001, and AXD11002.
+`check --verbose` lists selected packages. Scans no longer
 recommend a Cargo resolver, infer a missing Tokio runtime, or warn about
 floating Docker `:latest` tags.
 
-Both commands also retire three opt-in rules. The Axum catalog now has 31
-active rules. Default scans are unchanged by these three retirements.
+Both commands also retire three opt-in rules without affecting default scans.
+The Axum catalog now has 31 active rules.
 
 - AXD1004 flagged fixed bind addresses, including configurable defaults.
 - AXD4001 missed tracing subscribers installed outside the router package.
