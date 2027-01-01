@@ -827,6 +827,18 @@ fn private_imports_are_visible_to_descendants() -> Result<(), Box<dyn std::error
 }
 
 #[test]
+fn method_imports_do_not_shadow_module_handlers() -> Result<(), Box<dyn std::error::Error>> {
+    assert_handlers(&[(
+        "use self::users::*;
+        struct Server;
+        impl Server { fn run() { use self::admins::list; let _ = list; } }
+        mod routes { APP }",
+        "super::list",
+        Some("users::list"),
+    )])
+}
+
+#[test]
 fn private_imports_stay_in_their_cargo_target() -> Result<(), Box<dyn std::error::Error>> {
     let other = "mod users { pub fn list() {} } use users::list;";
     assert_eq!(
