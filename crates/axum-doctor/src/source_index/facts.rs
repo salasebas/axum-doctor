@@ -175,6 +175,8 @@ impl SourceCollector<'_> {
 }
 
 impl<'ast> Visit<'ast> for SourceCollector<'_> {
+    fn visit_block(&mut self, _: &'ast syn::Block) {}
+
     fn visit_item_fn(&mut self, function: &'ast ItemFn) {
         let start = function_start(function);
         let mut identifiers = BTreeSet::new();

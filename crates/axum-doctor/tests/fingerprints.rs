@@ -273,6 +273,23 @@ fn adding_a_debug_call_on_an_accepted_line_reports_the_extra_call() -> TestResul
 }
 
 #[test]
+fn a_local_serve_alias_only_marks_prints_inside_its_scope() -> TestResult {
+    let project = Project::new(
+        r#"struct Server;
+impl Server {
+    fn start() {
+        use axum::serve as run;
+        if ready { println!("up"); run(t, app); }
+        mod nested { fn cli() { println!("nested"); run(); } }
+    }
+    fn cli() { println!("result"); run(); }
+}"#,
+    )?;
+    assert_eq!(lines(&run_check(&project.options)?, "AXD4003"), [5]);
+    Ok(())
+}
+
+#[test]
 fn only_server_prints_count_on_a_line_shared_with_a_command() -> TestResult {
     for before in [
         r#"fn start() { println!("up"); axum::serve(t, app); } fn cli() { println!("result"); }"#,
