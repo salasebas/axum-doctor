@@ -33,6 +33,12 @@ Keep clones, reports and triage notes out of Git. Share only sanitized counts
 and lessons from fixtures. For suspected credentials, record only the file,
 line and credential type. Recommend rotation for confirmed leaks.
 
+## Measured defaults
+
+In a [precision study](../../../benchmarks/precision/README.md) of 15 applications,
+five rules fell below 70% precision. Four had too few findings to judge.
+All nine became opt-in.
+
 ## Effect of changing rule defaults
 
 On the same five pinned projects, errors and warnings fell from 176

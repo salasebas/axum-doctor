@@ -86,10 +86,9 @@ with the same rule ID for a block.
 // web-doctor: ignore AXD4004 reason="local debugging tool"
 dbg!(&config);
 
-// web-doctor: begin-ignore AXD7002 reason="legacy config loader"
-let host = std::env::var("HOST")?;
-let port = std::env::var("PORT")?;
-// web-doctor: end-ignore AXD7002
+// web-doctor: begin-ignore AXD8004 reason="crash reporting test route"
+panic!("test crash reporting");
+// web-doctor: end-ignore AXD8004
 ```
 
 By default AXD0006 flags missing reasons even for disabled rules. AXD0007

@@ -8,6 +8,7 @@
 
 # Conventions
 
+- Before adding or changing Axum rules, rule pages, or public diagnostics, read [Writing rules](crates/axum-doctor/docs/writing-rules.md).
 - Prefer parsed syntax and route metadata when available.
 - Split large modules by responsibility.
 - Use Conventional Commits for `release-plz`.
