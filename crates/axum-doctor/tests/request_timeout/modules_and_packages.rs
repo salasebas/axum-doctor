@@ -424,10 +424,7 @@ fn an_excluded_library_root_keeps_scanned_modules_visible() -> Result<(), Box<dy
         async fn handler() { load().await }"#;
     assert_eq!(
         findings(&[
-            (
-                "axum-doctor.toml",
-                "[paths]\nexclude = ['src/lib.rs']\n[rules]\nAXD3003.enabled = true"
-            ),
+            ("axum-doctor.toml", "[paths]\nexclude = ['src/lib.rs']"),
             ("src/lib.rs", "pub mod api;"),
             (
                 "src/main.rs",

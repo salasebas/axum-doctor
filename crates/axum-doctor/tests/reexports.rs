@@ -4,6 +4,7 @@
 mod block_scopes;
 #[path = "reexports/private_imports.rs"]
 mod private_imports;
+mod support;
 
 use std::fs;
 
@@ -34,15 +35,12 @@ fn project(
         temp.path().join("Cargo.toml"),
         "[package]\nname = \"service\"\nversion = \"0.1.0\"\n[dependencies]\naxum = \"0.8\"\n",
     )?;
-    fs::write(
-        temp.path().join("axum-doctor.toml"),
-        "[rules]\nAXD7002 = 'warn'\n",
-    )?;
     for (path, source) in files {
         let path = temp.path().join(path);
         fs::create_dir_all(path.parent().ok_or("missing parent directory")?)?;
         fs::write(path, source)?;
     }
+    support::enable_rules(temp.path(), &["AXD7002"])?;
     let manifest = Utf8PathBuf::from_path_buf(temp.path().join("Cargo.toml"))
         .map_err(|path| format!("path is not UTF-8: {}", path.display()))?;
     Ok((
@@ -139,7 +137,7 @@ fn app() -> Router {
         ),
         (
             "axum-doctor.toml",
-            "[paths]\ninclude = ['src/**/*.rs', 'tools/**/*.rs']\n[rules]\nAXD7002 = 'warn'\n",
+            "[paths]\ninclude = ['src/**/*.rs', 'tools/**/*.rs']\n",
         ),
         ("src/bin/server.rs", routes),
         ("src/bin/handlers.rs", handler),
@@ -257,10 +255,7 @@ fn app() -> Router { Router::new().route("/", get(crate::handlers::list)) }"#,
 fn scanned_modules_survive_missing_declarations() -> Result<(), Box<dyn std::error::Error>> {
     let (_temp, options) = project(&[
         ("src/lib.rs", ""),
-        (
-            "axum-doctor.toml",
-            "[paths]\nexclude = ['src/api/mod.rs']\n[rules]\nAXD7002 = 'warn'",
-        ),
+        ("axum-doctor.toml", "[paths]\nexclude = ['src/api/mod.rs']"),
         (
             "src/main.rs",
             r#"mod api;
@@ -291,7 +286,7 @@ fn a_filtered_library_does_not_claim_the_binarys_macro_modules(
     let (_temp, options) = project(&[
         (
             "axum-doctor.toml",
-            "[paths]\nexclude = ['src/lib.rs']\n[rules]\nAXD7002 = 'warn'\nAXD9001 = 'warn'",
+            "[paths]\nexclude = ['src/lib.rs']\n[rules]\nAXD9001 = 'warn'",
         ),
         ("src/lib.rs", ""),
         (

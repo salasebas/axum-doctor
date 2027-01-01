@@ -1,3 +1,5 @@
+mod support;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -192,7 +194,7 @@ fn reports_no_axum_workspace() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn cli_json_reports_axum_findings() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture_enabling("cli_smoke_axum_findings", "AXD6001")?;
+    let fixture = copy_fixture("cli_smoke_axum_findings")?;
     let manifest = fixture.path().join("Cargo.toml");
 
     let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
@@ -284,7 +286,7 @@ fn introduced_only_cli_reports_fingerprints_missing_from_base_report(
 
 #[test]
 fn output_format_uses_config_when_cli_format_absent() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture_enabling("cli_smoke_axum_findings", "AXD6001")?;
+    let fixture = copy_fixture("cli_smoke_axum_findings")?;
     let manifest = fixture.path().join("Cargo.toml");
     fs::write(
         fixture.path().join("axum-doctor.toml"),
@@ -332,7 +334,7 @@ fn output_format_uses_env_when_cli_format_absent() -> Result<(), Box<dyn std::er
 #[test]
 fn output_format_cli_human_overrides_config_and_env_json() -> Result<(), Box<dyn std::error::Error>>
 {
-    let fixture = copy_fixture_enabling("cli_smoke_axum_findings", "AXD6001")?;
+    let fixture = copy_fixture("cli_smoke_axum_findings")?;
     let manifest = fixture.path().join("Cargo.toml");
     fs::write(
         fixture.path().join("axum-doctor.toml"),
@@ -362,7 +364,7 @@ format = "json"
 #[test]
 fn fail_on_ci_profile_defaults_to_warn_when_not_explicit() -> Result<(), Box<dyn std::error::Error>>
 {
-    let fixture = copy_fixture_enabling("cli_smoke_axum_findings", "AXD6001")?;
+    let fixture = copy_fixture("cli_smoke_axum_findings")?;
     let manifest = fixture.path().join("Cargo.toml");
     fs::write(
         fixture.path().join("axum-doctor.toml"),
@@ -392,7 +394,7 @@ format = "json"
 
 #[test]
 fn fail_on_explicit_config_survives_ci_profile_default() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture_enabling("cli_smoke_axum_findings", "AXD6001")?;
+    let fixture = copy_fixture("cli_smoke_axum_findings")?;
     let manifest = fixture.path().join("Cargo.toml");
     fs::write(
         fixture.path().join("axum-doctor.toml"),
@@ -423,7 +425,7 @@ format = "json"
 
 #[test]
 fn fail_on_env_survives_ci_profile_default() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture_enabling("cli_smoke_axum_findings", "AXD6001")?;
+    let fixture = copy_fixture("cli_smoke_axum_findings")?;
     let manifest = fixture.path().join("Cargo.toml");
 
     let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
@@ -1392,7 +1394,7 @@ fn route_topology_tracks_nested_merged_layers_fallback_state_and_unresolved(
 
 #[test]
 fn config_relative_baseline_resolves_from_subdirectory() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture_enabling("config_relative_baseline", "AXD7003")?;
+    let fixture = copy_fixture("config_relative_baseline")?;
     let nested = fixture.path().join("nested");
     fs::create_dir(&nested)?;
 
@@ -1443,7 +1445,7 @@ fn cli_baseline_override_is_workspace_relative_from_subdirectory(
 
 #[test]
 fn baseline_write_ignores_enabled_config_baseline() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture_enabling("config_relative_baseline", "AXD7003")?;
+    let fixture = copy_fixture("config_relative_baseline")?;
     let current_baseline = fixture.path().join("config/baselines/current.json");
     let current_value: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&current_baseline)?)?;
@@ -1802,7 +1804,7 @@ confidence = "low"
 
 #[test]
 fn missing_configured_baseline_is_error() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture_enabling("config_relative_baseline", "AXD7003")?;
+    let fixture = copy_fixture("config_relative_baseline")?;
     let config = fixture.path().join("config/missing-baseline.toml");
     fs::write(
         &config,
@@ -2073,10 +2075,7 @@ fn copy_fixture_enabling(
     rule: &str,
 ) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
     let fixture = copy_fixture(name)?;
-    fs::write(
-        fixture.path().join("axum-doctor.toml"),
-        format!("[rules.{rule}]\nenabled = true\n"),
-    )?;
+    support::enable_rules(fixture.path(), &[rule])?;
     Ok(fixture)
 }
 
