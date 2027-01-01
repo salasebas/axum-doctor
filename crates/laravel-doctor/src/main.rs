@@ -1,3 +1,4 @@
+use std::io::{self, ErrorKind, Write};
 use std::process::ExitCode;
 
 use clap::{builder::NonEmptyStringValueParser, Parser};
@@ -24,15 +25,19 @@ fn main() -> ExitCode {
         args.remove(1);
     }
     let Cli::Check { patterns } = Cli::parse_from(args);
-    let mut status = ExitCode::SUCCESS;
-    for pattern in patterns {
-        if let Some(finding) = check_route(&pattern) {
-            println!("{}: {}", finding.id, finding.message);
-            for help in finding.help {
-                println!("  help: {help}");
-            }
-            status = ExitCode::FAILURE;
+    let mut report = String::new();
+    for finding in patterns.iter().filter_map(|pattern| check_route(pattern)) {
+        report.push_str(&format!("{}: {}\n", finding.id, finding.message));
+        for help in finding.help {
+            report.push_str(&format!("  help: {help}\n"));
         }
     }
-    status
+    match io::stdout().write_all(report.as_bytes()) {
+        Err(error) if error.kind() != ErrorKind::BrokenPipe => {
+            let _ = writeln!(io::stderr(), "error: failed to write to stdout: {error}");
+            ExitCode::from(4)
+        }
+        _ if report.is_empty() => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    }
 }
