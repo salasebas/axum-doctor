@@ -314,7 +314,7 @@ impl<'a> NameResolver<'a> {
                 continue;
             }
             let declared = files.entry(file.as_path()).or_insert(Binding::Unbound);
-            if self.is_importable(import, owner, viewer) {
+            if index.is_visible(&import.visibility, owner, viewer) {
                 *declared = declared.or_conflict(binding);
             }
         }
@@ -374,7 +374,7 @@ impl<'a> NameResolver<'a> {
                 continue;
             }
             for import in imports {
-                if !self.is_importable(import, owner, viewer) {
+                if !self.index.is_visible(&import.visibility, owner, viewer) {
                     continue;
                 }
                 let target = self.resolve(owner, &import.target, Namespace::Module);
@@ -389,10 +389,5 @@ impl<'a> NameResolver<'a> {
             }
         }
         files
-    }
-
-    fn is_importable(&self, import: &UseImport, owner: Module, viewer: Option<Module>) -> bool {
-        self.index.is_visible(&import.visibility, owner, viewer)
-            && (import.visibility != Visibility::Private || viewer == Some(owner))
     }
 }
