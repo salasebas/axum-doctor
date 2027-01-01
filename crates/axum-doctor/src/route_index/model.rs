@@ -1,8 +1,9 @@
 use camino::Utf8PathBuf;
 use proc_macro2::LineColumn;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use syn::spanned::Spanned;
+use syn::visit::Visit;
 use syn::{Block, Expr, ExprPath, Item, ItemFn, Stmt, Type};
 
 use crate::model::{
@@ -46,16 +47,29 @@ pub(super) struct RouterSummary {
 pub(super) struct Scope {
     target: SourceTarget,
     pub(super) module_path: Vec<String>,
-    bindings: BTreeMap<String, LocalBinding>,
-    pub(super) imports: Vec<Rc<[UseImport]>>,
+    pub(super) blocks: Vec<Rc<BlockScope>>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(super) struct BlockScope {
+    pub(super) imports: Vec<UseImport>,
+    pub(super) types: BTreeMap<String, LocalType>,
+    pub(super) values: BTreeSet<String>,
+    pub(super) variables: BTreeSet<String>,
+}
+
+impl<'ast> Visit<'ast> for BlockScope {
+    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+        self.variables.insert(pat.ident.to_string());
+        syn::visit::visit_pat_ident(self, pat);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LocalBinding {
-    RouterImport,
-    OtherImport,
+pub(super) enum LocalType {
+    Module,
     RouterAlias,
-    LocalType,
+    Other,
 }
 
 fn is_axum_router_path(path: &[String]) -> bool {
@@ -68,25 +82,38 @@ fn is_axum_router_path(path: &[String]) -> bool {
 
 impl Scope {
     pub(super) fn new(file: &SourceFile, module_path: Vec<String>, function: &ItemFn) -> Self {
-        let bindings = function
+        let types = function
             .sig
             .generics
             .type_params()
             .filter(|param| !file.test_code.contains(param.ident.span()))
-            .map(|param| (param.ident.to_string(), LocalBinding::LocalType))
+            .map(|param| (param.ident.to_string(), LocalType::Other))
             .collect();
+        let mut params = BlockScope {
+            types,
+            ..BlockScope::default()
+        };
+        for input in &function.sig.inputs {
+            if let syn::FnArg::Typed(arg) = input {
+                if !file.test_code.contains(arg.span()) {
+                    params.visit_pat(&arg.pat);
+                }
+            }
+        }
         let mut scope = Self {
             target: file.target.clone(),
             module_path,
-            bindings,
-            imports: Vec::new(),
+            blocks: Vec::new(),
         };
+        if !params.types.is_empty() || !params.variables.is_empty() {
+            scope.blocks.push(Rc::new(params));
+        }
         scope.add_bindings(file, &function.block);
         scope
     }
 
     pub(super) fn add_bindings(&mut self, file: &SourceFile, block: &Block) {
-        let mut imports = Vec::new();
+        let mut names = BlockScope::default();
         for statement in &block.stmts {
             let Stmt::Item(item) = statement else {
                 continue;
@@ -99,38 +126,54 @@ impl Scope {
                     for mut import in imports_of(item, &self.module_path, false, file.span_at(1, 1))
                     {
                         import.target = rooted_target(&import);
-                        let binding = if is_axum_router_path(&import.target) {
-                            LocalBinding::RouterImport
-                        } else {
-                            LocalBinding::OtherImport
-                        };
-                        self.bindings.insert(import.alias.clone(), binding);
-                        imports.push(import);
+                        names.imports.push(import);
                     }
                     continue;
                 }
-                Item::Struct(item) => (&item.ident, LocalBinding::LocalType),
-                Item::Enum(item) => (&item.ident, LocalBinding::LocalType),
-                Item::Union(item) => (&item.ident, LocalBinding::LocalType),
-                Item::Mod(item) => (&item.ident, LocalBinding::LocalType),
+                Item::Fn(item) => {
+                    names.values.insert(item.sig.ident.to_string());
+                    continue;
+                }
+                Item::Const(item) => {
+                    names.values.insert(item.ident.to_string());
+                    continue;
+                }
+                Item::Static(item) => {
+                    names.values.insert(item.ident.to_string());
+                    continue;
+                }
+                Item::Trait(item) => (&item.ident, LocalType::Other),
+                Item::Struct(item) => {
+                    if !matches!(item.fields, syn::Fields::Named(_)) {
+                        names.values.insert(item.ident.to_string());
+                    }
+                    (&item.ident, LocalType::Other)
+                }
+                Item::Enum(item) => (&item.ident, LocalType::Other),
+                Item::Union(item) => (&item.ident, LocalType::Other),
+                Item::Mod(item) => (&item.ident, LocalType::Module),
                 Item::Type(item) => {
                     let binding = match item.ty.as_ref() {
                         Type::Path(ty)
                             if ty.qself.is_none()
                                 && is_axum_router_path(&rooted_segments(&ty.path)) =>
                         {
-                            LocalBinding::RouterAlias
+                            LocalType::RouterAlias
                         }
-                        _ => LocalBinding::LocalType,
+                        _ => LocalType::Other,
                     };
                     (&item.ident, binding)
                 }
                 _ => continue,
             };
-            self.bindings.insert(ident.to_string(), binding);
+            names.types.insert(ident.to_string(), binding);
         }
-        if !imports.is_empty() {
-            self.imports.push(imports.into());
+        self.blocks.push(Rc::new(names));
+    }
+
+    pub(super) fn bind_pattern(&mut self, pat: &syn::Pat) {
+        if let Some(block) = self.blocks.last_mut() {
+            Rc::make_mut(block).visit_pat(pat);
         }
     }
 
@@ -140,39 +183,29 @@ impl Scope {
         file: &SourceFile,
         symbols: &FunctionSymbolIndex,
     ) -> bool {
-        match self.bindings.get(name) {
-            Some(LocalBinding::RouterImport | LocalBinding::RouterAlias) => true,
-            Some(LocalBinding::LocalType) => false,
-            Some(LocalBinding::OtherImport) => name == "Router",
-            None => {
-                name == "Router"
-                    || symbols
-                        .import_target(file, &self.module_path, name)
-                        .is_some_and(is_axum_router_path)
+        for block in self.blocks.iter().rev() {
+            if let Some(ty) = block.types.get(name) {
+                return *ty == LocalType::RouterAlias;
+            }
+            if let Some(import) = block
+                .imports
+                .iter()
+                .rev()
+                .find(|import| import.alias == name)
+            {
+                return name == "Router" || is_axum_router_path(&import.target);
             }
         }
+        name == "Router"
+            || symbols
+                .import_target(file, &self.module_path, name)
+                .is_some_and(is_axum_router_path)
     }
 
-    pub(super) fn module_caller(&self) -> Caller<'_> {
+    pub(super) fn caller(&self) -> Caller<'_> {
         Caller {
             target: &self.target,
             module: &self.module_path,
-            is_shadowed: false,
-        }
-    }
-
-    pub(super) fn caller(&self, path: &[String]) -> Caller<'_> {
-        Caller {
-            is_shadowed: path
-                .first()
-                .and_then(|name| self.bindings.get(name))
-                .is_some_and(|binding| {
-                    matches!(
-                        binding,
-                        LocalBinding::RouterImport | LocalBinding::OtherImport
-                    )
-                }),
-            ..self.module_caller()
         }
     }
 }

@@ -14,7 +14,7 @@ use super::server_code::server_ranges;
 use crate::cache::stable_hash;
 use crate::identifiers::production_identifiers;
 use crate::model::{
-    ConstantInfo, FileOverlay, FunctionInfo, ModuleDeclaration, ModuleKind, PackageInfo,
+    FileOverlay, FunctionInfo, ItemDeclaration, ModuleDeclaration, ModuleKind, PackageInfo,
     SourceFile, SourceSpan, SourceTarget, UseImport, Visibility,
 };
 use crate::{DoctorError, DoctorResult};
@@ -137,6 +137,7 @@ impl ParsedSource {
             uses: facts.uses,
             functions: facts.functions,
             constants: facts.constants,
+            type_names: facts.type_names,
             macro_rules: facts.macro_rules,
             real_module_path: self.real_module_path.clone(),
             diagnostic_scopes: Default::default(),
@@ -153,7 +154,8 @@ struct SourceFacts {
     modules: Vec<ModuleDeclaration>,
     uses: Vec<UseImport>,
     functions: Vec<FunctionInfo>,
-    constants: Vec<ConstantInfo>,
+    constants: Vec<ItemDeclaration>,
+    type_names: Vec<ItemDeclaration>,
     macro_rules: Vec<(Vec<String>, String)>,
 }
 
@@ -166,18 +168,37 @@ struct SourceCollector<'a> {
 }
 
 impl SourceCollector<'_> {
-    fn push_constant(&mut self, name: &syn::Ident, visibility: &syn::Visibility) {
-        self.facts.constants.push(ConstantInfo {
+    fn declaration(&self, name: &syn::Ident, visibility: &syn::Visibility) -> ItemDeclaration {
+        ItemDeclaration {
             name: name.to_string(),
             module_path: self.module_path.clone(),
             visibility: Visibility::new(visibility, &self.module_path),
             test_only: self.test_code.contains(name.span()),
-        });
+        }
     }
 }
 
 impl<'ast> Visit<'ast> for SourceCollector<'_> {
     fn visit_block(&mut self, _: &'ast syn::Block) {}
+
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        let declaration = match item {
+            syn::Item::Type(item) => Some((&item.ident, &item.vis)),
+            syn::Item::Trait(item) => Some((&item.ident, &item.vis)),
+            syn::Item::Enum(item) => Some((&item.ident, &item.vis)),
+            syn::Item::Union(item) => Some((&item.ident, &item.vis)),
+            syn::Item::Struct(item) if matches!(item.fields, syn::Fields::Named(_)) => {
+                Some((&item.ident, &item.vis))
+            }
+            _ => None,
+        };
+        if let Some((name, visibility)) = declaration {
+            self.facts
+                .type_names
+                .push(self.declaration(name, visibility));
+        }
+        syn::visit::visit_item(self, item);
+    }
 
     fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
         if !item.mac.path.is_ident("macro_rules") {
@@ -218,12 +239,16 @@ impl<'ast> Visit<'ast> for SourceCollector<'_> {
     }
 
     fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
-        self.push_constant(&item.ident, &item.vis);
+        self.facts
+            .constants
+            .push(self.declaration(&item.ident, &item.vis));
         syn::visit::visit_item_const(self, item);
     }
 
     fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
-        self.push_constant(&item.ident, &item.vis);
+        self.facts
+            .constants
+            .push(self.declaration(&item.ident, &item.vis));
         syn::visit::visit_item_static(self, item);
     }
 

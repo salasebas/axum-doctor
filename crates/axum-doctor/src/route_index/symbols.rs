@@ -4,11 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use camino::Utf8PathBuf;
 
 use crate::model::{
-    Confidence, ConstantInfo, ModuleDeclaration, SourceFile, SourceIndex, SourceTarget, UseImport,
-    Visibility, WorkspaceInfo,
+    Confidence, ItemDeclaration, ModuleDeclaration, SourceFile, SourceIndex, SourceTarget,
+    UseImport, Visibility, WorkspaceInfo,
 };
 
-use super::model::{FunctionSymbolKey, HandlerReference};
+use super::model::{FunctionSymbolKey, HandlerReference, Scope};
 use super::names::{Binding, Item, NameResolver};
 use super::paths::{candidate_paths, rooted_target, ABSOLUTE};
 
@@ -25,7 +25,6 @@ pub(super) struct HandlerResolution {
 pub(crate) struct Caller<'a> {
     pub(crate) target: &'a SourceTarget,
     pub(crate) module: &'a [String],
-    pub(crate) is_shadowed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -42,8 +41,9 @@ struct ModuleNode {
 
 #[derive(Debug, Default)]
 pub(super) struct ModuleScope {
+    pub(super) type_names: BTreeMap<String, Vec<(Utf8PathBuf, ItemDeclaration)>>,
     pub(super) macro_rules: BTreeSet<String>,
-    pub(super) constants: BTreeMap<String, Vec<(Utf8PathBuf, ConstantInfo)>>,
+    pub(super) constants: BTreeMap<String, Vec<(Utf8PathBuf, ItemDeclaration)>>,
     pub(super) imports: BTreeMap<String, Vec<(Utf8PathBuf, UseImport)>>,
     pub(super) globs: Vec<(Utf8PathBuf, Vec<UseImport>)>,
     pub(super) modules: BTreeMap<String, Vec<(Utf8PathBuf, ModuleDeclaration)>>,
@@ -67,6 +67,14 @@ impl FunctionSymbolIndex {
         for file in source_index.production_files() {
             let target = &file.target;
             index.declare(target, &file.module_path);
+            for item in file.type_names.iter().filter(|item| !item.test_only) {
+                let module = index.declare(target, &item.module_path);
+                module
+                    .type_names
+                    .entry(item.name.clone())
+                    .or_default()
+                    .push((file.scanned_path.clone(), item.clone()));
+            }
             for (path, name) in &file.macro_rules {
                 index.declare(target, path).macro_rules.insert(name.clone());
             }
@@ -306,27 +314,30 @@ impl FunctionSymbolIndex {
             .map(|module| &self.modules[module.0].target)
     }
 
+    fn scoped_matches<'a>(
+        &'a self,
+        scope: &'a Scope,
+        segments: &'a [String],
+    ) -> Option<Vec<ResolvedFunctionSymbol<'a>>> {
+        let caller = scope.caller();
+        let module = self.find(caller.target, caller.module)?;
+        match NameResolver::new(self).local_function(module, segments, &scope.blocks) {
+            Binding::Item(Item::Function(symbol), confidence) => {
+                Some(vec![ResolvedFunctionSymbol { symbol, confidence }])
+            }
+            Binding::Unbound => Some(self.resolve_segments(caller, segments)),
+            Binding::Unresolved | Binding::Item(_, _) => None,
+        }
+    }
+
     fn handler_matches<'a>(
         &'a self,
         handler: &'a HandlerReference,
     ) -> Vec<ResolvedFunctionSymbol<'a>> {
-        let caller = handler.scope.module_caller();
-        if let Some(module) = self.find(caller.target, caller.module) {
-            match NameResolver::new(self).local_function(
-                module,
-                &handler.segments,
-                &handler.scope.imports,
-            ) {
-                Binding::Item(Item::Function(symbol), confidence) => {
-                    return vec![ResolvedFunctionSymbol { symbol, confidence }];
-                }
-                Binding::Unresolved | Binding::Item(Item::Module(_) | Item::Macro, _) => {
-                    return Vec::new()
-                }
-                Binding::Unbound => {}
-            }
-        }
-        let mut matches = self.resolve_segments(caller, &handler.segments);
+        let Some(mut matches) = self.scoped_matches(&handler.scope, &handler.segments) else {
+            return Vec::new();
+        };
+        let caller = handler.scope.caller();
         if matches.is_empty() && handler.is_bare() {
             if let [symbol] = self.functions_named(caller.target, &handler.display_name) {
                 matches.push(ResolvedFunctionSymbol {
@@ -374,10 +385,10 @@ impl FunctionSymbolIndex {
     pub(super) fn local_function_path(
         &self,
         file: &SourceFile,
-        caller: Caller<'_>,
+        scope: &Scope,
         segments: &[String],
     ) -> Option<String> {
-        match self.resolve_segments(caller, segments).as_slice() {
+        match self.scoped_matches(scope, segments)?.as_slice() {
             [resolved] if resolved.symbol.key.in_file(file) => {
                 Some(resolved.symbol.qualified_name())
             }
@@ -417,7 +428,7 @@ impl FunctionSymbolIndex {
         };
         let mut names = NameResolver::new(self);
         let mut matches = self.search_segments(module, segments);
-        if matches.is_empty() && !caller.is_shadowed {
+        if matches.is_empty() {
             let function = names.function(module, segments);
             return function
                 .map(|(symbol, confidence)| ResolvedFunctionSymbol { symbol, confidence })

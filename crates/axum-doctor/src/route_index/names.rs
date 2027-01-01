@@ -5,6 +5,7 @@ use camino::Utf8Path;
 
 use crate::model::{Confidence, UseImport, Visibility};
 
+use super::model::{BlockScope, LocalType};
 use super::paths::ABSOLUTE;
 use super::symbols::{FunctionSymbol, FunctionSymbolIndex, Module};
 
@@ -18,6 +19,7 @@ enum Namespace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Item<'a> {
     Macro,
+    Type,
     Module(Module),
     Function(&'a FunctionSymbol),
 }
@@ -100,11 +102,23 @@ impl<'a> NameResolver<'a> {
     }
 
     pub(super) fn local_function(
-        &mut self,
+        mut self,
         from: Module,
         path: &'a [String],
-        blocks: &'a [Rc<[UseImport]>],
+        blocks: &'a [Rc<BlockScope>],
     ) -> Binding<'a> {
+        if let [name] = path {
+            for (depth, block) in blocks.iter().enumerate().rev() {
+                if block.variables.contains(name) {
+                    return Binding::Unresolved;
+                }
+                let binding = self.lookup_local(from, name, Namespace::Function, &blocks[..=depth]);
+                if binding != Binding::Unbound {
+                    return binding;
+                }
+            }
+            return Binding::Unbound;
+        }
         match self.resolve_local(from, path, Namespace::Function, blocks) {
             None => Binding::Unbound,
             Some(Binding::Unbound) => Binding::Unresolved,
@@ -117,7 +131,7 @@ impl<'a> NameResolver<'a> {
         from: Module,
         path: &'a [String],
         namespace: Namespace,
-        blocks: &'a [Rc<[UseImport]>],
+        blocks: &'a [Rc<BlockScope>],
     ) -> Option<Binding<'a>> {
         let (name, rest) = path.split_first()?;
         if matches!(name.as_str(), ABSOLUTE | "crate" | "self" | "super") {
@@ -138,6 +152,9 @@ impl<'a> NameResolver<'a> {
                             .at_most(confidence),
                     );
                 }
+                Binding::Item(Item::Type, _) if !rest.is_empty() => {
+                    return Some(Binding::Unresolved)
+                }
                 _ => return Some(binding),
             }
         }
@@ -149,15 +166,25 @@ impl<'a> NameResolver<'a> {
         from: Module,
         name: &'a str,
         namespace: Namespace,
-        blocks: &'a [Rc<[UseImport]>],
+        blocks: &'a [Rc<BlockScope>],
     ) -> Binding<'a> {
         let key = (blocks.len(), name, namespace);
         if let Some(binding) = self.local.get(&key) {
             return *binding;
         }
-        let Some(imports) = blocks.last() else {
+        let Some(block) = blocks.last() else {
             return Binding::Unbound;
         };
+        match namespace {
+            Namespace::Module => match block.types.get(name) {
+                Some(LocalType::Module) => return Binding::Unresolved,
+                Some(_) => return Binding::Item(Item::Type, Confidence::High),
+                None => {}
+            },
+            Namespace::Function if block.values.contains(name) => return Binding::Unresolved,
+            _ => {}
+        }
+        let imports = &block.imports;
         self.local.insert(key, Binding::Unbound);
         let mut binding = Binding::Unbound;
         for import in imports.iter().filter(|i| !i.is_glob && i.alias == name) {
@@ -166,12 +193,14 @@ impl<'a> NameResolver<'a> {
         if binding == Binding::Unbound {
             for import in imports.iter().filter(|i| i.is_glob) {
                 let target = self.import_target(from, import, Namespace::Module, blocks);
-                if let Binding::Item(Item::Module(target), _) = target {
-                    binding = binding.or_conflict(
-                        self.lookup(target, name, namespace, Some(from))
-                            .at_most(Confidence::Medium),
-                    );
-                }
+                let provided = match target {
+                    Binding::Item(Item::Module(target), _) => self
+                        .lookup(target, name, namespace, Some(from))
+                        .at_most(Confidence::Medium),
+                    Binding::Unresolved => Binding::Unresolved,
+                    _ => continue,
+                };
+                binding = binding.or_conflict(provided);
             }
         }
         self.local.insert(key, binding);
@@ -227,6 +256,9 @@ impl<'a> NameResolver<'a> {
                 Binding::Item(Item::Module(next), next_confidence) => {
                     module = next;
                     confidence = next_confidence;
+                }
+                Binding::Item(Item::Type, _) if index + 1 < names.len() => {
+                    return Binding::Unresolved
                 }
                 binding => return binding,
             }
@@ -296,6 +328,13 @@ impl<'a> NameResolver<'a> {
                 }
             }
             Namespace::Module => {
+                for (file, item) in scope.type_names.get(name).into_iter().flatten() {
+                    declare(
+                        file,
+                        &item.visibility,
+                        Binding::Item(Item::Type, Confidence::High),
+                    );
+                }
                 if let Some(module) = self.index.child(owner, name) {
                     let item = Binding::Item(Item::Module(module), Confidence::High);
                     let declarations = scope.modules.get(name);
@@ -329,7 +368,7 @@ impl<'a> NameResolver<'a> {
         owner: Module,
         import: &'a UseImport,
         namespace: Namespace,
-        blocks: &'a [Rc<[UseImport]>],
+        blocks: &'a [Rc<BlockScope>],
     ) -> Binding<'a> {
         if let (Namespace::Macro, [name]) = (namespace, import.target.as_slice()) {
             if self
@@ -349,7 +388,7 @@ impl<'a> NameResolver<'a> {
         owner: Module,
         import: &'a UseImport,
         namespace: Namespace,
-        blocks: &'a [Rc<[UseImport]>],
+        blocks: &'a [Rc<BlockScope>],
     ) -> Binding<'a> {
         if namespace != Namespace::Module && import.type_only {
             return Binding::Unbound;

@@ -154,10 +154,9 @@ impl<'a> FileRouteCollector<'a> {
 
     fn resolve_router(&mut self, scope: &Scope, path: &Path) -> Option<RouterSummary> {
         let segments = rooted_segments(path);
-        let caller = scope.caller(&segments);
         let key = self
             .symbols
-            .local_function_path(self.file, caller, &segments)?;
+            .local_function_path(self.file, scope, &segments)?;
         self.collect_function(&key);
         self.function_routers.get(&key).cloned()
     }
@@ -211,7 +210,10 @@ impl FunctionRouteAnalyzer<'_, '_> {
                 continue;
             }
             match statement {
-                Stmt::Local(local) => self.analyze_local(local),
+                Stmt::Local(local) => {
+                    self.analyze_local(local);
+                    self.scope.bind_pattern(&local.pat);
+                }
                 Stmt::Expr(expr, semicolon) => {
                     self.analyze_expression_statement(expr, semicolon.is_none());
                 }
@@ -327,6 +329,13 @@ impl FunctionRouteAnalyzer<'_, '_> {
                 };
                 let outer = self.scope.clone();
                 self.scope.add_bindings(self.file, &block.block);
+                for statement in &block.block.stmts {
+                    if let Stmt::Local(local) = statement {
+                        if !self.file.test_code.contains(local.span()) {
+                            self.scope.bind_pattern(&local.pat);
+                        }
+                    }
+                }
                 let summary = self.router_from_expr(tail);
                 self.scope = outer;
                 summary

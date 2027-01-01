@@ -46,7 +46,6 @@ impl<'p> Function<'p> {
         Caller {
             target: &self.file.target,
             module: &self.module,
-            is_shadowed: false,
         }
     }
 }
@@ -519,7 +518,6 @@ impl<'p> FunctionIndex<'p> {
                 Caller {
                     target: alias.target,
                     module: &alias.module,
-                    is_shadowed: false,
                 },
                 alias.path.iter().chain([name]).cloned().collect(),
             ),

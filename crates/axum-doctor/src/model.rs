@@ -184,7 +184,8 @@ pub struct SourceFile {
     pub modules: Vec<ModuleDeclaration>,
     pub uses: Vec<UseImport>,
     pub functions: Vec<FunctionInfo>,
-    pub(crate) constants: Vec<ConstantInfo>,
+    pub(crate) constants: Vec<ItemDeclaration>,
+    pub(crate) type_names: Vec<ItemDeclaration>,
     pub(crate) macro_rules: Vec<(Vec<String>, String)>,
     pub(crate) real_module_path: Vec<String>,
     pub(crate) diagnostic_scopes: OnceCell<Vec<DiagnosticScope>>,
@@ -337,7 +338,7 @@ pub struct FunctionInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ConstantInfo {
+pub(crate) struct ItemDeclaration {
     pub(crate) name: String,
     pub(crate) module_path: Vec<String>,
     pub(crate) visibility: Visibility,
