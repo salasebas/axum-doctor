@@ -28,6 +28,13 @@ Use raw text only in file scan modes when structured facts cannot express the
 pattern. Give each finding a stable fingerprint and a concrete fix. For secrets,
 report only safe identifiers and value classes. Omit excerpts, values and prefixes.
 
+## Diagnostic wording
+
+Describe the general trigger in `explanation` and the specific finding in
+`message`. Put the fix in `remediation` and reuse it for `help` when it applies.
+If coverage is uncertain, tell the reader what to verify. See
+[AXD3003](rules/AXD3003.md) for both outcomes.
+
 ## Rule page template
 
 Use [AXD2003](rules/AXD2003.md) as an example. For retired IDs, keep the
