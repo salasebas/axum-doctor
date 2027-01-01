@@ -565,14 +565,37 @@ fn an_absolute_path_names_an_external_crate() -> Result<(), Box<dyn std::error::
 }
 
 #[test]
-fn a_function_import_is_not_replaced_by_a_name_of_its_module(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn handlers_follow_function_imports_in_their_namespace() -> Result<(), Box<dyn std::error::Error>> {
     for (items, import, handler, expected) in [
+        (
+            "use users::*;",
+            "use crate::admins::list;",
+            "list",
+            Some("admins::list"),
+        ),
+        (
+            "use users::list;",
+            "use crate::admins::*;",
+            "list",
+            Some("admins::list"),
+        ),
+        (
+            "",
+            "use crate::admins as api; use api::list;",
+            "list",
+            Some("admins::list"),
+        ),
+        (
+            "",
+            "use crate::admins as api;",
+            "api::list",
+            Some("admins::list"),
+        ),
         (
             "mod api { pub use crate::users::*; }",
             "use crate::admins as api;",
             "api::list",
-            None,
+            Some("admins::list"),
         ),
         (
             "pub mod sdk { pub use crate::users::list; }",
@@ -607,6 +630,30 @@ fn a_function_import_is_not_replaced_by_a_name_of_its_module(
             "{import}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn nested_imports_shadow_outer_imports_only_inside_the_block(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let source = format!(
+        "{HANDLERS}
+        fn app() -> axum::Router {{
+            use crate::users::list;
+            let router = {{
+                use crate::admins::*;
+                axum::Router::new().route(\"/admins\", axum::routing::get(list))
+            }};
+            router.route(\"/users\", axum::routing::get(list))
+        }}"
+    );
+    assert_eq!(
+        resolved_handlers(&[("src/lib.rs", &source)])?,
+        [
+            ("src/lib.rs".to_owned(), Some("admins::list".to_owned())),
+            ("src/lib.rs".to_owned(), Some("users::list".to_owned())),
+        ]
+    );
     Ok(())
 }
 
