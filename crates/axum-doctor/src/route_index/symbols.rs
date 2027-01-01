@@ -9,7 +9,7 @@ use crate::model::{
 };
 
 use super::model::{FunctionSymbolKey, HandlerReference};
-use super::names::NameResolver;
+use super::names::{Binding, Item, NameResolver};
 use super::paths::{candidate_paths, rooted_target, ABSOLUTE};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,20 +302,40 @@ impl FunctionSymbolIndex {
             .map(|module| &self.modules[module.0].target)
     }
 
-    pub(super) fn resolve(&self, handler: Option<&HandlerReference>) -> HandlerResolution {
-        let mut matches = Vec::new();
-        if let Some(handler) = handler {
-            let caller = handler.scope.caller(&handler.segments);
-            matches = self.resolve_segments(caller, &handler.segments);
-            if matches.is_empty() && handler.is_bare() {
-                if let [symbol] = self.functions_named(caller.target, &handler.display_name) {
-                    matches.push(ResolvedFunctionSymbol {
-                        symbol,
-                        confidence: Confidence::Medium,
-                    });
+    fn handler_matches<'a>(
+        &'a self,
+        handler: &'a HandlerReference,
+    ) -> Vec<ResolvedFunctionSymbol<'a>> {
+        let caller = handler.scope.module_caller();
+        if let Some(module) = self.find(caller.target, caller.module) {
+            match NameResolver::new(self).local_function(
+                module,
+                &handler.segments,
+                &handler.scope.imports,
+            ) {
+                Binding::Item(Item::Function(symbol), confidence) => {
+                    return vec![ResolvedFunctionSymbol { symbol, confidence }];
                 }
+                Binding::Unresolved | Binding::Item(Item::Module(_), _) => return Vec::new(),
+                Binding::Unbound => {}
             }
         }
+        let mut matches = self.resolve_segments(caller, &handler.segments);
+        if matches.is_empty() && handler.is_bare() {
+            if let [symbol] = self.functions_named(caller.target, &handler.display_name) {
+                matches.push(ResolvedFunctionSymbol {
+                    symbol,
+                    confidence: Confidence::Medium,
+                });
+            }
+        }
+        matches
+    }
+
+    pub(super) fn resolve(&self, handler: Option<&HandlerReference>) -> HandlerResolution {
+        let matches = handler
+            .map(|handler| self.handler_matches(handler))
+            .unwrap_or_default();
         let name = handler.map(|handler| handler.display_name.clone());
         match matches.as_slice() {
             [resolved] => HandlerResolution {

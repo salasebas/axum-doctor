@@ -580,6 +580,18 @@ fn handlers_follow_function_imports_in_their_namespace() -> Result<(), Box<dyn s
             Some("admins::list"),
         ),
         (
+            "use users::list;",
+            "use crate::admins::*; use crate::users::*;",
+            "list",
+            None,
+        ),
+        (
+            "mod other { pub async fn remote() {} }",
+            "use ::sdk::remote;",
+            "remote",
+            None,
+        ),
+        (
             "",
             "use crate::admins as api; use api::list;",
             "list",
@@ -616,6 +628,18 @@ fn handlers_follow_function_imports_in_their_namespace() -> Result<(), Box<dyn s
             "users::list",
             Some("users::list"),
         ),
+        (
+            "",
+            "use users::list as users;",
+            "users",
+            Some("users::list"),
+        ),
+        (
+            "",
+            "use users::list as users;",
+            "users::list",
+            Some("users::list"),
+        ),
     ] {
         let source = format!(
             "{HANDLERS}{items}
@@ -647,11 +671,20 @@ fn nested_imports_shadow_outer_imports_only_inside_the_block(
             router.route(\"/users\", axum::routing::get(list))
         }}"
     );
+    let (_temp, options) = project(&[("src/lib.rs", &source)])?;
+    let (snapshot, _) = build_project_snapshot(&options)?;
+    let mut routes = snapshot
+        .route_index
+        .routes
+        .iter()
+        .map(|route| (route.path.as_str(), route.handler_qualified_path.as_deref()))
+        .collect::<Vec<_>>();
+    routes.sort();
     assert_eq!(
-        resolved_handlers(&[("src/lib.rs", &source)])?,
+        routes,
         [
-            ("src/lib.rs".to_owned(), Some("admins::list".to_owned())),
-            ("src/lib.rs".to_owned(), Some("users::list".to_owned())),
+            ("/admins", Some("admins::list")),
+            ("/users", Some("users::list"))
         ]
     );
     Ok(())
