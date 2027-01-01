@@ -42,6 +42,7 @@ struct ModuleNode {
 
 #[derive(Debug, Default)]
 pub(super) struct ModuleScope {
+    pub(super) macro_rules: BTreeSet<String>,
     pub(super) constants: BTreeMap<String, Vec<(Utf8PathBuf, ConstantInfo)>>,
     pub(super) imports: BTreeMap<String, Vec<(Utf8PathBuf, UseImport)>>,
     pub(super) globs: Vec<(Utf8PathBuf, Vec<UseImport>)>,
@@ -66,6 +67,9 @@ impl FunctionSymbolIndex {
         for file in source_index.production_files() {
             let target = &file.target;
             index.declare(target, &file.module_path);
+            for (path, name) in &file.macro_rules {
+                index.declare(target, path).macro_rules.insert(name.clone());
+            }
             for function in file.production_functions() {
                 let mut qualified_path = function.module_path.clone();
                 qualified_path.push(function.name.clone());
@@ -316,7 +320,9 @@ impl FunctionSymbolIndex {
                 Binding::Item(Item::Function(symbol), confidence) => {
                     return vec![ResolvedFunctionSymbol { symbol, confidence }];
                 }
-                Binding::Unresolved | Binding::Item(Item::Module(_), _) => return Vec::new(),
+                Binding::Unresolved | Binding::Item(Item::Module(_) | Item::Macro, _) => {
+                    return Vec::new()
+                }
                 Binding::Unbound => {}
             }
         }

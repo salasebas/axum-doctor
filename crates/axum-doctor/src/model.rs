@@ -185,6 +185,7 @@ pub struct SourceFile {
     pub uses: Vec<UseImport>,
     pub functions: Vec<FunctionInfo>,
     pub(crate) constants: Vec<ConstantInfo>,
+    pub(crate) macro_rules: Vec<(Vec<String>, String)>,
     pub(crate) real_module_path: Vec<String>,
     pub(crate) diagnostic_scopes: OnceCell<Vec<DiagnosticScope>>,
     pub(crate) server_ranges: Vec<Range<LineColumn>>,

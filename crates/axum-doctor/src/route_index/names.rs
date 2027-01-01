@@ -10,12 +10,14 @@ use super::symbols::{FunctionSymbol, FunctionSymbolIndex, Module};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Namespace {
+    Macro,
     Module,
     Function,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Item<'a> {
+    Macro,
     Module(Module),
     Function(&'a FunctionSymbol),
 }
@@ -231,7 +233,7 @@ impl<'a> NameResolver<'a> {
         }
         match namespace {
             Namespace::Module => Binding::Item(Item::Module(module), confidence),
-            Namespace::Function => Binding::Unbound,
+            Namespace::Function | Namespace::Macro => Binding::Unbound,
         }
     }
 
@@ -283,6 +285,7 @@ impl<'a> NameResolver<'a> {
             }
         };
         match namespace {
+            Namespace::Macro => {}
             Namespace::Function => {
                 for symbol in self.index.functions(owner, name) {
                     let item = Binding::Item(Item::Function(symbol), Confidence::High);
@@ -328,6 +331,15 @@ impl<'a> NameResolver<'a> {
         namespace: Namespace,
         blocks: &'a [Rc<[UseImport]>],
     ) -> Binding<'a> {
+        if let (Namespace::Macro, [name]) = (namespace, import.target.as_slice()) {
+            if self
+                .index
+                .scope(owner)
+                .is_some_and(|scope| scope.macro_rules.contains(name))
+            {
+                return Binding::Item(Item::Macro, Confidence::High);
+            }
+        }
         self.resolve_local(owner, &import.target, namespace, blocks)
             .unwrap_or_else(|| self.resolve(owner, &import.target, namespace))
     }
@@ -339,20 +351,26 @@ impl<'a> NameResolver<'a> {
         namespace: Namespace,
         blocks: &'a [Rc<[UseImport]>],
     ) -> Binding<'a> {
-        if namespace == Namespace::Function && import.type_only {
+        if namespace != Namespace::Module && import.type_only {
             return Binding::Unbound;
         }
         let binding = self.import_target(owner, import, namespace, blocks);
-        if binding != Binding::Unbound {
+        if binding != Binding::Unbound || namespace == Namespace::Macro {
             return binding;
         }
-        let other = match namespace {
-            Namespace::Module => Namespace::Function,
-            Namespace::Function => Namespace::Module,
-        };
-        match self.import_target(owner, import, other, blocks) {
-            Binding::Item(..) => Binding::Unbound,
-            _ => Binding::Unresolved,
+        if [Namespace::Module, Namespace::Function, Namespace::Macro]
+            .into_iter()
+            .any(|other| {
+                other != namespace
+                    && matches!(
+                        self.import_target(owner, import, other, blocks),
+                        Binding::Item(..)
+                    )
+            })
+        {
+            Binding::Unbound
+        } else {
+            Binding::Unresolved
         }
     }
 
