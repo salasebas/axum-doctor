@@ -112,6 +112,10 @@ fn the_message_identifies_an_uncovered_wait() -> Result<(), Box<dyn std::error::
     assert_eq!(finding.severity, Severity::Warn);
     assert!(finding.message.contains("/save"), "{}", finding.message);
     assert!(finding.message.contains("body"), "{}", finding.message);
+    assert!(finding
+        .help
+        .iter()
+        .any(|help| help.contains("TimeoutLayer")));
     let routes = finding
         .evidence
         .iter()
@@ -121,6 +125,29 @@ fn the_message_identifies_an_uncovered_wait() -> Result<(), Box<dyn std::error::
     assert!(routes.value.contains("/load"));
     assert!(!routes.value.contains("/health"));
     assert!(!routes.value.contains("/opaque"));
+    Ok(())
+}
+
+#[test]
+fn unresolved_middleware_prompts_verification() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let source = r#"
+        async fn handler() { load().await }
+        pub fn app() -> Router {
+            Router::new().route("/partners", get(handler)).layer(sdk::stack())
+        }
+    "#;
+    write_package(temp.path(), "service", "", &[("src/lib.rs", source)])?;
+    let report = diagnostics(temp.path())?;
+    let [finding] = report.as_slice() else {
+        return Err(format!("expected one unresolved timeout, got {report:?}").into());
+    };
+    assert_eq!(finding.severity, Severity::Info);
+    assert!(finding.message.contains("/partners"));
+    assert!(finding
+        .help
+        .iter()
+        .any(|help| help.contains("Check whether")));
     Ok(())
 }
 

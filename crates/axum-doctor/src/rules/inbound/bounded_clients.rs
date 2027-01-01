@@ -42,7 +42,7 @@ pub(in crate::rules) fn classify_clients(project: &ProjectSnapshot, findings: &m
                 .contains(&function.site())
         {
             finding.severity = Severity::Info;
-            finding.message = "The known routes to this handler have request timeouts. The `reqwest` client sets no total timeout of its own.".into();
+            finding.message = "The routes have request timeouts, but no total timeout is visible on this `reqwest` client.".into();
         }
     }
 }

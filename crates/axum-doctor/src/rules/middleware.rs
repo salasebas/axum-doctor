@@ -19,7 +19,7 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 severity: Severity::Warn,
                 confidence: Confidence::High,
                 tags: &["middleware", "observability"],
-                explanation: "The package defines routes but has no visible reference to `TraceLayer` or `tower_http::trace`.",
+                explanation: "Reports packages with routes but no reference to `TraceLayer` or `tower_http::trace`.",
                 remediation: "Add `tower_http::trace::TraceLayer::new_for_http()` to the router.",
             },
             check_missing_trace_layer,
@@ -32,7 +32,7 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 severity: Severity::Warn,
                 confidence: Confidence::Medium,
                 tags: &["middleware", "observability"],
-                explanation: "The package defines routes but has no recognized request ID middleware.",
+                explanation: "Reports packages with routes but no recognized request ID middleware.",
                 remediation: "Set and propagate request IDs, or disable this rule if an upstream service handles them.",
             },
             check_missing_request_id,
@@ -45,8 +45,8 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 severity: Severity::Warn,
                 confidence: Confidence::Medium,
                 tags: &["middleware", "timeout"],
-                explanation: "A served or exported route reads the request body or awaits work without a confirmed request timeout.",
-                remediation: "Apply `tower_http::timeout::TimeoutLayer` after registering the last route it should cover.",
+                explanation: "Reports served or exported routes that can wait without a confirmed request timeout.",
+                remediation: "Apply `tower_http::timeout::TimeoutLayer` after the routes it should cover.",
             },
             check_missing_timeout,
         ).opt_in(),
@@ -58,7 +58,7 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 severity: Severity::Warn,
                 confidence: Confidence::Medium,
                 tags: &["middleware", "security"],
-                explanation: "A route disables Axum's default body limit without a replacement, or the analyzer cannot verify the limit.",
+                explanation: "Reports routes where the default body limit is disabled without a replacement or coverage is uncertain.",
                 remediation: "Keep the default limit, set `DefaultBodyLimit::max(bytes)`, or apply `RequestBodyLimitLayer`.",
             },
             check_missing_body_limit,
@@ -71,7 +71,7 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 severity: Severity::Error,
                 confidence: Confidence::High,
                 tags: &["middleware", "security", "cors"],
-                explanation: "A CORS policy allows all origins, methods, or headers in a production-like profile.",
+                explanation: "Reports CORS policies that allow all origins, methods, or headers in production-like profiles.",
                 remediation: "Allow only the origins, methods, and headers your browser clients need.",
             },
             check_permissive_cors,
@@ -85,7 +85,7 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 confidence: Confidence::High,
                 tags: &["middleware", "security", "cors"],
                 explanation: "Browsers reject credentialed CORS responses with a wildcard origin.",
-                remediation: "Start with `CorsLayer::new()` and explicit allowlists, or disable credentials.",
+                remediation: "Disable credentials or use `CorsLayer::new()` with explicit origins, methods and headers.",
             },
             check_cors_credentials_wildcard,
         ),
@@ -105,7 +105,7 @@ pub(super) fn check_missing_trace_layer(
             "TraceLayer",
         ],
         "Found no reference to `TraceLayer` or `tower_http::trace`.",
-        "Add `tower_http::trace::TraceLayer::new_for_http()` to the router.",
+        metadata.remediation,
         "AXD3001",
         "missing-tracelayer",
     )
@@ -144,17 +144,19 @@ fn timeout_diagnostic(metadata: &RuleMetadata, service: &Service) -> Option<Diag
         .iter()
         .filter(|route| route.wait.is_some() && route.coverage != Coverage::Covered)
         .partition(|route| route.coverage == Coverage::Missing);
-    let (severity, prefix, routes) = if missing.is_empty() {
+    let (severity, prefix, routes, help) = if missing.is_empty() {
         (
             Severity::Info,
             "Could not verify a request timeout for",
             &unresolved,
+            "Check whether middleware sets a deadline for the entire request.",
         )
     } else {
         (
             metadata.default_severity,
             "No request timeout middleware covers",
             &missing,
+            metadata.remediation,
         )
     };
     let route = routes.iter().copied().min_by_key(|route| {
@@ -164,10 +166,7 @@ fn timeout_diagnostic(metadata: &RuleMetadata, service: &Service) -> Option<Diag
         )
     })?;
     let reason = route.wait.as_ref()?.reason();
-    let message = format!(
-        "{prefix} `{}`. This route can wait because {reason}.",
-        route.label
-    );
+    let message = format!("{prefix} `{}` ({reason}).", route.label);
     let mut seen = BTreeSet::new();
     let locations = std::iter::once(route)
         .chain(routes.iter().copied())
@@ -193,7 +192,7 @@ fn timeout_diagnostic(metadata: &RuleMetadata, service: &Service) -> Option<Diag
     }
     Some(
         diagnostic
-            .help("Apply `tower_http::timeout::TimeoutLayer` after registering the last route it should cover.")
+            .help(help)
             .fingerprint(format!(
                 "AXD3003:{}:{}:{}",
                 service.package, service.span.file, service.span.line
@@ -259,9 +258,11 @@ fn body_limit_diagnostic(
         .span(service.span.clone());
     if !missing.is_empty() {
         diagnostic = diagnostic
-            .message("These routes disable Axum's default request body limit without a replacement.")
+            .message(
+                "These routes disable Axum's default request body limit without a replacement.",
+            )
             .evidence("routes", listed(missing.into_iter()))
-            .help("Keep the default limit, set `DefaultBodyLimit::max(bytes)`, or apply `RequestBodyLimitLayer`.");
+            .help(metadata.remediation);
     } else if !unresolved.is_empty() {
         diagnostic = diagnostic
             .severity(Severity::Info)
@@ -302,8 +303,10 @@ pub(super) fn check_permissive_cors(
                     base(metadata)
                         .package(file.package.clone())
                         .range(source_range(file, policy.expression))
-                        .message("This permissive CORS policy allows all origins, methods, or headers.")
-                        .help("Allow only the origins, methods, and headers your browser clients need.")
+                        .message(
+                            "This permissive CORS policy allows all origins, methods, or headers.",
+                        )
+                        .help(metadata.remediation)
                         .evidence("source", policy.constructor)
                         .build()
                 })
@@ -334,7 +337,7 @@ pub(super) fn check_cors_credentials_wildcard(
                 .range(range)
                 .message("This policy combines CORS credentials with a wildcard origin.")
                 .evidence("source", "allow_credentials(true) with wildcard origin")
-                .help("Start with `CorsLayer::new()` and explicit allowlists, or disable credentials.")
+                .help(metadata.remediation)
                 .fingerprint(format!(
                     "AXD3006:{}:{}:cors-credentials",
                     file.package, file.relative_path

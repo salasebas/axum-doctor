@@ -10,7 +10,7 @@
     {
       "id": "AXD2001",
       "severity": "warn",
-      "message_contains": "without an explicit fallback"
+      "message_contains": "No `Router::fallback` call"
     },
     {
       "id": "AXD2006",

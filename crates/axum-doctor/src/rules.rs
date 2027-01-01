@@ -279,8 +279,8 @@ mod tests {
                 mode: RuleExecutionMode::Workspace,
                 tags: &["project"],
                 docs_url_present: true,
-                explanation: "No workspace member depends directly on `axum`.",
-                remediation: "Check the workspace path and the app's `[dependencies]` section in `Cargo.toml`.",
+                explanation: "Reports workspaces where no member depends directly on `axum`.",
+                remediation: "Check the workspace path and the app's `axum` dependency in `Cargo.toml`.",
             },
             ExpectedRule {
                 id: "AXD0003",
@@ -351,8 +351,8 @@ mod tests {
                 mode: RuleExecutionMode::RouteIndex,
                 tags: &["router"],
                 docs_url_present: true,
-                explanation: "The package defines routes but has no explicit fallback for unmatched paths.",
-                remediation: "Use `Router::fallback` to return a consistent 404 response.",
+                explanation: "Reports packages with routes but no detected `Router::fallback` call.",
+                remediation: "Use `Router::fallback` for a custom 404 unless a fallback service already handles unmatched paths.",
             },
             ExpectedRule {
                 id: "AXD2003",
@@ -363,8 +363,8 @@ mod tests {
                 mode: RuleExecutionMode::RouteIndex,
                 tags: &["router"],
                 docs_url_present: true,
-                explanation: "The same router registers an HTTP method and path more than once. Capture names do not distinguish routes.",
-                remediation: "Use one path spelling with distinct methods, or change a literal path segment.",
+                explanation: "Reports duplicate method and path pairs on one router, ignoring capture names.",
+                remediation: "Remove the duplicate or change a literal path segment. Use the same capture names across methods.",
             },
             ExpectedRule {
                 id: "AXD2006",
@@ -375,7 +375,7 @@ mod tests {
                 mode: RuleExecutionMode::RouteIndex,
                 tags: &["router", "deployment"],
                 docs_url_present: true,
-                explanation: "No route matches a health check path in `detect.health_paths`.",
+                explanation: "Reports packages where no route matches `detect.health_paths`.",
                 remediation: "Add a liveness endpoint such as `/health` or list the existing path in `detect.health_paths`.",
             },
             ExpectedRule {
@@ -387,7 +387,7 @@ mod tests {
                 mode: RuleExecutionMode::RouteIndex,
                 tags: &["router", "deployment"],
                 docs_url_present: true,
-                explanation: "No route matches a configured readiness path in a container or production-like profile.",
+                explanation: "Reports missing readiness routes in containers and production-like profiles.",
                 remediation: "Add a readiness endpoint such as `/ready` or list the existing path in `detect.readiness_paths`.",
             },
             ExpectedRule {
@@ -424,7 +424,7 @@ mod tests {
                 tags: &["router", "middleware"],
                 docs_url_present: true,
                 explanation: "`Router::route_layer` panics when the router has no routes.",
-                remediation: "Register the routes before calling `route_layer`.",
+                remediation: "Register routes before calling `route_layer`. Use `Router::layer` to wrap a fallback.",
             },
             ExpectedRule {
                 id: "AXD3001",
@@ -435,7 +435,7 @@ mod tests {
                 mode: RuleExecutionMode::SourceFileScan,
                 tags: &["middleware", "observability"],
                 docs_url_present: true,
-                explanation: "The package defines routes but has no visible reference to `TraceLayer` or `tower_http::trace`.",
+                explanation: "Reports packages with routes but no reference to `TraceLayer` or `tower_http::trace`.",
                 remediation: "Add `tower_http::trace::TraceLayer::new_for_http()` to the router.",
             },
             ExpectedRule {
@@ -447,7 +447,7 @@ mod tests {
                 mode: RuleExecutionMode::SourceFileScan,
                 tags: &["middleware", "observability"],
                 docs_url_present: true,
-                explanation: "The package defines routes but has no recognized request ID middleware.",
+                explanation: "Reports packages with routes but no recognized request ID middleware.",
                 remediation: "Set and propagate request IDs, or disable this rule if an upstream service handles them.",
             },
             ExpectedRule {
@@ -459,8 +459,8 @@ mod tests {
                 mode: RuleExecutionMode::SourceFileScan,
                 tags: &["middleware", "timeout"],
                 docs_url_present: true,
-                explanation: "A served or exported route reads the request body or awaits work without a confirmed request timeout.",
-                remediation: "Apply `tower_http::timeout::TimeoutLayer` after registering the last route it should cover.",
+                explanation: "Reports served or exported routes that can wait without a confirmed request timeout.",
+                remediation: "Apply `tower_http::timeout::TimeoutLayer` after the routes it should cover.",
             },
             ExpectedRule {
                 id: "AXD3004",
@@ -471,7 +471,7 @@ mod tests {
                 mode: RuleExecutionMode::SourceFileScan,
                 tags: &["middleware", "security"],
                 docs_url_present: true,
-                explanation: "A route disables Axum's default body limit without a replacement, or the analyzer cannot verify the limit.",
+                explanation: "Reports routes where the default body limit is disabled without a replacement or coverage is uncertain.",
                 remediation: "Keep the default limit, set `DefaultBodyLimit::max(bytes)`, or apply `RequestBodyLimitLayer`.",
             },
             ExpectedRule {
@@ -483,7 +483,7 @@ mod tests {
                 mode: RuleExecutionMode::SourceFileScan,
                 tags: &["middleware", "security", "cors"],
                 docs_url_present: true,
-                explanation: "A CORS policy allows all origins, methods, or headers in a production-like profile.",
+                explanation: "Reports CORS policies that allow all origins, methods, or headers in production-like profiles.",
                 remediation: "Allow only the origins, methods, and headers your browser clients need.",
             },
             ExpectedRule {
@@ -496,7 +496,7 @@ mod tests {
                 tags: &["middleware", "security", "cors"],
                 docs_url_present: true,
                 explanation: "Browsers reject credentialed CORS responses with a wildcard origin.",
-                remediation: "Start with `CorsLayer::new()` and explicit allowlists, or disable credentials.",
+                remediation: "Disable credentials or use `CorsLayer::new()` with explicit origins, methods and headers.",
             },
             ExpectedRule {
                 id: "AXD4003",
@@ -543,7 +543,7 @@ mod tests {
                 mode: RuleExecutionMode::HandlerBody,
                 tags: &["http-client", "reqwest"],
                 docs_url_present: true,
-                explanation: "Reports reqwest Client construction inside route handlers.",
+                explanation: "Reports `reqwest` client or builder creation in route handlers.",
                 remediation: "Create the reqwest client at startup and share it across handlers.",
             },
             ExpectedRule {
@@ -555,8 +555,8 @@ mod tests {
                 mode: RuleExecutionMode::SourceFileScan,
                 tags: &["http-client", "reqwest"],
                 docs_url_present: true,
-                explanation: "Reports async reqwest clients built without a visible total timeout. Requests may set their own deadlines.",
-                remediation: "Set ClientBuilder::timeout or use RequestBuilder::timeout on each request.",
+                explanation: "Reports async `reqwest` clients built without a visible total timeout.",
+                remediation: "Set `ClientBuilder::timeout` for the client or `RequestBuilder::timeout` for each request.",
             },
             ExpectedRule {
                 id: "AXD7002",
@@ -627,8 +627,8 @@ mod tests {
                 mode: RuleExecutionMode::HandlerBody,
                 tags: &["security", "auth"],
                 docs_url_present: true,
-                explanation: "A mutating route outside `detect.public_paths` has no recognized authentication extractor or middleware.",
-                remediation: "Add authentication. If this route already uses it, update `detect.auth_extractors` or `detect.auth_middleware`.",
+                explanation: "Reports mutating routes without recognized authentication outside `detect.public_paths`.",
+                remediation: "Add authentication or register existing markers in `detect.auth_extractors` or `detect.auth_middleware`.",
             },
             ExpectedRule {
                 id: "AXD11003",

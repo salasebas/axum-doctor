@@ -44,7 +44,7 @@ impl HandlerRule {
                 severity: Severity::Error,
                 confidence: Confidence::High,
                 tags: &["http-client", "reqwest"],
-                explanation: "Reports reqwest Client construction inside route handlers.",
+                explanation: "Reports `reqwest` client or builder creation in route handlers.",
                 remediation: "Create the reqwest client at startup and share it across handlers.",
             },
             Self::Unwrap => RuleMetadataSpec {

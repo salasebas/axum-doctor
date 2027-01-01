@@ -10,7 +10,8 @@ pub const fn spec(id: &'static str) -> RuleMetadataSpec {
         confidence: Confidence::High,
         tags: &["project"],
         explanation: "Reports workspaces that do not set an explicit Cargo feature resolver.",
-        remediation: "Set workspace.resolver to 2 in the workspace manifest.",
+        remediation:
+            "For a virtual workspace, set `workspace.resolver` to match your Rust edition.",
     }
 }
 
@@ -23,7 +24,7 @@ pub fn check<M>(metadata: &RuleMetadata<M>, resolver: Option<&str>) -> Vec<Diagn
         .diagnostic_builder()
         .message("Workspace manifest does not set an explicit resolver.")
         .evidence("Cargo.toml", "workspace.resolver missing")
-        .help("Set `resolver = \"2\"` under `[workspace]` in Cargo.toml.")
+        .help(metadata.remediation)
         .fingerprint(format!("{}:workspace:resolver-missing", metadata.id))
         .build()]
 }

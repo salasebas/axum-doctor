@@ -18,15 +18,13 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
                 severity: Severity::Info,
                 confidence: Confidence::High,
                 tags: &["project"],
-                explanation: "No workspace member depends directly on `axum`.",
-                remediation: "Check the workspace path and the app's `[dependencies]` section in `Cargo.toml`.",
+                explanation: "Reports workspaces where no member depends directly on `axum`.",
+                remediation:
+                    "Check the workspace path and the app's `axum` dependency in `Cargo.toml`.",
             },
             check_no_axum,
         ),
-        workspace_rule(
-            missing_lockfile::spec("AXD0003"),
-            check_missing_lockfile,
-        ),
+        workspace_rule(missing_lockfile::spec("AXD0003"), check_missing_lockfile),
         workspace_rule(
             suppression_missing_reason::spec("AXD0006"),
             check_suppression_missing_reason,
@@ -42,8 +40,11 @@ pub(super) fn check_no_axum(context: &RuleContext<'_>, metadata: &RuleMetadata) 
     if context.project.workspace.axum_packages().is_empty() {
         vec![base(metadata)
             .message("No workspace member depends directly on `axum`.")
-            .evidence("cargo_metadata", "no direct `axum` dependency in workspace packages")
-            .help("Check that you're in the right workspace and that the app lists `axum` under `[dependencies]` in `Cargo.toml`.")
+            .evidence(
+                "cargo_metadata",
+                "no direct `axum` dependency in workspace packages",
+            )
+            .help(metadata.remediation)
             .fingerprint("AXD0001:workspace:no-axum")
             .build()]
     } else {

@@ -24,7 +24,7 @@ pub fn check_path_segment(segment: &str) -> Option<Diagnostic> {
         )
         .confidence(Confidence::High)
         .message(format!(
-            "`warp::path({segment:?})` panics. Pass one nonempty segment without slashes."
+            "`warp::path({segment:?})` requires one nonempty segment without slashes."
         ))
         .help(help)
         .docs_url("https://docs.rs/warp/latest/warp/filters/path/fn.path.html")

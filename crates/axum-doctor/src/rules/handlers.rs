@@ -68,7 +68,7 @@ pub(super) fn check_reqwest_client_inside_handler(
         context,
         metadata,
         HandlerRule::HttpClient,
-        "Each new `reqwest::Client` creates a separate connection pool.",
+        "Creating a `reqwest::Client` per request prevents connection reuse.",
         "Build the client at startup and share it through Axum's `State` extractor.",
     )
 }
@@ -124,7 +124,7 @@ pub(super) fn check_panic_inside_handler(
         context,
         metadata,
         HandlerRule::Panic,
-        "`panic!` can end the request before the handler sends a response.",
+        "`panic!` can end the request without a response.",
         "Return an error that implements `IntoResponse`.",
     )
 }

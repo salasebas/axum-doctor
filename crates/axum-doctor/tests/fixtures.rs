@@ -388,7 +388,7 @@ fn repeated_factories_keep_duplicates_scoped_to_one_router(
         .collect::<Vec<_>>();
     assert_eq!(
         duplicates,
-        ["This router registers `GET /api/known` 2 times. Capture names do not distinguish routes."]
+        ["This router registers `GET /api/known` 2 times."]
     );
     let stdout = inspect_routes(temp.path())?;
     assert_eq!(stdout.matches("UNRESOLVED").count(), 1, "{stdout}");
