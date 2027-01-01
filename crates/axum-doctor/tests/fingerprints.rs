@@ -618,3 +618,237 @@ let api_key = "SYNTHETIC_hidden";
     assert_eq!(lines(&run_check(&project.options)?, "AXD7003"), [3]);
     Ok(())
 }
+
+#[test]
+fn expression_findings_survive_reformatting_and_count_same_line_additions() -> TestResult {
+    for (id, single, reformatted, additional) in [
+        (
+            "AXD1003",
+            "axum::serve(listener, app).await;",
+            "axum ::\nserve(\n    listener,\n    app,\n).await;",
+            "axum::serve(other, admin).await;",
+        ),
+        (
+            "AXD3005",
+            "CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers(Any);",
+            "CorsLayer::new()\n    .allow_origin(Any)\n    .allow_methods(Any)\n    .allow_headers(Any);",
+            "CorsLayer::permissive();",
+        ),
+        (
+            "AXD3005",
+            "CorsLayer::permissive();",
+            "CorsLayer ::\npermissive(\n);",
+            "CorsLayer::permissive();",
+        ),
+    ] {
+        let source = |body: &str| format!("async fn run() {{\n    {body}\n}}");
+        let mut project = Project::new(&source(single))?;
+        fs::write(
+            project.dir.path().join("axum-doctor.toml"),
+            format!("[rules]\n{id} = 'warn'\n"),
+        )?;
+        let initial = run_check(&project.options)?;
+        assert_eq!(lines(&initial, id), [2], "{single}");
+        project.write_baseline()?;
+
+        project.write_source(&source(reformatted))?;
+        let reformatted_report = run_check(&project.options)?;
+        let range = reformatted_report
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.id == id)
+            .and_then(|diagnostic| diagnostic.range.as_ref())
+            .ok_or("missing expression range")?;
+        assert_eq!(range.start.column, 5, "{reformatted}");
+        assert_eq!(range.end.line, 1 + reformatted.lines().count(), "{reformatted}");
+
+        project.options.baseline = Some("baseline.json".into());
+        let report = run_check(&project.options)?;
+        assert!(lines(&report, id).is_empty(), "{reformatted}");
+        assert_eq!(report.summary.baseline_ignored, 1, "{reformatted}");
+        assert_eq!(report.summary.baseline_stale, 0, "{reformatted}");
+
+        project.write_source(&source(&format!("{single} {additional}")))?;
+        let report = run_check(&project.options)?;
+        assert_eq!(report.summary.baseline_ignored, 1, "{single}");
+        assert_eq!(report.summary.baseline_stale, 0, "{single}");
+        assert_eq!(lines(&report, id), [2], "{single}");
+        let span = report
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.id == id)
+            .and_then(|diagnostic| diagnostic.span.as_ref())
+            .ok_or("missing diagnostic location")?;
+        assert_eq!(span.column, 6 + single.len(), "{single}");
+    }
+    Ok(())
+}
+
+#[test]
+fn syntax_findings_ignore_text_and_check_each_policy_and_server() -> TestResult {
+    let project = Project::new(
+        r#"use axum::serve as run_server;
+use tower_http::cors::CorsLayer;
+async fn run() {
+    // axum::serve(listener, app); CorsLayer::permissive();
+    let sample = "axum::serve(listener, app); CorsLayer::permissive();";
+    (axum::serve(listener, app)).with_graceful_shutdown(signal()).await;
+    run_server(listener, app).await;
+    axum::serve(listener, app).await;
+    other::serve(listener, app).await;
+    OtherLayer::new().allow_origin(Any);
+    CorsLayer::permissive().allow_origin(origin).allow_methods(methods).allow_headers(headers);
+    CorsLayer::default().allow_headers(tower_http::cors::Any);
+    CorsLayer::new().allow_origin(Any).allow_origin(origin);
+}
+#[cfg(test)]
+async fn test_run() {
+    axum::serve(listener, app).await;
+    CorsLayer::permissive();
+}
+"#,
+    )?;
+    fs::write(
+        project.dir.path().join("axum-doctor.toml"),
+        "[rules]\nAXD3005 = 'warn'\n",
+    )?;
+    let report = run_check(&project.options)?;
+    assert_eq!(lines(&report, "AXD1003"), [7, 8]);
+    assert_eq!(lines(&report, "AXD3005"), [12]);
+    Ok(())
+}
+
+#[test]
+fn expression_findings_follow_local_builders_and_macro_arguments() -> TestResult {
+    let project = Project::new(
+        r#"async fn run() {
+    use axum::serve as start;
+    let server = start(l, app).tcp_nodelay(true);
+    server.with_graceful_shutdown(signal()).await;
+    let mut server = axum::serve(l, app);
+    server = axum::serve(m, app);
+    server.with_graceful_shutdown(signal()).await;
+    tokio::select! { _ = axum::serve::serve(l, app) => {} }
+    tokio::try_join!(start(l, app), start(m, app));
+    stringify!(axum::serve(l, app));
+    #[cfg(test)]
+    tokio::try_join!(axum::serve(l, app), axum::serve(m, app));
+    let cors = CorsLayer::new();
+    let cors = cors.allow_origin(Any);
+    use_layer(cors);
+    let restricted = CorsLayer::permissive();
+    let restricted = restricted.allow_origin(origin).allow_methods(methods).allow_headers(headers);
+    use_layer(restricted);
+    wrap!(CorsLayer::permissive());
+    stringify!(CorsLayer::permissive());
+}
+"#,
+    )?;
+    fs::write(
+        project.dir.path().join("axum-doctor.toml"),
+        "[rules]\nAXD3005 = 'warn'\n",
+    )?;
+    let report = run_check(&project.options)?;
+    assert_eq!(lines(&report, "AXD1003"), [5, 8, 9, 9]);
+    assert_eq!(lines(&report, "AXD3005"), [13, 19]);
+    Ok(())
+}
+
+#[test]
+fn expression_locations_exclude_attributes_and_evidence_excludes_arguments() -> TestResult {
+    let project = Project::new(
+        r#"async fn run() {
+    #[cfg(feature = "public")]
+    axum::serve(listener, app_with_token("SYNTHETIC_REVIEW_VALUE")).await;
+    #[cfg(feature = "public")]
+    CorsLayer::permissive();
+    (CorsLayer::new()).allow_origin(Any).allow_headers(headers("SYNTHETIC_REVIEW_VALUE"));
+}
+"#,
+    )?;
+    fs::write(
+        project.dir.path().join("axum-doctor.toml"),
+        "[rules]\nAXD3005 = 'warn'\n",
+    )?;
+    let report = run_check(&project.options)?;
+    assert_eq!(lines(&report, "AXD1003"), [3]);
+    assert_eq!(lines(&report, "AXD3005"), [5, 6]);
+    for diagnostic in report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| matches!(diagnostic.id.as_str(), "AXD1003" | "AXD3005"))
+    {
+        assert_eq!(
+            diagnostic
+                .span
+                .as_ref()
+                .ok_or("missing source span")?
+                .column,
+            5
+        );
+        assert!(diagnostic
+            .evidence
+            .iter()
+            .all(|fact| !fact.value.contains("SYNTHETIC_REVIEW_VALUE")));
+    }
+    Ok(())
+}
+
+#[test]
+fn cors_clones_keep_independent_policies() -> TestResult {
+    let project = Project::new(
+        r#"fn run() {
+    let base = CorsLayer::new();
+    let private = base.clone().allow_origin(origin).allow_credentials(true);
+    let public = base.allow_origin(Any);
+    let base = CorsLayer::new();
+    let first = base.clone().allow_methods(Any);
+    let second = base.clone().allow_headers(Any);
+    let broad = CorsLayer::permissive();
+    let strict = broad.clone().allow_origin(o).allow_methods(m).allow_headers(h);
+    use_both(broad.clone(), broad.clone());
+    use_layer(strict);
+}
+"#,
+    )?;
+    fs::write(
+        project.dir.path().join("axum-doctor.toml"),
+        "[rules]\nAXD3005 = 'warn'\n",
+    )?;
+    let report = run_check(&project.options)?;
+    assert_eq!(lines(&report, "AXD3005"), [2, 6, 7, 8]);
+    assert!(lines(&report, "AXD3006").is_empty());
+    Ok(())
+}
+
+#[test]
+fn shutdown_tracking_respects_nested_scopes_and_local_shadowing() -> TestResult {
+    let project = Project::new(
+        r#"use axum::serve;
+async fn run() {
+    let server = serve(listener, app);
+    tokio::spawn(async move { server.with_graceful_shutdown(signal()).await });
+    let server = serve(listener, app);
+    if flag {
+        server.with_graceful_shutdown(signal()).await;
+    } else {
+        server.with_graceful_shutdown(other_signal()).await;
+    }
+    let server = serve(listener, app);
+    if flag {
+        server.with_graceful_shutdown(signal()).await;
+    } else {
+        server.await;
+    }
+    {
+        let serve = || {};
+        { serve(); }
+    }
+    serve(listener, app).await;
+}
+"#,
+    )?;
+    let report = run_check(&project.options)?;
+    assert_eq!(lines(&report, "AXD1003"), [11, 21]);
+    Ok(())
+}

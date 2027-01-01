@@ -1,5 +1,4 @@
-use syn::visit::Visit;
-use syn::{Expr, ExprCall, ExprMethodCall, Lit};
+use proc_macro2::Span;
 
 use crate::model::{
     Diagnostic, DiagnosticBuilder, PackageInfo, ProjectSnapshot, SourceFile, SourceRange,
@@ -8,7 +7,6 @@ use crate::rule::{
     built_in_metadata, RuleCheck, RuleContext, RuleDefinition, RuleExecutionMode, RuleMetadata,
     RuleMetadataSpec,
 };
-use crate::source_index::production_args;
 
 pub(super) type RuleSpec = RuleMetadataSpec;
 
@@ -104,19 +102,17 @@ pub(super) fn missing_package_pattern(
         .collect()
 }
 
-pub(super) fn find_lines<'a>(
-    context: &RuleContext<'a>,
-    predicate: fn(&str) -> bool,
-) -> Vec<(&'a SourceFile, usize, &'a str)> {
-    let mut matches = Vec::new();
-    for file in context.project.source_index.production_files() {
-        for (index, line) in file.production_text().lines().enumerate() {
-            if predicate(line) {
-                matches.push((file, index + 1, line));
-            }
-        }
-    }
-    matches
+pub(super) fn source_range(file: &SourceFile, span: Span) -> SourceRange {
+    let start = span.start();
+    let end = span.end();
+    SourceRange::new(
+        file.relative_path.clone(),
+        start.line.max(1),
+        start.column + 1,
+        end.line.max(1),
+        end.column + 1,
+        None,
+    )
 }
 
 pub(super) fn handler_body_diagnostics(
@@ -141,130 +137,6 @@ pub(super) fn handler_body_diagnostics(
         }
     }
     diagnostics
-}
-
-pub(super) fn active_cors_credentials_wildcard(file: &SourceFile) -> Option<SourceRange> {
-    let parsed = file.parsed()?;
-    let mut collector = CorsCredentialsCollector { file, first: None };
-    collector.visit_file(parsed);
-    collector.first.map(|call| credentials_range(file, call))
-}
-
-struct CorsCredentialsCollector<'a> {
-    file: &'a SourceFile,
-    first: Option<&'a ExprMethodCall>,
-}
-
-struct CorsPolicy<'a> {
-    wildcard_origin: bool,
-    credentials: Option<&'a ExprMethodCall>,
-}
-
-impl<'ast> Visit<'ast> for CorsCredentialsCollector<'ast> {
-    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
-        let Some(CorsPolicy {
-            wildcard_origin: true,
-            credentials: Some(credentials),
-        }) = self.visit_chain(call)
-        else {
-            return;
-        };
-        if self
-            .first
-            .is_none_or(|first| credentials.method.span().start() < first.method.span().start())
-        {
-            self.first = Some(credentials);
-        }
-    }
-}
-
-impl<'ast> CorsCredentialsCollector<'ast> {
-    fn visit_chain(&mut self, call: &'ast ExprMethodCall) -> Option<CorsPolicy<'ast>> {
-        if self.file.test_code.contains(call.method.span()) {
-            return None;
-        }
-        let policy = match ungrouped_expression(&call.receiver) {
-            Expr::MethodCall(receiver) => self.visit_chain(receiver),
-            Expr::Call(root) => {
-                if self.file.test_code.contains(root.paren_token.span.open()) {
-                    return None;
-                }
-                self.visit_expr_call(root);
-                cors_constructor(root)
-            }
-            receiver => {
-                self.visit_expr(receiver);
-                None
-            }
-        };
-        for arg in production_args(&call.args, &self.file.test_code) {
-            self.visit_expr(arg);
-        }
-        let mut policy = policy?;
-        let mut args = production_args(&call.args, &self.file.test_code);
-        let arg = args.next().filter(|_| args.next().is_none());
-        if call.method == "allow_origin" {
-            policy.wildcard_origin = arg.is_some_and(is_any_expression);
-        } else if call.method == "allow_credentials" {
-            policy.credentials = arg.is_some_and(is_true).then_some(call);
-        }
-        Some(policy)
-    }
-}
-
-fn cors_constructor(call: &ExprCall) -> Option<CorsPolicy<'_>> {
-    let Expr::Path(path) = call.func.as_ref() else {
-        return None;
-    };
-    let mut segments = path.path.segments.iter().rev();
-    let method = &segments.next()?.ident;
-    if segments.next()?.ident != "CorsLayer" {
-        return None;
-    }
-    let wildcard_origin = match method.to_string().as_str() {
-        "permissive" => true,
-        "new" | "default" | "very_permissive" => false,
-        _ => return None,
-    };
-    Some(CorsPolicy {
-        wildcard_origin,
-        credentials: None,
-    })
-}
-
-fn is_any_expression(expression: &Expr) -> bool {
-    let Expr::Path(path) = expression else {
-        return false;
-    };
-    path.path
-        .segments
-        .last()
-        .is_some_and(|segment| segment.ident == "Any")
-}
-
-fn is_true(argument: &Expr) -> bool {
-    matches!(ungrouped_expression(argument), Expr::Lit(literal) if matches!(&literal.lit, Lit::Bool(value) if value.value))
-}
-
-fn ungrouped_expression(expression: &Expr) -> &Expr {
-    match expression {
-        Expr::Group(group) => ungrouped_expression(&group.expr),
-        Expr::Paren(paren) => ungrouped_expression(&paren.expr),
-        _ => expression,
-    }
-}
-
-fn credentials_range(file: &SourceFile, call: &ExprMethodCall) -> SourceRange {
-    let start = call.method.span().start();
-    let end = call.paren_token.span.close().end();
-    SourceRange::new(
-        file.relative_path.clone(),
-        start.line.max(1),
-        start.column + 1,
-        end.line.max(1),
-        end.column + 1,
-        Some("allow_credentials(true)".to_string()),
-    )
 }
 
 pub(super) fn path_matches_public(path: &str, public_path: &str) -> bool {

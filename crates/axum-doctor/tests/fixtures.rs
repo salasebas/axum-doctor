@@ -550,7 +550,7 @@ fn dbg_severity_is_independent_from_server_prints() -> Result<(), Box<dyn std::e
      -> Result<_, Box<dyn std::error::Error>> {
         fs::write(
                 temp.path().join("axum-doctor.toml"),
-                format!("version = 1\n[rules]\nAXD0003 = \"off\"\nAXD4003 = \"{prints}\"\nAXD4004 = \"{dbg}\"\n"),
+                format!("version = 1\n[rules]\nAXD0003 = \"off\"\nAXD1003 = \"off\"\nAXD4003 = \"{prints}\"\nAXD4004 = \"{dbg}\"\n"),
             )?;
         let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
             .current_dir(temp.path())

@@ -128,10 +128,10 @@ With `AXD3005 = "error"` in the config:
 
 ```txt
 error[AXD3005] Permissive CORS in production
-  --> src/main.rs:12:1
+  --> src/main.rs:12:16
    = A permissive CORS policy was detected in a production-like profile.
    = confidence: High
-   = evidence(source): .layer(CorsLayer::permissive())
+   = evidence(source): CorsLayer::permissive
    = help: Configure explicit allowed origins, methods and headers for browser-facing APIs.
 
 summary:

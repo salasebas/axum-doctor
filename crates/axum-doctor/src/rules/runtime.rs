@@ -1,7 +1,7 @@
 use crate::model::{Category, Confidence, Diagnostic, Severity};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
-use super::helpers::{base, find_lines, source_file_scan_rule, RuleSpec};
+use super::helpers::{base, source_file_scan_rule, source_range, RuleSpec};
 
 pub(super) fn rules() -> Vec<RuleDefinition> {
     vec![
@@ -25,18 +25,20 @@ pub(super) fn check_missing_graceful_shutdown(
     context: &RuleContext<'_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    find_lines(context, |line| line.contains("axum::serve"))
-        .into_iter()
-        .filter(|(file, _, _)| !file.production_text().contains("with_graceful_shutdown"))
-        .map(|(file, line, text)| {
-            base(metadata)
-                .package(file.package.clone())
-                .span(file.span_at(line, 1))
-                .message("axum::serve is used without `.with_graceful_shutdown(...)`.")
-                .evidence("source_call", text.trim())
-                .help("Add a shutdown future that handles Ctrl+C and SIGTERM before awaiting the server.")
-                .fingerprint(format!("AXD1003:{}:{}:serve", file.package, file.relative_path))
-                .build()
+    context
+        .project
+        .source_index
+        .production_files()
+        .flat_map(|file| {
+            file.serve_calls.iter().filter(|call| !call.graceful_shutdown || call.awaited_without_shutdown).map(|call| {
+                base(metadata)
+                    .package(file.package.clone())
+                    .range(source_range(file, call.span))
+                    .message("axum::serve is used without `.with_graceful_shutdown(...)`.")
+                    .help("Add a shutdown future that handles Ctrl+C and SIGTERM before awaiting the server.")
+                    .evidence("source_call", "axum::serve")
+                    .build()
+            })
         })
         .collect()
 }

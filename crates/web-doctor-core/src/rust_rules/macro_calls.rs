@@ -19,7 +19,8 @@ const QUOTING_MACROS: [&str; 6] = [
     "parse_quote_spanned",
 ];
 
-pub(super) fn visit_arguments(call: &syn::Macro, mut visit: impl FnMut(&syn::Expr)) {
+/// Visits expressions parsed from a macro invocation, skipping quotation macros.
+pub fn visit_arguments(call: &syn::Macro, mut visit: impl FnMut(&syn::Expr)) {
     if call
         .path
         .segments

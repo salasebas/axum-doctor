@@ -36,6 +36,7 @@ pub mod unused_suppression;
 pub mod workspace_resolver;
 
 pub use handler::HandlerRule;
+pub use macro_calls::visit_arguments as visit_macro_arguments;
 pub use test_context::{is_test_only, is_test_only_expr, TestCode};
 
 /// Evidence keys for source identities shared with the diagnostic pipeline.
