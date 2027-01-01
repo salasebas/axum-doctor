@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::rc::Rc;
 
-use proc_macro2::Span;
+use proc_macro2::{LineColumn, Span};
 use syn::spanned::Spanned;
 use syn::{Block, Expr, ExprCall, ExprMethodCall, ExprPath, Item, ItemFn, Path, Stmt};
 
@@ -23,6 +24,7 @@ use super::paths::{
     method_span, path_segments, registers_routes_macro, rooted_segments, route_path_literal,
     router_binding, router_id, span_start,
 };
+use super::served::served_routers;
 use super::symbols::FunctionSymbolIndex;
 
 pub(super) fn extract_topology(
@@ -150,6 +152,7 @@ impl<'a> RouteCollector<'a> {
             env: BTreeMap::new(),
             flows: BTreeMap::new(),
             unfollowed_returns: Vec::new(),
+            served: Vec::new(),
             candidate_roots: Vec::new(),
             return_summary: None,
         };
@@ -256,6 +259,7 @@ struct FunctionRouteAnalyzer<'a, 'file> {
     env: BTreeMap<String, RouterSummary>,
     flows: BTreeMap<String, BindingFlow>,
     unfollowed_returns: Vec<RouterCall>,
+    served: Vec<(RouterSummary, Range<LineColumn>)>,
     candidate_roots: Vec<RouterSummary>,
     return_summary: Option<RouterSummary>,
 }
@@ -266,12 +270,14 @@ impl FunctionRouteAnalyzer<'_, '_> {
             if self.file.test_code.contains(statement.span()) {
                 continue;
             }
+            self.follow_served_routers(statement);
             let followed = match statement {
                 Stmt::Local(local) => self.analyze_local(local),
                 Stmt::Expr(expr, semicolon) => {
                     self.analyze_expression_statement(expr, semicolon.is_none())
                 }
-                Stmt::Item(_) | Stmt::Macro(_) => true,
+                Stmt::Item(_) => true,
+                Stmt::Macro(_) => false,
             };
             if !followed {
                 self.record_unfollowed_code(statement);
@@ -300,11 +306,53 @@ impl FunctionRouteAnalyzer<'_, '_> {
                 self.push_candidate_root(summary);
             }
         }
+        for (summary, router) in std::mem::take(&mut self.served) {
+            self.push_served_root(summary, router.start);
+        }
+    }
+
+    fn follow_served_routers(&mut self, statement: &Stmt) {
+        for served in served_routers(statement, self.file, &self.scope) {
+            let nested = &served.scope.blocks[self.scope.blocks.len()..];
+            let mut env = self.env.clone();
+            env.retain(|name, _| !nested.iter().any(|block| block.binds_value(name)));
+            let outer_env = std::mem::replace(&mut self.env, env);
+            let outer_scope = std::mem::replace(&mut self.scope, served.scope);
+            let summary = self.router_from_expr(&served.router);
+            self.scope = outer_scope;
+            self.env = outer_env;
+            if let Some(summary) = summary {
+                let span = served.router.span();
+                self.served.push((summary, span.start()..span.end()));
+            }
+        }
+    }
+
+    fn push_served_root(&mut self, mut summary: RouterSummary, start: LineColumn) {
+        let mounted = self.collector.referenced_router_ids.contains(&summary.id);
+        if mounted
+            || self
+                .candidate_roots
+                .iter()
+                .any(|root| root.id == summary.id && root.operations != summary.operations)
+        {
+            summary.span = self.file.span_at(start.line, start.column + 1);
+            summary.id = router_id(self.file, &summary.span);
+        }
+        self.candidate_roots.push(summary);
     }
 
     fn record_unfollowed_code(&mut self, statement: &Stmt) {
         let code = UnfollowedCode::new(statement);
         for (name, call) in code.binding_calls {
+            let position = call.method.span().start();
+            if self
+                .served
+                .iter()
+                .any(|(_, router)| router.contains(&position))
+            {
+                continue;
+            }
             if self.env.contains_key(&name) && !self.file.test_code.contains(call.span()) {
                 let unresolved = self.unfollowed_registration(call);
                 if let Some(router) = self.env.get_mut(&name) {

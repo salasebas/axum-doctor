@@ -229,6 +229,90 @@ fn clones_are_separate_only_when_they_differ() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn served_routers_keep_the_routes_and_layers_written_inline() -> TestResult {
+    let secured = r#"Router::new().nest("/items", items()).layer(auth())"#;
+    let bound = format!("let app = {secured}; axum::serve(listener, app).await.unwrap();");
+    let expected = &["/items/new [auth()]"][..];
+    for (body, expected) in [
+        (bound, expected),
+        (format!("axum::serve(listener, {secured}).await.unwrap();"), expected),
+        (format!("axum::serve(listener, {secured}).await?; Ok(())"), expected),
+        (format!("axum::serve(listener, {secured}.into_make_service()).await"), expected),
+        (
+            format!("use axum::serve as run; run(listener, {secured}).with_graceful_shutdown(stop()).await"),
+            expected,
+        ),
+        (format!("let server = axum::serve(listener, {secured}); server.await"), expected),
+        (
+            format!("tokio::spawn(async move {{ axum::serve(listener, {secured}).await }});"),
+            expected,
+        ),
+        (
+            format!("tokio::select! {{ _ = axum::serve(listener, {secured}) => {{}} }}"),
+            expected,
+        ),
+        (
+            r#"axum::serve(listener, Router::new().route("/direct", get(show)).layer(auth())).await"#.into(),
+            &["/new []", "/direct [auth()]"],
+        ),
+        (
+            "let app = items(); axum::serve(listener, app.layer(auth())).await".into(),
+            &["/new [auth()]"],
+        ),
+        (
+            r#"let app = items(); axum::serve(listener, app.nest("/more", Router::new().route("/x", get(show)))).await"#.into(),
+            &["/new []", "/more/x []"],
+        ),
+        (
+            "let app = items(); if open { axum::serve(a, app).await } else { axum::serve(b, app.layer(auth())).await }".into(),
+            &["/new []", "/new [auth()]"],
+        ),
+        (
+            "let app = items(); if open { axum::serve(a, app.layer(auth())).await } else { axum::serve(b, app).await }".into(),
+            &["/new [auth()]", "/new []"],
+        ),
+        (
+            "let app = items(); if open { axum::serve(a, app.layer(auth())).await } else { unknown(app).await }".into(),
+            &["/new []", "/new [auth()]"],
+        ),
+        (
+            "let app = items(); if open { let app = other(); axum::serve(listener, app.layer(auth())).await }".into(),
+            &["/new []"],
+        ),
+        (
+            "let app = items(); if let Some(app) = other() { axum::serve(a, app.layer(auth())).await } else { axum::serve(b, app).await }".into(),
+            &["/new []"],
+        ),
+        (
+            "let app = items(); { axum::serve(listener, app.layer(auth())).await; cleanup() }".into(),
+            &["/new [auth()]"],
+        ),
+        (
+            r#"let app = items(); if open { axum::serve(a, app).await } else { axum::serve(b, Router::new().nest("/api", app)).await }"#.into(),
+            &["/new []", "/api/new []"],
+        ),
+        (format!("unknown(listener, {secured});"), &["/new []"]),
+        (
+            format!("fn serve(a: A, b: B) {{}} serve(listener, {secured});"),
+            &["/new []"],
+        ),
+    ] {
+        let source = format!(
+            r#"use axum::{{routing::{{get, post}}, Router}};
+            fn items() -> Router {{ Router::new().route("/new", post(create)) }}
+            async fn run() {{ {body} }}"#
+        );
+        let snapshot = snapshot_of(&[SERVICE, ("src/lib.rs", &source)])?;
+        assert_eq!(layers(&snapshot), expected, "{body}");
+        assert!(
+            snapshot.route_index.unresolved_references.is_empty(),
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
 const WORKSPACE: [(&str, &str); 3] = [
     (
         "Cargo.toml",
