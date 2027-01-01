@@ -28,6 +28,32 @@ Use raw text only in file scan modes when structured facts cannot express the
 pattern. Give each finding a stable fingerprint and a concrete fix. For secrets,
 report only safe identifiers and value classes. Omit excerpts, values and prefixes.
 
+## Rule page template
+
+Use [AXD2003](rules/AXD2003.md) as an example. For retired IDs, keep the
+title, retirement reason and migration advice. The CLI displays that page
+verbatim.
+
+```markdown
+# <ID> - <Catalog title>
+
+## What it checks
+
+State the trigger and any limits that change how to interpret the finding.
+For opt-in rules, show how to enable the check.
+
+## How to fix
+
+Give the smallest correct change. Include an example when order or syntax matters.
+
+## Fixtures
+
+- [scenario](../../fixtures/scenario/)
+```
+
+Link to a failing case and, when useful, a similar case that passes.
+Consider a table when comparing outcomes.
+
 ## Register and test the rule
 
 1. Define metadata and the check in the owning category. Set severity and

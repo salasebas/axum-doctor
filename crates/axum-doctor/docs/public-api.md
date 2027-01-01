@@ -42,13 +42,12 @@ filters. An unparseable buffer produces [AXD0008](rules/AXD0008.md).
 
 ## When to reload
 
-Each `check` rereads Rust sources, ignore files, the workspace Dockerfile
-and the baseline. Changes to the following inputs require a fresh
-`EditorWorkspace::load` call.
-
-- Cargo manifests, lockfile, Cargo configuration or toolchain
-- Cargo targets, including added or removed binaries, tests and examples
-- Doctor configuration, scan options or environment variables
+| Changed input | Action |
+| --- | --- |
+| Unsaved buffers | Pass all current overlays to `check` |
+| Rust sources, ignore files, workspace Dockerfile or baseline | Call `check` again |
+| Manifests, lockfile, Cargo configuration, toolchain or targets | Reload with `EditorWorkspace::load` |
+| Doctor configuration, scan options or environment | Reload with `EditorWorkspace::load` |
 
 If reloading fails, the previous workspace still uses its old Cargo metadata
 and configuration. Use `run_editor_check` if you can't track these changes.

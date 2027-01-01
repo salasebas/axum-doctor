@@ -32,3 +32,22 @@ revisions. Keep the same projects and settings when comparing findings.
 Keep clones, reports and triage notes out of Git. Share only sanitized counts
 and lessons from fixtures. For suspected credentials, record only the file,
 line and credential type. Recommend rotation for confirmed leaks.
+
+## Effect of changing rule defaults
+
+On the same five pinned projects, errors and warnings fell from 176
+(`b8fde1b`) to 17 (`20931f9`) when 14 rules became opt-in. These historical
+counts measure what the default `prod` scan reported. Disabled rules can
+also hide valid findings.
+
+| Application | Files scanned | Previous errors | Previous warnings | New errors | New warnings | Info |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| crates.io | 363 | 0 | 10 | 0 | 4 | 1 |
+| docs.rs | 47 | 2 | 4 | 0 | 0 | 0 |
+| Atuin | 36 | 0 | 8 | 0 | 2 | 2 |
+| Chroma | 102 | 3 | 35 | 1 | 5 | 0 |
+| Kanidm | 60 | 3 | 111 | 3 | 2 | 0 |
+| Total | 608 | 8 | 168 | 4 | 13 | 3 |
+
+Counts matched across five runs per application. Informational findings
+stayed the same, and neither version reported critical findings.
