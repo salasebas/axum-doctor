@@ -69,6 +69,7 @@ fn calls_that_cannot_be_followed_stay_unresolved() -> TestResult {
                     .merge(items::with_layer(Router::new()))
                     .merge(items::looped())
                     .merge(items::first())
+                    .merge(items::early(flag))
             }"#,
         ),
         (
@@ -78,6 +79,12 @@ fn calls_that_cannot_be_followed_stay_unresolved() -> TestResult {
             pub fn looped() -> Router {
                 let mut router = Router::new().route("/known", get(show));
                 for name in NAMES { router = router.route(name, get(show)); }
+                router
+            }
+            pub fn early(flag: bool) -> Router {
+                let mut router = Router::new().route("/late", get(show));
+                if flag { return Router::new().route("/early", get(show)); }
+                if flag { router = router.typed_get(show); }
                 router
             }
             pub fn first() -> Router { Router::new().merge(second()) }
@@ -90,12 +97,14 @@ fn calls_that_cannot_be_followed_stay_unresolved() -> TestResult {
         .iter()
         .map(|call| call.reference.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(layers(&snapshot), ["/known []"]);
+    assert_eq!(layers(&snapshot), ["/known []", "/late []"]);
     assert_eq!(
         references,
         [
             "name",
             "first()",
+            "typed_get(show)",
+            r#"Router::new().route("/early", get(show))"#,
             "items::missing()",
             "items::with_layer(Router::new())",
         ]
@@ -152,6 +161,16 @@ fn clones_are_separate_only_when_they_differ() -> TestResult {
             &["/a/x []", "/b/x []"],
         ),
         (
+            "unused plain clone",
+            r#"let copy = public.clone(); Router::new().nest("/a", public).layer(auth())"#,
+            &["/a/x [auth()]"],
+        ),
+        (
+            "original also cloned in test code",
+            r#"#[cfg(test)] let copy = public.clone(); Router::new().nest("/a", public.clone())"#,
+            &["/a/x []"],
+        ),
+        (
             "clone passed to unknown code",
             "serve(public.clone())",
             &["/x []"],
@@ -202,7 +221,6 @@ fn a_router_from_a_workspace_crate_reports_from_its_own_package() -> TestResult 
                 .fallback(show)
         }"#;
     let server = r#"use axum::{routing::get, Router};
-        fn main() { serve(Router::new().route("/", get(show)).merge(api::router())); }
         fn app() -> Router { Router::new().route("/", get(show)).merge(api::router()) }"#;
     let files = [
         WORKSPACE.as_slice(),
@@ -227,6 +245,47 @@ fn a_router_from_a_workspace_crate_reports_from_its_own_package() -> TestResult 
         .map(|finding| (finding.id, finding.package))
         .collect::<Vec<_>>();
     assert_eq!(findings, [("AXD2010".to_owned(), Some("api".to_owned()))]);
+    Ok(())
+}
+
+#[test]
+fn servers_sharing_a_crate_are_checked_separately() -> TestResult {
+    let api = r#"use axum::{routing::get, Router};
+        pub fn router() -> Router { Router::new().route("/items", get(show)) }"#;
+    let healthy = r#"use axum::{routing::get, Router};
+        fn app() -> Router {
+            Router::new()
+                .route("/health", get(show))
+                .route("/ready", get(show))
+                .merge(api::router())
+                .fallback(show)
+        }"#;
+    let bare = r#"use axum::{routing::get, Router};
+        fn app() -> Router { Router::new().route("/", get(show)).merge(api::router()) }"#;
+    let bare_manifest = WORKSPACE[2].1.replace("\"server\"", "\"bare\"");
+    let (_temp, options) = project(&[
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"api\", \"server\", \"bare\"]\nresolver = \"2\"\n",
+        ),
+        WORKSPACE[1],
+        WORKSPACE[2],
+        ("bare/Cargo.toml", &bare_manifest),
+        ("api/src/lib.rs", api),
+        ("server/src/main.rs", healthy),
+        ("bare/src/main.rs", bare),
+    ])?;
+    let mut findings = run_check(&options)?
+        .diagnostics
+        .into_iter()
+        .filter(|finding| ["AXD2001", "AXD2006", "AXD2007"].contains(&finding.id.as_str()))
+        .map(|finding| (finding.id, finding.package.unwrap_or_default()))
+        .collect::<Vec<_>>();
+    findings.sort();
+    assert_eq!(
+        findings,
+        ["AXD2001", "AXD2006", "AXD2007"].map(|id| (id.to_owned(), "bare".to_owned()))
+    );
     Ok(())
 }
 

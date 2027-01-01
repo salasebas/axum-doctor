@@ -23,15 +23,14 @@ pub(super) struct ExtractedTopology {
     pub(super) handler_keys: BTreeSet<FunctionSymbolKey>,
 }
 
-/// Position of a file in the collector's list of production files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct FileId(pub(super) usize);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RouterSummary {
     pub(super) id: String,
-    /// ID of the constructor call, shared by clones and factory calls.
     pub(super) origin: String,
+    pub(super) is_plain_clone: bool,
     pub(super) file: FileId,
     pub(super) label: Option<String>,
     pub(super) span: SourceSpan,
@@ -206,7 +205,6 @@ impl Scope {
     }
 }
 
-/// An operation and the file that contains it, which can differ from the router's file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RouterCall {
     pub(super) file: FileId,

@@ -418,56 +418,57 @@ impl RouteIndex {
             .any(|reference| reference.package == package)
     }
 
-    /// Packages whose routers are joined with this package's routers, itself included.
-    fn joined_packages<'a>(&'a self, package: &'a str) -> BTreeSet<&'a str> {
-        let links = self
+    pub(crate) fn root_routers(&self) -> impl Iterator<Item = &RouterTopology> {
+        let children = self
             .routers
             .iter()
-            .flat_map(|router| {
-                let routes = router.routes.iter().map(|node| &node.route.package);
-                let unresolved = router
-                    .unresolved_references
-                    .iter()
-                    .map(|call| &call.package);
-                routes
-                    .chain(unresolved)
-                    .map(|other| (router.package.as_str(), other.as_str()))
-            })
-            .filter(|(left, right)| left != right)
+            .flat_map(RouterTopology::child_ids)
             .collect::<BTreeSet<_>>();
-        let mut joined = BTreeSet::from([package]);
-        loop {
-            let known = joined.len();
-            for (left, right) in &links {
-                if joined.contains(left) || joined.contains(right) {
-                    joined.extend([left, right]);
+        self.routers
+            .iter()
+            .filter(move |router| !children.contains(router.id.as_str()))
+    }
+
+    fn package_trees(&self, package: &str) -> Vec<Vec<&RouterTopology>> {
+        let by_id = self
+            .routers
+            .iter()
+            .map(|router| (router.id.as_str(), router))
+            .collect::<BTreeMap<_, _>>();
+        self.root_routers()
+            .map(|root| {
+                let mut seen = BTreeSet::from([root.id.as_str()]);
+                let mut tree = vec![root];
+                let mut next = 0;
+                while let Some(router) = tree.get(next).copied() {
+                    next += 1;
+                    for id in router.child_ids().filter(|id| seen.insert(id)) {
+                        tree.extend(by_id.get(id));
+                    }
                 }
-            }
-            if joined.len() == known {
-                return joined;
-            }
-        }
+                tree
+            })
+            .filter(|tree| tree.iter().any(|router| router.involves(package)))
+            .collect()
     }
 
     pub(crate) fn package_missing_endpoint(&self, package: &str, paths: &[String]) -> bool {
-        let joined = self.joined_packages(package);
         self.package_routes(package).next().is_some()
-            && !self
-                .unresolved_references
-                .iter()
-                .any(|reference| joined.contains(reference.package.as_str()))
-            && !self
-                .routes
-                .iter()
-                .any(|route| joined.contains(route.package.as_str()) && paths.contains(&route.path))
+            && !self.package_has_unresolved_routes(package)
+            && self.package_trees(package).iter().flatten().all(|router| {
+                router.unresolved_references.is_empty()
+                    && !router
+                        .routes
+                        .iter()
+                        .any(|node| paths.contains(&node.route.path))
+            })
     }
 
     #[must_use]
     pub fn package_has_fallback(&self, package: &str) -> bool {
-        let joined = self.joined_packages(package);
-        self.routers
+        self.package_trees(package)
             .iter()
-            .filter(|router| joined.contains(router.package.as_str()))
+            .flatten()
             .any(|router| !router.fallbacks.is_empty())
     }
 
@@ -565,6 +566,23 @@ pub struct RouterTopology {
     pub state: Vec<StateAttachment>,
     pub unresolved_references: Vec<UnresolvedRouteReference>,
     pub confidence: Confidence,
+}
+
+impl RouterTopology {
+    fn child_ids(&self) -> impl Iterator<Item = &str> {
+        let nested = self.nested.iter().map(|edge| &edge.child_router_id);
+        let merged = self.merges.iter().map(|edge| &edge.child_router_id);
+        nested.chain(merged).flatten().map(String::as_str)
+    }
+
+    fn involves(&self, package: &str) -> bool {
+        self.package == package
+            || self.routes.iter().any(|node| node.route.package == package)
+            || self
+                .unresolved_references
+                .iter()
+                .any(|call| call.package == package)
+    }
 }
 
 /// Route node within a router topology.

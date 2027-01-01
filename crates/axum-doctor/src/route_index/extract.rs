@@ -11,7 +11,7 @@ use crate::model::{
 };
 use crate::source_index::{function_start, production_args};
 
-use super::bindings::{binding_method_calls, FollowedUses};
+use super::bindings::{count_uses, FollowedUses, UnfollowedCode};
 use super::materialize::TopologyMaterializer;
 use super::model::{
     ExtractedTopology, FallbackCall, FileId, FunctionSymbolKey, HandlerReference, LayerCall,
@@ -149,6 +149,7 @@ impl<'a> RouteCollector<'a> {
             collector: self,
             env: BTreeMap::new(),
             binding_uses: BTreeMap::new(),
+            unfollowed_returns: Vec::new(),
             candidate_roots: Vec::new(),
             return_summary: None,
         };
@@ -215,7 +216,6 @@ impl<'a> RouteCollector<'a> {
     }
 }
 
-/// Drops routes that another view of the same file already lists.
 fn merge_file_views(files: &[&SourceFile], routes: Vec<(FileId, RouteInfo)>) -> Vec<RouteInfo> {
     let mut merged = Vec::<RouteInfo>::with_capacity(routes.len());
     let mut by_position = BTreeMap::<_, Vec<(FileId, usize)>>::new();
@@ -255,6 +255,7 @@ struct FunctionRouteAnalyzer<'a, 'file> {
     collector: &'a mut RouteCollector<'file>,
     env: BTreeMap<String, RouterSummary>,
     binding_uses: BTreeMap<String, FollowedUses>,
+    unfollowed_returns: Vec<RouterCall>,
     candidate_roots: Vec<RouterSummary>,
     return_summary: Option<RouterSummary>,
 }
@@ -273,55 +274,96 @@ impl FunctionRouteAnalyzer<'_, '_> {
                 Stmt::Item(_) | Stmt::Macro(_) => true,
             };
             if !followed {
-                self.record_unfollowed_registrations(statement);
+                self.record_unfollowed_code(statement);
             }
             if let Stmt::Local(local) = statement {
                 self.scope.bind_pattern(&local.pat);
             }
         }
 
+        let uses = count_uses(body, &self.file.test_code);
         for (name, summary) in std::mem::take(&mut self.env) {
-            if !self
-                .binding_uses
-                .get(&name)
-                .is_some_and(|uses| uses.only_passed_on(&name, body))
-            {
+            let count = uses.get(&name).copied().unwrap_or_default();
+            let is_tracked_elsewhere = if count == 0 {
+                summary.is_plain_clone
+            } else {
+                self.binding_uses
+                    .get(&name)
+                    .is_some_and(|uses| uses.only_forwarded(count))
+            };
+            if !is_tracked_elsewhere {
                 self.push_candidate_root(summary);
             }
         }
     }
 
-    /// Marks routes added in code that the analyzer cannot follow, such as loops and branches.
-    fn record_unfollowed_registrations(&mut self, statement: &Stmt) {
-        for (name, call) in binding_method_calls(statement) {
-            if self.file.test_code.contains(call.span()) {
-                continue;
-            }
-            let Some(router) = self.env.get_mut(&name) else {
-                continue;
-            };
-            let mut args = production_args(&call.args, &self.file.test_code);
-            let (kind, argument) = match call.method.to_string().as_str() {
-                "route" | "route_with_tsr" | "route_service_with_tsr" => {
-                    (UnresolvedRouteReferenceKind::Route, args.next())
+    fn record_unfollowed_code(&mut self, statement: &Stmt) {
+        let code = UnfollowedCode::new(statement);
+        for (name, call) in code.binding_calls {
+            if self.env.contains_key(&name) && !self.file.test_code.contains(call.span()) {
+                let unresolved = self.unfollowed_registration(call);
+                if let Some(router) = self.env.get_mut(&name) {
+                    router.operations.extend(unresolved);
                 }
-                "routes" => (UnresolvedRouteReferenceKind::Routes, args.next()),
-                "nest" => (UnresolvedRouteReferenceKind::Nest, args.nth(1)),
-                "merge" => (UnresolvedRouteReferenceKind::Merge, args.next()),
-                _ => continue,
-            };
-            let Some(argument) = argument else {
-                continue;
-            };
-            router.operations.push(RouterCall {
-                file: self.file_id,
-                operation: RouterOperation::Unresolved(UnresolvedCall {
-                    kind,
-                    reference: compact_reference(argument, self.file),
-                    span: method_span(self.file, call),
-                    known_registrations: 0,
-                }),
-            });
+            }
+        }
+        for returned in code.returns {
+            if !self.file.test_code.contains(returned.span()) && !is_err(returned) {
+                let start = span_start(returned.span());
+                let unresolved = self.unfollowed_call(
+                    UnresolvedRouteReferenceKind::Router,
+                    compact_reference(returned, self.file),
+                    self.file.span_at(start.line, start.column + 1),
+                );
+                self.unfollowed_returns.push(unresolved);
+            }
+        }
+    }
+
+    fn unfollowed_registration(&mut self, call: &ExprMethodCall) -> Option<RouterCall> {
+        let kind = match call.method.to_string().as_str() {
+            "nest" => UnresolvedRouteReferenceKind::Nest,
+            "merge" => UnresolvedRouteReferenceKind::Merge,
+            _ => {
+                let mut operations = Vec::new();
+                self.append_method_call(&mut operations, call);
+                return operations
+                    .into_iter()
+                    .find_map(|operation| match operation {
+                        RouterOperation::Route(route) => Some(self.unfollowed_call(
+                            UnresolvedRouteReferenceKind::Route,
+                            format!("{:?}", route.path),
+                            route.span.clone(),
+                        )),
+                        RouterOperation::Unresolved(call) => {
+                            Some(self.unfollowed_call(call.kind, call.reference, call.span))
+                        }
+                        _ => None,
+                    });
+            }
+        };
+        let router = production_args(&call.args, &self.file.test_code).last()?;
+        Some(self.unfollowed_call(
+            kind,
+            compact_reference(router, self.file),
+            method_span(self.file, call),
+        ))
+    }
+
+    fn unfollowed_call(
+        &self,
+        kind: UnresolvedRouteReferenceKind,
+        reference: String,
+        span: SourceSpan,
+    ) -> RouterCall {
+        RouterCall {
+            file: self.file_id,
+            operation: RouterOperation::Unresolved(UnresolvedCall {
+                kind,
+                reference,
+                span,
+                known_registrations: 0,
+            }),
         }
     }
 
@@ -341,6 +383,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
             let operations = self.router_operations(calls);
             self.binding_uses.entry(name.clone()).or_default().rebind();
             if let Some(summary) = self.env.get_mut(&name) {
+                summary.is_plain_clone = false;
                 summary.operations.extend(operations);
             }
             return true;
@@ -376,9 +419,10 @@ impl FunctionRouteAnalyzer<'_, '_> {
             return false;
         };
         let inner = ok_argument(returned, self.file);
-        let Some(summary) = self.router_from_expr(inner.unwrap_or(returned)) else {
+        let Some(mut summary) = self.router_from_expr(inner.unwrap_or(returned)) else {
             return false;
         };
+        summary.operations.append(&mut self.unfollowed_returns);
         if inner.is_none() {
             self.return_summary = Some(summary.clone());
         }
@@ -418,11 +462,13 @@ impl FunctionRouteAnalyzer<'_, '_> {
                         .any(|call| registers_routes_macro(call, self.file))
                         .then(|| self.new_router_summary(receiver.span(), Confidence::Low))
                 })?;
-                if let Some(call) = calls.last().filter(|call| {
+                let clone = calls.last().filter(|call| {
                     call.method == "clone"
                         && call.args.is_empty()
                         && expr_path_ident(receiver).is_some()
-                }) {
+                });
+                summary.is_plain_clone = clone.is_some() && calls.len() == 1;
+                if let Some(call) = clone {
                     summary.span = method_span(self.file, call);
                     summary.id = router_id(self.file, &summary.span);
                     summary.file = self.file_id;
@@ -464,7 +510,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
         if segments.len() == 1 {
             let name = segments.first()?;
             let summary = self.env.get(name).cloned()?;
-            self.binding_uses.entry(name.clone()).or_default().pass_on();
+            self.binding_uses.entry(name.clone()).or_default().forward();
             return Some(summary);
         }
 
@@ -481,6 +527,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
         summary.span = self.file.span_at(start.line, start.column + 1);
         summary.id = router_id(self.file, &summary.span);
         summary.file = self.file_id;
+        summary.is_plain_clone = false;
         Some(summary)
     }
 
@@ -491,6 +538,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
         RouterSummary {
             id: id.clone(),
             origin: id,
+            is_plain_clone: false,
             file: self.file_id,
             label: None,
             span: source_span,
@@ -798,6 +846,11 @@ fn ok_argument<'a>(expr: &'a Expr, file: &'a SourceFile) -> Option<&'a Expr> {
     let mut args = production_args(&call.args, &file.test_code);
     let inner = args.next()?;
     args.next().is_none().then_some(inner)
+}
+
+fn is_err(expr: &Expr) -> bool {
+    matches!(expr, Expr::Call(call)
+        if matches!(call.func.as_ref(), Expr::Path(path) if path.path.is_ident("Err")))
 }
 
 fn compact_reference(expr: &Expr, file: &SourceFile) -> String {
