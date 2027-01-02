@@ -2,7 +2,7 @@ use std::fmt;
 
 use web_doctor_engine::model::WorkspaceInfo;
 use web_doctor_engine::resolution::Handlers;
-use web_doctor_engine::{Analysis, AnalysisContext, Framework, RuleMetadata};
+use web_doctor_engine::{route_line, Analysis, AnalysisContext, Framework, RuleMetadata};
 
 use crate::route_index::build_route_index;
 use crate::routes::RouteIndex;
@@ -95,55 +95,60 @@ impl fmt::Display for RouteList<'_> {
             }
         }
         for route in &routes.routes {
-            writeln!(
- text,
-"{:<7} {:<32} {:<24} route_layers={} router_layers={} state={} confidence={:?} source={}:{}",
-            route.method.as_str(),
-            route.path,
-            route
+            let handler = route
                 .handler_qualified_path
                 .as_deref()
                 .or(route.handler_name.as_deref())
-                .unwrap_or("-"),
-            format_list(&route.route_layers),
-            format_list(&route.router_layers),
-            format_list(&route.state),
-            route.confidence,
-            route.span.file,
-            route.span.line
-        )?;
+                .unwrap_or("-");
+            let details = format!(
+                "route_layers={} router_layers={} state={} confidence={:?}",
+                format_list(&route.route_layers),
+                format_list(&route.router_layers),
+                format_list(&route.state),
+                route.confidence,
+            );
+            let method = route.method.as_str();
+            text.write_str(&route_line(
+                method,
+                &route.path,
+                handler,
+                &details,
+                &route.span,
+            ))?;
         }
         for router in &routes.routers {
             for fallback in &router.fallbacks {
-                writeln!(
-                    text,
-                    "{:<7} {:<32} {:<24} router={} confidence={:?} source={}:{}",
-                    "FALLBACK",
-                    "-",
-                    fallback
-                        .handler_qualified_path
-                        .as_deref()
-                        .or(fallback.handler.as_deref())
-                        .unwrap_or("-"),
+                let handler = fallback
+                    .handler_qualified_path
+                    .as_deref()
+                    .or(fallback.handler.as_deref())
+                    .unwrap_or("-");
+                let details = format!(
+                    "router={} confidence={:?}",
                     router.label.as_deref().unwrap_or(router.id.as_str()),
                     fallback.confidence,
-                    fallback.span.file,
-                    fallback.span.line
-                )?;
+                );
+                text.write_str(&route_line(
+                    "FALLBACK",
+                    "-",
+                    handler,
+                    &details,
+                    &fallback.span,
+                ))?;
             }
         }
         for unresolved in &routes.unresolved_references {
-            writeln!(
-                text,
-                "{:<7} {:<32} {:<24} router={} confidence={:?} source={}:{}",
+            let details = format!(
+                "router={} confidence={:?}",
+                unresolved.router_id, unresolved.confidence
+            );
+            text.write_str(&route_line(
                 "UNRESOLVED",
-                format!("{:?}", unresolved.kind),
-                unresolved.reference,
-                unresolved.router_id,
-                unresolved.confidence,
-                unresolved.span.file,
-                unresolved.span.line
-            )?;
+                &format!("{:?}", unresolved.kind),
+                &unresolved.reference,
+                &details,
+                &unresolved.span,
+            ))?;
         }
 
         Ok(())
