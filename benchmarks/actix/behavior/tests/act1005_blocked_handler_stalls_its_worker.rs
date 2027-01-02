@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use actix_behavior::{read_to_close, request, RunningServer};
+use actix_behavior::{read_to_close, request, wait_until_handler_runs, RunningServer};
 use actix_web::web;
 
 struct Blocked {
@@ -70,7 +70,7 @@ fn blocking_work_in_the_handler_stalls_another_request() {
     let blocked = start();
     let mut slow = blocked.server.connect();
     request(&mut slow, "/blocking").unwrap();
-    blocked.entered.recv().unwrap();
+    wait_until_handler_runs(&blocked.entered);
 
     let mut quick = blocked.server.connect();
     quick
@@ -96,7 +96,7 @@ fn web_block_leaves_the_worker_free() {
     let blocked = start();
     let mut slow = blocked.server.connect();
     request(&mut slow, "/offloaded").unwrap();
-    blocked.entered.recv().unwrap();
+    wait_until_handler_runs(&blocked.entered);
 
     assert!(blocked.server.get("/quick").unwrap().ends_with("quick"));
 

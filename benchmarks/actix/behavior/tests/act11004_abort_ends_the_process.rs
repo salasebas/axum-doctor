@@ -1,12 +1,13 @@
 use std::{
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, ErrorKind},
     net::TcpStream,
     path::Path,
-    process::{Child, Command, Stdio},
-    time::Duration,
+    process::{Child, Command, ExitStatus, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
-use actix_behavior::request;
+use actix_behavior::{read_to_close, request};
 
 struct Server {
     process: Child,
@@ -26,7 +27,7 @@ impl Server {
             .map_while(Result::ok)
             .find_map(|line| line.strip_prefix("listening on ").map(str::to_owned))
             .expect("the server prints its address");
-        std::thread::spawn(move || lines.for_each(drop));
+        thread::spawn(move || lines.for_each(drop));
         Self { process, address }
     }
 
@@ -36,9 +37,21 @@ impl Server {
             .set_read_timeout(Some(Duration::from_secs(10)))
             .expect("the timeout is not zero");
         request(&mut stream, path).expect("the request is sent");
-        let mut response = Vec::new();
-        let _ = stream.read_to_end(&mut response);
-        String::from_utf8_lossy(&response).into_owned()
+        match read_to_close(&mut stream) {
+            Err(error) if error.kind() == ErrorKind::ConnectionReset => String::new(),
+            response => response.expect("the server answers or closes the connection"),
+        }
+    }
+
+    fn wait_for_exit(&mut self) -> ExitStatus {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if let Some(status) = self.process.try_wait().expect("the process can be polled") {
+                return status;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("the process is still running ten seconds after the panic");
     }
 }
 
@@ -74,7 +87,7 @@ fn one_handler_panic_ends_the_process() {
 
     assert_eq!(server.get("/panic"), "");
 
-    let status = server.process.wait().expect("the process ends");
+    let status = server.wait_for_exit();
     assert!(!status.success());
     #[cfg(unix)]
     {

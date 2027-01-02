@@ -128,6 +128,14 @@ fn upload(path: &str, size: usize) -> TestRequest {
     }
 }
 
+fn accepted(path: &str, size: usize) -> Answer {
+    let extracted = match path {
+        "/json" | "/form" => size - 2,
+        _ => size,
+    };
+    answer(200, &extracted.to_string())
+}
+
 #[actix_web::test]
 async fn default_limits_accept_the_last_byte_and_reject_the_next() {
     for (path, limit) in [
@@ -140,7 +148,11 @@ async fn default_limits_accept_the_last_byte_and_reject_the_next() {
     ] {
         let app = || App::new().configure(every_extractor);
 
-        assert_eq!(send(app(), upload(path, limit)).await.status, 200, "{path}");
+        assert_eq!(
+            send(app(), upload(path, limit)).await,
+            accepted(path, limit),
+            "{path}"
+        );
         assert_eq!(
             send(app(), upload(path, limit + 1)).await.status,
             413,
@@ -172,8 +184,11 @@ async fn each_config_changes_only_its_own_extractors() {
         let mut rejected = Vec::new();
         for path in ["/bytes", "/string", "/json", "/form", "/file", "/memory"] {
             let app = App::new().configure(configure).configure(every_extractor);
-            if send(app, upload(path, size)).await.status == 413 {
+            let received = send(app, upload(path, size)).await;
+            if received.status == 413 {
                 rejected.push(path);
+            } else {
+                assert_eq!(received, accepted(path, size), "{path}");
             }
         }
         rejected
@@ -218,18 +233,24 @@ async fn each_config_changes_only_its_own_extractors() {
 
 #[actix_web::test]
 async fn larger_payload_config_does_not_raise_the_other_limits() {
+    let app = || {
+        App::new()
+            .app_data(PayloadConfig::new(100 * MIB))
+            .configure(every_extractor)
+    };
+
+    assert_eq!(
+        send(app(), upload("/bytes", 256 * KIB + 1)).await,
+        accepted("/bytes", 256 * KIB + 1)
+    );
     for (path, limit) in [
         ("/json", 2 * MIB),
         ("/form", 32 * KIB),
         ("/file", 50 * MIB),
         ("/memory", 2 * MIB),
     ] {
-        let app = App::new()
-            .app_data(PayloadConfig::new(100 * MIB))
-            .configure(every_extractor);
-
         assert_eq!(
-            send(app, upload(path, limit + 1)).await.status,
+            send(app(), upload(path, limit + 1)).await.status,
             413,
             "{path}"
         );
@@ -244,7 +265,10 @@ async fn raising_only_the_total_keeps_the_memory_limit() {
             .configure(every_extractor)
     };
 
-    assert_eq!(send(app(), upload("/file", 50 * MIB + 1)).await.status, 200);
+    assert_eq!(
+        send(app(), upload("/file", 50 * MIB + 1)).await,
+        accepted("/file", 50 * MIB + 1)
+    );
     assert_eq!(
         send(app(), upload("/memory", 2 * MIB + 1)).await.status,
         413
@@ -255,7 +279,10 @@ async fn raising_only_the_total_keeps_the_memory_limit() {
 async fn field_limit_can_lower_but_not_raise_the_form_limits() {
     let app = || App::new().configure(every_extractor);
 
-    assert_eq!(send(app(), upload("/limited-field", KIB)).await.status, 200);
+    assert_eq!(
+        send(app(), upload("/limited-field", KIB)).await,
+        accepted("/limited-field", KIB)
+    );
     assert_eq!(
         send(app(), upload("/limited-field", KIB + 1)).await.status,
         413
@@ -317,20 +344,33 @@ async fn last_config_of_one_level_wins_wherever_it_is_written() {
     fn later(config: &mut web::ServiceConfig) {
         config.app_data(PayloadConfig::new(8));
     }
-    let app = || {
+    let first_alone = || {
         App::new()
             .app_data(PayloadConfig::new(1))
             .configure(every_extractor)
-            .configure(later)
     };
+    let app = || first_alone().configure(later);
 
-    assert_eq!(send(app(), upload("/bytes", 8)).await.status, 200);
+    assert_eq!(
+        send(first_alone(), upload("/bytes", 1)).await,
+        accepted("/bytes", 1)
+    );
+    assert_eq!(send(first_alone(), upload("/bytes", 2)).await.status, 413);
+    assert_eq!(
+        send(app(), upload("/bytes", 8)).await,
+        accepted("/bytes", 8)
+    );
     assert_eq!(send(app(), upload("/bytes", 9)).await.status, 413);
 }
 
 #[actix_web::test]
 async fn second_json_config_on_the_app_replaces_the_first() {
-    let app = |first: usize, second: usize| {
+    let alone = |limit: usize| {
+        App::new()
+            .app_data(JsonConfig::default().limit(limit))
+            .configure(every_extractor)
+    };
+    let replaced = |first: usize, second: usize| {
         App::new()
             .app_data(JsonConfig::default().limit(first))
             .app_data(JsonConfig::default().limit(second))
@@ -338,28 +378,49 @@ async fn second_json_config_on_the_app_replaces_the_first() {
     };
 
     assert_eq!(
-        send(app(8 * MIB, KIB), upload("/json", KIB + 1))
+        send(alone(8 * MIB), upload("/json", 8 * MIB)).await,
+        accepted("/json", 8 * MIB)
+    );
+    assert_eq!(
+        send(replaced(8 * MIB, KIB), upload("/json", KIB)).await,
+        accepted("/json", KIB)
+    );
+    assert_eq!(
+        send(replaced(8 * MIB, KIB), upload("/json", KIB + 1))
             .await
             .status,
         413
     );
+
     assert_eq!(
-        send(app(KIB, 8 * MIB), upload("/json", 8 * MIB))
-            .await
-            .status,
-        200
+        send(alone(KIB), upload("/json", KIB)).await,
+        accepted("/json", KIB)
+    );
+    assert_eq!(send(alone(KIB), upload("/json", KIB + 1)).await.status, 413);
+    assert_eq!(
+        send(replaced(KIB, 8 * MIB), upload("/json", 8 * MIB)).await,
+        accepted("/json", 8 * MIB)
     );
 }
 
 #[actix_web::test]
 async fn second_json_config_drops_the_error_handler_of_the_first() {
-    let handled = JsonConfig::default().error_handler(|error, _| ErrorImATeapot(error));
-    let app = App::new()
-        .app_data(handled)
-        .app_data(JsonConfig::default().limit(KIB))
-        .configure(every_extractor);
+    let first_alone = || {
+        App::new()
+            .app_data(
+                JsonConfig::default()
+                    .limit(KIB)
+                    .error_handler(|error, _| ErrorImATeapot(error)),
+            )
+            .configure(every_extractor)
+    };
+    let replaced = first_alone().app_data(JsonConfig::default().limit(KIB));
 
-    assert_eq!(send(app, upload("/json", KIB + 1)).await.status, 413);
+    assert_eq!(
+        send(first_alone(), upload("/json", KIB + 1)).await.status,
+        418
+    );
+    assert_eq!(send(replaced, upload("/json", KIB + 1)).await.status, 413);
 }
 
 #[actix_web::test]
@@ -369,12 +430,16 @@ async fn plain_config_on_the_app_beats_a_config_in_data_on_the_resource() {
             .app_data(Data::new(PayloadConfig::new(8)))
             .route(web::post().to(bytes))
     };
-    let only_data = App::new().service(resource());
+    let only_data = || App::new().service(resource());
     let both = App::new()
         .app_data(PayloadConfig::new(1))
         .service(resource());
 
-    assert_eq!(send(only_data, upload("/bytes", 9)).await.status, 413);
+    assert_eq!(
+        send(only_data(), upload("/bytes", 8)).await,
+        accepted("/bytes", 8)
+    );
+    assert_eq!(send(only_data(), upload("/bytes", 9)).await.status, 413);
     assert_eq!(send(both, upload("/bytes", 8)).await.status, 413);
 }
 

@@ -1,5 +1,6 @@
-use std::{env, io, process::abort, thread, time::Duration};
+use std::{env, io};
 
+use actix_behavior::exit_if_still_running_after_a_minute;
 use actix_web::{web, App, HttpServer};
 
 async fn hello() -> &'static str {
@@ -8,14 +9,6 @@ async fn hello() -> &'static str {
 
 async fn panics() -> &'static str {
     panic!("the handler panicked")
-}
-
-fn stop_if_the_server_hangs() {
-    thread::spawn(|| {
-        thread::sleep(Duration::from_secs(60));
-        eprintln!("the server is still running");
-        abort();
-    });
 }
 
 async fn serve() -> io::Result<()> {
@@ -34,7 +27,7 @@ async fn serve() -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-    stop_if_the_server_hangs();
+    exit_if_still_running_after_a_minute();
     if env::args().nth(1).as_deref() == Some("tokio") {
         tokio_main()
     } else {

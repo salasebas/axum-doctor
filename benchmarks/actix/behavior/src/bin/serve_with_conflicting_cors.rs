@@ -1,15 +1,12 @@
-use std::{io, process::abort, thread, time::Duration};
+use std::io;
 
+use actix_behavior::exit_if_still_running_after_a_minute;
 use actix_cors::Cors;
 use actix_web::{App, HttpServer};
 
 #[actix_web::main]
 async fn main() -> io::Result<()> {
-    thread::spawn(|| {
-        thread::sleep(Duration::from_secs(60));
-        eprintln!("the server is still running");
-        abort();
-    });
+    exit_if_still_running_after_a_minute();
     HttpServer::new(|| {
         App::new().wrap(
             Cors::default()

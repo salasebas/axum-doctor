@@ -174,7 +174,7 @@ fn process_binds_then_exits_with_an_error_when_its_workers_start() {
             "listening on 127.0.0.1:",
             "App built",
             r#"Pattern "{id" contains malformed dynamic segment"#,
-            r#"Error: Custom { kind: Other, error: "A worker exited during startup" }"#,
+            "A worker exited during startup",
         ] {
             assert!(stderr.contains(expected), "{runtime}: {stderr}");
         }

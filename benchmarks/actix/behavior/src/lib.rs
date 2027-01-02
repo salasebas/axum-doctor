@@ -1,6 +1,7 @@
 use std::{
     io::{self, Read, Write},
     net::{SocketAddr, TcpStream},
+    process::exit,
     sync::mpsc,
     thread,
     time::Duration,
@@ -62,6 +63,66 @@ where
         status: status.as_u16(),
         body: String::from_utf8_lossy(&body).into_owned(),
     }
+}
+
+#[derive(Clone, Copy)]
+pub enum Earlier {
+    Registered,
+    Removed,
+}
+
+impl Earlier {
+    pub fn add<C>(self, container: C, register: impl FnOnce(C) -> C) -> C {
+        match self {
+            Self::Registered => register(container),
+            Self::Removed => container,
+        }
+    }
+}
+
+pub async fn assert_hidden<T, B>(
+    app: impl Fn(Earlier) -> App<T>,
+    request: impl Fn() -> TestRequest,
+    actual: Answer,
+    hidden_body: &str,
+) where
+    T: ServiceFactory<
+            ServiceRequest,
+            Config = (),
+            Response = ServiceResponse<B>,
+            Error = Error,
+            InitError = (),
+        > + 'static,
+    B: MessageBody,
+{
+    let hidden = answer(200, hidden_body);
+    assert_ne!(actual, hidden, "the two registrations answer alike");
+    assert_eq!(
+        send(app(Earlier::Removed), request()).await,
+        hidden,
+        "the later registration does not answer by itself"
+    );
+    assert_eq!(
+        send(app(Earlier::Registered), request()).await,
+        actual,
+        "the earlier registration does not decide the answer"
+    );
+}
+
+pub const STILL_RUNNING_EXIT_CODE: i32 = 86;
+
+pub fn exit_if_still_running_after_a_minute() {
+    thread::spawn(|| {
+        thread::sleep(Duration::from_secs(60));
+        eprintln!("the server is still running");
+        exit(STILL_RUNNING_EXIT_CODE);
+    });
+}
+
+pub fn wait_until_handler_runs(entered: &mpsc::Receiver<()>) {
+    entered
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the request reaches its handler within ten seconds");
 }
 
 pub struct RunningServer {

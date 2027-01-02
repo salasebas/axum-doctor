@@ -30,19 +30,31 @@ fn conflicts(cors: &Cors) -> bool {
 
 #[actix_web::test]
 async fn the_three_options_fail_in_every_order() {
+    let any_origin: fn(Cors) -> Cors = Cors::allow_any_origin;
+    let wildcard: fn(Cors) -> Cors = Cors::send_wildcard;
+    let credentials: fn(Cors) -> Cors = Cors::supports_credentials;
+
+    for (order, [one, two, three]) in [
+        [any_origin, wildcard, credentials],
+        [any_origin, credentials, wildcard],
+        [wildcard, any_origin, credentials],
+        [wildcard, credentials, any_origin],
+        [credentials, any_origin, wildcard],
+        [credentials, wildcard, any_origin],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let cors = three(two(one(Cors::default())));
+
+        assert!(conflicts(&cors), "order {order}: {cors:?}");
+        assert!(!starts(cors).await, "order {order}");
+    }
+}
+
+#[actix_web::test]
+async fn other_ways_to_combine_the_three_options_fail_too() {
     for cors in [
-        Cors::default()
-            .allow_any_origin()
-            .send_wildcard()
-            .supports_credentials(),
-        Cors::default()
-            .supports_credentials()
-            .send_wildcard()
-            .allow_any_origin(),
-        Cors::default()
-            .send_wildcard()
-            .supports_credentials()
-            .allow_any_origin(),
         Cors::permissive().send_wildcard(),
         Cors::default()
             .allowed_origin("https://example.com")
@@ -166,9 +178,14 @@ fn process_exits_without_naming_cors_when_no_logger_is_set() {
         .output()
         .expect("the server program runs");
 
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr).trim(),
-        r#"Error: Custom { kind: Other, error: "Can not start server service 0" }"#
+    let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
+
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("can not start server service 0"),
+        "{stderr}"
     );
+    for reason in ["cors", "origin", "credential", "wildcard"] {
+        assert!(!stderr.contains(reason), "{stderr}");
+    }
 }

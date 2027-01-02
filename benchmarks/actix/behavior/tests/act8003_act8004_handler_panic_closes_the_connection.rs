@@ -6,7 +6,7 @@ use std::{
     thread,
 };
 
-use actix_behavior::{read_to_close, request, RunningServer};
+use actix_behavior::{read_to_close, request, wait_until_handler_runs, RunningServer};
 use actix_web::web;
 use tokio::sync::Notify;
 
@@ -15,6 +15,11 @@ async fn unfinished() -> &'static str {
 }
 
 async fn panics() -> &'static str {
+    panic!("the handler panicked")
+}
+
+async fn panics_while_holding_the_lock(shared: web::Data<Mutex<u32>>) -> &'static str {
+    let _held = shared.lock().expect("no earlier panic held the lock");
     panic!("the handler panicked")
 }
 
@@ -75,7 +80,7 @@ fn requests_on_other_connections_of_the_worker_finish() {
     });
     let mut slow = server.connect();
     request(&mut slow, "/slow").unwrap();
-    waiting.recv().unwrap();
+    wait_until_handler_runs(&waiting);
 
     assert_eq!(server.get("/panic").unwrap(), "");
     release.notify_one();
@@ -89,15 +94,7 @@ fn mutex_held_by_the_panic_stays_poisoned_for_later_requests() {
     let server = RunningServer::with_one_worker(move |config| {
         config
             .app_data(shared.clone())
-            .route(
-                "/panic",
-                web::get().to(|shared: web::Data<Mutex<u32>>| async move {
-                    let _held = shared.lock().unwrap();
-                    panic!("the handler panicked");
-                    #[allow(unreachable_code)]
-                    ""
-                }),
-            )
+            .route("/panic", web::get().to(panics_while_holding_the_lock))
             .route(
                 "/locked",
                 web::get().to(|shared: web::Data<Mutex<u32>>| async move {

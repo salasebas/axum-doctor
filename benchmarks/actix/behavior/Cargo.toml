@@ -20,7 +20,6 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 [dev-dependencies]
 actix-files = "=0.7.11"
 actix-multipart = "=0.8.12"
-actix-router = "=0.5.10"
 deadpool = { version = "=0.13.1", default-features = false, features = ["managed"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
