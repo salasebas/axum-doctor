@@ -1,0 +1,197 @@
+name: Benchmark Windows compilation
+
+on: pull_request
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test-windows:
+    name: Compile / ${{ matrix.variant }}
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [skip-empty, group-core, no-pdb, combined, target-c, jobs-8]
+    runs-on: windows-latest
+    timeout-minutes: 8
+    env:
+      VARIANT: ${{ matrix.variant }}
+    steps:
+      - &checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - &cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: 'false'
+      - &nextest
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: nextest
+      - name: Record runner conditions
+        run: |
+          rustc -Vv
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Root, Free
+          if (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue) {
+            Get-MpComputerStatus -ErrorAction SilentlyContinue | Format-List AntivirusEnabled, RealTimeProtectionEnabled
+          }
+      - &measure
+        name: Prime and measure workspace rebuilds
+        shell: bash
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_TERM_COLOR: never
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const {spawnSync} = require('node:child_process');
+          const {deepStrictEqual} = require('node:assert');
+          const variant = process.env.VARIANT;
+          const cross = variant === 'cross-gnu';
+          const labels = cross ? [variant] : ['baseline', variant];
+          const packages = ['web-doctor-core', 'axum-doctor', 'web-doctor'];
+          const args = [...packages.flatMap(p => ['-p', p]), '--all-features', '--locked'];
+          const read = file => fs.readFileSync(file, 'utf8');
+          const manifests = ['axum-doctor', 'web-doctor'].map(p => `crates/${p}/Cargo.toml`);
+          const tests = 'crates/web-doctor-core/tests';
+          const root = tests + '/framework/main.rs';
+          const original = new Map([...manifests, root].map(f => [f, read(f)]));
+          const scores = Object.fromEntries(labels.map(label => [label, []]));
+          let reference;
+          function prepare(label) {
+            const env = {...process.env};
+            if (label === 'target-c') env.CARGO_TARGET_DIR = 'C:\\wd-target';
+            if (label === 'jobs-8') env.CARGO_BUILD_JOBS = '8';
+            if (['no-pdb', 'combined'].includes(label)) env._LINK_ = '/DEBUG:NONE /INCREMENTAL:NO';
+            if (['skip-empty', 'combined'].includes(variant)) {
+              for (const file of manifests) {
+                const text = original.get(file);
+                fs.writeFileSync(file, label === 'baseline' ? text : text.replace('[[bin]]', '[[bin]]\ntest = false'));
+              }
+            }
+            if (['group-core', 'combined'].includes(variant)) {
+              const grouped = label !== 'baseline';
+              const modules = ['macro_evidence', 'rust_rules'];
+              for (const name of modules) {
+                const from = tests + '/' + name + '.rs';
+                const to = tests + '/framework/' + name + '.rs';
+                if (fs.existsSync(grouped ? from : to)) fs.renameSync(grouped ? from : to, grouped ? to : from);
+              }
+              fs.writeFileSync(root, original.get(root) + (grouped ? modules.map(n => `\nmod ${n};`).join('') : ''));
+            }
+            for (const pkg of packages) {
+              for (const dir of ['src', 'tests']) {
+                const base = `crates/${pkg}/${dir}`;
+                for (const file of fs.readdirSync(base, {recursive: true})) {
+                  if (file.endsWith('.rs')) fs.utimesSync(path.join(base, file), new Date(), new Date());
+                }
+              }
+            }
+            return env;
+          }
+          function measure(label, round) {
+            const env = prepare(label);
+            const command = cross
+              ? ['archive', '--target', 'x86_64-pc-windows-gnu', '--archive-file', 'windows.tar.zst']
+              : ['list', '--message-format', 'json', '--timings'];
+            const start = Date.now();
+            const result = spawnSync('cargo', ['nextest', ...command, ...args], {env, encoding: 'utf8', maxBuffer: 16 << 20});
+            const wall = (Date.now() - start) / 1000;
+            console.log(`\n${label} ${round || 'prime'} wall=${wall}s`);
+            console.log(result.stderr);
+            if (result.status !== 0) throw result.error || Error('Build failed');
+            const [, minutes, seconds] = result.stderr.match(/Finished .* in (?:(\d+)m )?([\d.]+)s/);
+            const elapsed = Number(minutes || 0) * 60 + Number(seconds);
+            const rebuilt = [...result.stderr.matchAll(/Compiling (\S+)/g)].map(m => m[1]).sort();
+            if (round) {
+              deepStrictEqual(rebuilt, [...packages].sort());
+              scores[label].push(elapsed);
+            }
+            if (cross) {
+              console.log(`Archive bytes: ${fs.statSync('windows.tar.zst').size}`);
+              return;
+            }
+            const suites = Object.values(JSON.parse(result.stdout)['rust-suites']);
+            const cases = suites.flatMap(s => Object.keys(s.testcases).map(t =>
+              s['package-name'] + ':' + t.replace(/^(macro_evidence|rust_rules)::/, ''))).sort();
+            reference ??= cases;
+            deepStrictEqual(cases, reference);
+            const target = env.CARGO_TARGET_DIR || 'target';
+            const report = read(path.join(target, 'cargo-timings/cargo-timing.html'));
+            const units = JSON.parse(report.split('const UNIT_DATA = ')[1].split(';')[0]);
+            const pdbs = fs.readdirSync(path.join(target, 'debug'), {recursive: true})
+              .filter(f => f.endsWith('.pdb')).map(f => fs.statSync(path.join(target, 'debug', f)))
+              .filter(s => s.mtimeMs >= start);
+            console.log(`${cases.length} tests, ${suites.length} harnesses, ${pdbs.length} PDB paths updated, ${pdbs.reduce((n,s) => n+s.size, 0)} bytes including hard links`);
+            console.table(units.filter(u => packages.includes(u.name)).map(({name,target,start,duration}) => ({name,target,start,duration})));
+          }
+          for (let round = 0; round <= 3; round++) {
+            for (const label of round % 2 ? [...labels].reverse() : labels) measure(label, round);
+          }
+          const table = ['| Build | 1 (s) | 2 (s) | 3 (s) | Median (s) |', '|---|---:|---:|---:|---:|'];
+          for (const [label, samples] of Object.entries(scores)) {
+            table.push(`| ${label} | ${samples.join(' | ')} | ${[...samples].sort((a,b) => a-b)[1]} |`);
+          }
+          console.log(table.join('\n'));
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, table.join('\n') + '\n');
+          NODE
+
+  cross-gnu:
+    name: Cross-compile on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      VARIANT: cross-gnu
+    steps:
+      - *checkout
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-gnu
+      - *cache
+      - *nextest
+      - name: Install MinGW and make test paths relocatable in this checkout
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix
+          sed -i '
+            /use assert_cmd::cargo::/d
+            s/cargo_bin_cmd!("cargo-web-doctor")/Command::new(cargo_bin!("cargo-web-doctor"))/g
+            s/cargo_bin!("cargo-web-doctor")/assert_cmd::cargo::cargo_bin("cargo-web-doctor")/g
+            s/let bin_dir = assert_cmd::cargo::cargo_bin("cargo-web-doctor")/let bin = assert_cmd::cargo::cargo_bin("cargo-web-doctor"); let bin_dir = bin/
+            s/env!("CARGO")/"cargo"/g
+          ' crates/web-doctor/tests/cli.rs
+          cd crates/axum-doctor/tests/integration
+          sed -i 's/env!("CARGO_MANIFEST_DIR")/\&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()/g' fixtures.rs support/fixture.rs
+          sed -i '
+            s/pub const SHARED_TARGET_DIR:.*/pub fn shared_target_dir() -> std::path::PathBuf { std::env::temp_dir().join("wd-cargo-target") }/
+            s/::SHARED_TARGET_DIR;/::shared_target_dir;/
+            s/SHARED_TARGET_DIR/\&shared_target_dir()/g
+          ' support/cargo_env.rs cargo_discovery.rs
+      - *measure
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: windows.tar.zst
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
+
+  run-archive:
+    name: Run Linux-built binaries on Windows
+    needs: cross-gnu
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - *checkout
+      - *nextest
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows.tar.zst
+      - run: cargo nextest run --archive-file windows.tar.zst --workspace-remap "$env:GITHUB_WORKSPACE" --no-fail-fast
