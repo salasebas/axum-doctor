@@ -2,6 +2,12 @@
 
 use web_doctor_core::{Category, Confidence, Diagnostic, Severity};
 
+#[allow(
+    dead_code,
+    reason = "the route index that turns Rust syntax into this model is the next step of #154"
+)]
+mod routing;
+
 const RULE_ID: &str = "ACT2001";
 
 /// Warns about the first `:name` segment in an Actix Web route.
