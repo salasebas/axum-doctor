@@ -1,0 +1,37 @@
+[package]
+name = "actix-behavior"
+version = "0.0.0"
+description = "Small programs that show how Actix Web fails"
+edition = "2021"
+rust-version = "1.91"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[features]
+uncompilable = []
+
+[dependencies]
+actix-cors = "=0.7.5"
+actix-web = "=4.25.2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[dev-dependencies]
+actix-files = "=0.7.11"
+actix-multipart = "=0.8.12"
+actix-router = "=0.5.10"
+deadpool = { version = "=0.13.1", default-features = false, features = ["managed"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+
+[profile.abort]
+inherits = "dev"
+panic = "abort"
+
+[[example]]
+name = "macro_unclosed_capture"
+required-features = ["uncompilable"]
+
+[[example]]
+name = "macro_scope_repeats_capture"
+required-features = ["uncompilable"]
