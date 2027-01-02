@@ -90,12 +90,7 @@ impl DoctorConfig {
         let workspace_root = absolute_path(workspace_root, "workspace root")?;
         let mut include_base = IncludeBase::Package;
         let mut fail_on_explicit = false;
-        let mut raw_config = None;
-        let mut config = Self {
-            origin: ConfigOrigin::workspace(&workspace_root),
-            ..Self::default()
-        };
-        if let Some(path) = find_config_path(&workspace_root, explicit_config)? {
+        let mut config = if let Some(path) = find_config_path(&workspace_root, explicit_config)? {
             let file_config = read_config_file(&path)?;
             if file_config
                 .raw
@@ -106,10 +101,16 @@ impl DoctorConfig {
                 include_base = IncludeBase::Workspace;
             }
             fail_on_explicit = file_config.fail_on_explicit;
-            config.merge(file_config.config);
-            config.origin = ConfigOrigin::config_file(&workspace_root, &path);
-            raw_config = Some((path, file_config.raw));
-        }
+            Self {
+                origin: ConfigOrigin::config_file(&workspace_root, &path),
+                ..file_config.config
+            }
+        } else {
+            Self {
+                origin: ConfigOrigin::workspace(&workspace_root),
+                ..Self::default()
+            }
+        };
         config.apply_env_overrides(&mut fail_on_explicit);
         if let Some(profile) = profile {
             config.profile = profile;
@@ -118,7 +119,6 @@ impl DoctorConfig {
             config.output.format = format;
         }
         config.apply_profile_defaults(fail_on_explicit);
-        validate_config(&config, raw_config.as_ref())?;
         config.rules.retain(|id, _| {
             if retired_rule(id).is_some() {
                 on_retired_rule(id);
@@ -170,22 +170,6 @@ impl DoctorConfig {
         if let Some(value) = config_env("INCLUDE_LOW_CONFIDENCE") {
             self.include_low_confidence = matches!(value.as_str(), "1" | "true" | "yes" | "on");
         }
-    }
-
-    fn merge(&mut self, other: Self) {
-        self.version = other.version;
-        self.profile = other.profile;
-        self.fail_on = other.fail_on;
-        self.respect_gitignore = other.respect_gitignore;
-        self.include_low_confidence = other.include_low_confidence;
-        self.max_warnings = other.max_warnings.or(self.max_warnings);
-        self.project = other.project;
-        self.paths = other.paths;
-        self.detect = other.detect;
-        self.output = other.output;
-        self.baseline = other.baseline;
-        self.suppression = other.suppression;
-        self.rules.extend(other.rules);
     }
 
     fn apply_profile_defaults(&mut self, fail_on_explicit: bool) {
@@ -454,6 +438,7 @@ fn read_config_file(path: &Utf8Path) -> DoctorResult<ConfigFile> {
         message: format!("failed to parse config `{path}`"),
         source: Some(source.to_string()),
     })?;
+    validate_config(path, &config, &raw)?;
     Ok(ConfigFile {
         config,
         fail_on_explicit: explicit.fail_on.is_some(),
@@ -499,14 +484,10 @@ const SUPPRESSION_FIELDS: &[&str] = &["require_reason", "show_suppressions"];
 const RULE_FIELDS: &[&str] = &["enabled", "severity", "confidence"];
 
 fn validate_config(
+    origin: &Utf8Path,
     config: &DoctorConfig,
-    raw_config: Option<&(Utf8PathBuf, toml::Table)>,
+    raw_config: &toml::Table,
 ) -> DoctorResult<()> {
-    let origin = config
-        .origin
-        .config_file
-        .as_deref()
-        .unwrap_or(&config.origin.workspace_root);
     if config.version != 1 {
         return Err(config_error(format!(
             "unsupported config version `{}` in `{origin}`; supported version is `1`",
@@ -515,9 +496,7 @@ fn validate_config(
     }
 
     let registry = built_in_rules();
-    if let Some((path, table)) = raw_config {
-        validate_raw_config(path, table, registry)?;
-    }
+    validate_raw_config(origin, raw_config, registry)?;
     for rule_id in config.rules.keys() {
         validate_rule_id(origin, rule_id, registry)?;
     }
