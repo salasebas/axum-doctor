@@ -1,0 +1,18 @@
+App created at src/main.rs:52
+GET     /feature                         ok                       presence=conditional custom_guard=none source=src/main.rs:54
+GET     /one                             ok                       presence=conditional custom_guard=none source=src/main.rs:56
+GET     /two                             ok                       presence=conditional custom_guard=none source=src/main.rs:57
+GET     /left/x                          ok                       presence=conditional custom_guard=none source=src/main.rs:61
+GET     /right/x                         ok                       presence=conditional custom_guard=none source=src/main.rs:63
+GET     /admin/always                    ok                       presence=always custom_guard=none source=src/main.rs:14
+GET     /admin/branch                    ok                       presence=conditional custom_guard=none source=src/main.rs:16
+POST    /admin/branch                    ok                       presence=conditional custom_guard=none source=src/main.rs:18
+GET     /admin/after                     ok                       presence=always custom_guard=none source=src/main.rs:20
+GET     /argument/on                     ok                       presence=conditional custom_guard=none source=src/main.rs:70
+GET     /argument/off                    ok                       presence=conditional custom_guard=none source=src/main.rs:72
+GET     /before-return                   ok                       presence=always custom_guard=none source=src/main.rs:24
+GET     /after-return                    ok                       presence=conditional custom_guard=none source=src/main.rs:28
+GET     /after-panic                     ok                       presence=always custom_guard=none source=src/main.rs:35
+GET     /in-loop                         ok                       presence=conditional custom_guard=none source=src/main.rs:43
+GET     <unknown>                        ok                       presence=conditional custom_guard=none source=src/main.rs:44
+GET     /last                            ok                       presence=always custom_guard=none source=src/main.rs:78

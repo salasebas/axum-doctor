@@ -1,0 +1,28 @@
+version = 4
+
+[[package]]
+name = "actix-utoipa"
+version = "0.1.0"
+dependencies = [
+ "actix-web",
+ "utoipa-actix-web",
+ "utoipa-swagger-ui",
+]
+
+[[package]]
+name = "actix-web"
+version = "4.25.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[[package]]
+name = "utoipa-actix-web"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[[package]]
+name = "utoipa-swagger-ui"
+version = "9.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000000"

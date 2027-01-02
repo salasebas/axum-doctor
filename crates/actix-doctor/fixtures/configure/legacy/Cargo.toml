@@ -1,0 +1,7 @@
+[package]
+name = "actix-legacy"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+actix-web = "3.3.3"

@@ -5,13 +5,24 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Detect colon-style path parameters in Actix Web routes."
+description = "Find the routes of Actix Web applications and check their paths."
 readme = "README.md"
+include = ["/Cargo.toml", "/LICENSE", "/README.md", "/src/**"]
 keywords = ["actix", "diagnostics", "routing"]
 categories = ["development-tools", "web-programming"]
 
 [dependencies]
-web-doctor-core.workspace = true
+camino.workspace = true
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true
+web-doctor-core = { workspace = true, features = ["rust-rules"] }
+web-doctor-engine.workspace = true
+
+[dev-dependencies]
+actix-router.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

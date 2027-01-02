@@ -10,3 +10,6 @@ use actix_doctor::check_route;
 assert!(check_route("/users/:id").is_some());
 assert!(check_route("/users/{id}").is_none());
 ```
+
+`ActixWeb` finds the routes and handlers of Actix Web 4 applications for an analyzer of
+[`web-doctor-engine`](https://docs.rs/web-doctor-engine). It has no rules yet.

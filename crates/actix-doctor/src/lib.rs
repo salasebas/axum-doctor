@@ -2,6 +2,15 @@
 
 use web_doctor_core::{Category, Confidence, Diagnostic, Severity};
 
+mod framework;
+mod route_index;
+#[allow(dead_code, reason = "the rules of the next step of #154 read the rest")]
+mod routing;
+#[cfg(test)]
+mod soundness;
+
+pub use framework::ActixWeb;
+
 const RULE_ID: &str = "ACT2001";
 
 /// Warns about the first `:name` segment in an Actix Web route.

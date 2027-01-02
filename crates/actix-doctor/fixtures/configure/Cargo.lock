@@ -1,0 +1,35 @@
+version = 4
+
+[[package]]
+name = "actix-configure"
+version = "0.1.0"
+dependencies = [
+ "actix-web 4.25.2",
+ "shared-routes",
+]
+
+[[package]]
+name = "actix-legacy"
+version = "0.1.0"
+dependencies = [
+ "actix-web 3.3.3",
+]
+
+[[package]]
+name = "actix-web"
+version = "3.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[[package]]
+name = "actix-web"
+version = "4.25.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[[package]]
+name = "shared-routes"
+version = "0.1.0"
+dependencies = [
+ "actix-web 4.25.2",
+]

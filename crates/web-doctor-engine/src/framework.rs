@@ -1,6 +1,6 @@
 use std::panic::RefUnwindSafe;
 
-use web_doctor_core::Diagnostic;
+use web_doctor_core::{Diagnostic, SourceSpan};
 
 use crate::catalog::RuleMetadata;
 use crate::context::AnalysisContext;
@@ -43,4 +43,21 @@ pub struct Analysis {
     /// Findings before severities, suppressions and baselines apply.
     pub diagnostics: Vec<Diagnostic>,
     pub routes: usize,
+}
+
+/// Formats one line of [`Framework::describe_routes`].
+///
+/// `kind` is a method or a word such as `FALLBACK`, and `details` holds `name=value` pairs.
+#[must_use]
+pub fn route_line(
+    kind: &str,
+    path: &str,
+    handler: &str,
+    details: &str,
+    source: &SourceSpan,
+) -> String {
+    format!(
+        "{kind:<7} {path:<32} {handler:<24} {details} source={}:{}\n",
+        source.file, source.line
+    )
 }

@@ -1,0 +1,32 @@
+App created at src/main.rs:34
+GET     /users                           list                     presence=always custom_guard=none source=src/main.rs:35
+POST    /users                           create                   presence=always custom_guard=none source=src/main.rs:36
+GET     /users/{id}                      show                     presence=always custom_guard=none source=src/main.rs:40
+DELETE  /users/{id}                      show                     presence=always custom_guard=none source=src/main.rs:41
+FALLBACK /users/{id}                      not_found                presence=always custom_guard=none source=src/main.rs:42
+ANY     /a                               list                     presence=always custom_guard=none source=src/main.rs:44
+ANY     /b                               list                     presence=always custom_guard=none source=src/main.rs:44
+GET     /admin/v1                        list                     presence=always custom_guard=custom source=src/main.rs:48
+GET     /admin/jobs                      list                     presence=always custom_guard=custom source=src/main.rs:49
+FALLBACK /admin                           not_found                presence=always custom_guard=custom source=src/main.rs:50
+ANY     /old                             redirect                 presence=always custom_guard=none source=src/main.rs:52
+GET     /raw                             service                  presence=always custom_guard=none source=src/main.rs:53
+FILES   /static                          -                        presence=always custom_guard=none source=src/main.rs:54
+GET     /tuple                           list                     presence=always custom_guard=none source=src/main.rs:56
+POST    /inner/x                         create                   presence=always custom_guard=none source=src/main.rs:57
+GET     /first                           list                     presence=always custom_guard=none source=src/main.rs:59
+GET     /second                          list                     presence=always custom_guard=none source=src/main.rs:59
+GET     /third                           list                     presence=always custom_guard=none source=src/main.rs:61
+GET     /fourth                          list                     presence=always custom_guard=none source=src/main.rs:64
+POST    /fourth                          list                     presence=always custom_guard=none source=src/main.rs:64
+GET     /live                            Status::live             presence=always custom_guard=none source=src/main.rs:66
+GET     /closure                         closure                  presence=always custom_guard=none source=src/main.rs:67
+ANY     /silent                          -                        presence=always custom_guard=none source=src/main.rs:68
+GET     /paths/v2/items/{id}             list                     presence=always custom_guard=none source=src/paths.rs:19
+GET     /paths/v2/search                 list                     presence=always custom_guard=none source=src/paths.rs:20
+GET     /paths/v2/local                  list                     presence=always custom_guard=none source=src/paths.rs:21
+GET     /paths/v2/v2/{name}              list                     presence=always custom_guard=none source=src/paths.rs:22
+GET     /paths/v2<unknown>               list                     presence=always custom_guard=none source=src/paths.rs:23
+FALLBACK -                                not_found                presence=always custom_guard=none source=src/main.rs:70
+App created at src/main.rs:78
+GET     /metrics                         list                     presence=always custom_guard=none source=src/main.rs:78

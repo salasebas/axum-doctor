@@ -29,5 +29,5 @@ pub use cli::run_cli;
 pub use context::AnalysisContext;
 pub use diagnostic_pipeline::route_anchor;
 pub use error::{DoctorError, DoctorResult};
-pub use framework::{Analysis, Framework};
+pub use framework::{route_line, Analysis, Framework};
 pub use runner::{Analyzer, CheckOptions, LoadedWorkspace};
