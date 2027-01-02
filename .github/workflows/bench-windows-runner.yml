@@ -1,0 +1,404 @@
+# Temporary benchmark of the Windows runner. Delete it before merging.
+name: Bench Windows runner
+
+on:
+  pull_request:
+
+concurrency:
+  group: bench-windows-runner-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+  PACKAGES: -p web-doctor -p axum-doctor -p web-doctor-core --all-features --locked
+  NEXTEST_VERSION: 0.9.154
+  NEXTEST_SHA256: f87b8ed439cdcee1a9d623a9535babf964ab02854904c8a25380d8bded267b40
+  # Creates V: as a ReFS Dev Drive inside a virtual disk on the local D: disk.
+  DEV_DRIVE: |
+    $ErrorActionPreference = 'Stop'
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    New-VHD -Path "$env:RUNNER_TEMP\dev.vhdx" -SizeBytes 60GB -Dynamic |
+      Mount-VHD -Passthru |
+      Initialize-Disk -PartitionStyle GPT -PassThru |
+      New-Partition -DriveLetter V -UseMaximumSize |
+      Format-Volume -FileSystem ReFS -DevDrive -Confirm:$false -Force | Out-Null
+    fsutil devdrv trust V:
+    fsutil devdrv enable /disallowAv
+    fsutil devdrv query V:
+    "Dev Drive ready after {0:N1} s" -f $clock.Elapsed.TotalSeconds
+  # Writes the runner's state and the duration of each finished step to the job summary.
+  REPORT: |
+    $ErrorActionPreference = 'Continue'
+    $out = @("## $env:LABEL", '')
+    $mp = Get-MpComputerStatus
+    $pref = Get-MpPreference
+    $out += "- CPU: $((Get-CimInstance Win32_Processor).Name)"
+    $out += "- Image: $env:ImageOS $env:ImageVersion, TEMP: $env:TEMP, workspace: $env:GITHUB_WORKSPACE"
+    $out += "- Defender: real-time $($mp.RealTimeProtectionEnabled), service $($mp.AMServiceEnabled), exclusions $($pref.ExclusionPath -join ' ')"
+    $out += "- Volumes: $((Get-Volume | Where-Object DriveLetter | ForEach-Object { "$($_.DriveLetter)=$($_.FileSystemType)" }) -join ' ')"
+    $out += "- Disks: $((Get-PhysicalDisk | ForEach-Object { "$($_.FriendlyName) $($_.BusType) $([int]($_.Size / 1GB)) GB" }) -join '; ')"
+    $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/attempts/$env:GITHUB_RUN_ATTEMPT/jobs?per_page=100"
+    $jobs = $null
+    try { $jobs = Invoke-RestMethod $uri -Headers @{ Authorization = "Bearer $env:GITHUB_TOKEN" } }
+    catch { try { $jobs = Invoke-RestMethod $uri } catch { $out += "- Step durations unavailable: $_" } }
+    $job = $jobs.jobs | Where-Object { $_.runner_name -eq $env:RUNNER_NAME -and $_.status -eq 'in_progress' } | Select-Object -First 1
+    if ($job) {
+      $out += '', '| Step | Seconds |', '| --- | ---: |'
+      foreach ($step in $job.steps) {
+        if ($step.completed_at -and $step.conclusion -ne 'skipped') {
+          $out += "| $($step.name) | $((([datetime]$step.completed_at) - ([datetime]$step.started_at)).TotalSeconds) |"
+        }
+      }
+    }
+    $out += ''
+    $out | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+    exit 0
+
+jobs:
+  seed:
+    name: Seed ${{ matrix.variant }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: arm
+            os: windows-11-arm
+          - variant: lean
+            os: windows-latest
+            root: 'D:'
+          - variant: lean-dev
+            os: windows-latest
+            root: 'V:'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      # The machine is cold here, so the first call of each tool reads it from disk.
+      - name: Probe a cold machine
+        working-directory: ${{ runner.temp }}
+        env:
+          VARIANT: ${{ matrix.variant }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $toolchain = (Get-Item "$env:USERPROFILE\.rustup\toolchains\stable-*").FullName
+          $rows = @('## Cold probe', '', '| Command | Seconds |', '| --- | ---: |')
+          function Measure-Call([string]$Name, [scriptblock]$Call) {
+            $seconds = (Measure-Command { & $Call *> $null }).TotalSeconds
+            $script:rows += '| {0} | {1:N2} |' -f $Name, $seconds
+          }
+          if ($env:VARIANT -eq 'lean') {
+            Measure-Call 'copy the toolchain from C: to D:, cold' { robocopy $toolchain D:\toolchain /E /MT:16 /NFL /NDL /NP }
+            Measure-Call 'rustc -vV from D:, first' { D:\toolchain\bin\rustc.exe -vV }
+          }
+          Measure-Call 'rustc -vV, rustup proxy, first' { rustc -vV }
+          Measure-Call 'rustc -vV, rustup proxy, second' { rustc -vV }
+          Measure-Call 'rustc -vV, direct' { & "$toolchain\bin\rustc.exe" -vV }
+          Measure-Call 'rustup toolchain list' { rustup toolchain list --quiet }
+          Measure-Call 'rustup run stable rustc -vV' { rustup run stable rustc -vV }
+          Measure-Call 'cargo -V, rustup proxy, first' { cargo -V }
+          Measure-Call 'cargo -V, rustup proxy, second' { cargo -V }
+          Measure-Call 'cargo -V, direct' { & "$toolchain\bin\cargo.exe" -V }
+          foreach ($i in 1..3) {
+            Measure-Call "start pwsh, $i" { pwsh -NoProfile -Command exit }
+            Measure-Call "start bash, $i" { & 'C:\Program Files\Git\bin\bash.exe' --noprofile --norc -c true }
+            Measure-Call "start cmd, $i" { cmd /c exit }
+          }
+          $size = (Get-ChildItem $toolchain -Recurse -File | Measure-Object Length -Sum)
+          $rows += '', ('Toolchain: {0} files, {1:N0} MB' -f $size.Count, ($size.Sum / 1MB)), ''
+          $rows | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          exit 0
+
+      - if: matrix.variant == 'arm'
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - if: matrix.variant == 'arm'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: test-windows
+          add-job-id-key: "false"
+      - if: matrix.variant == 'arm'
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: nextest
+      - if: matrix.variant == 'arm'
+        shell: pwsh
+        run: cargo nextest run -p web-doctor -p axum-doctor -p web-doctor-core --all-features --locked
+
+      - name: Prepare
+        id: prepare
+        if: matrix.variant != 'arm'
+        shell: bash
+        env:
+          ROOT: ${{ matrix.root }}
+          VARIANT: ${{ matrix.variant }}
+        run: &lean-prepare |
+          toolchain=$(cygpath -u "$USERPROFILE")/.rustup/toolchains/stable-x86_64-pc-windows-msvc
+          temp=$(cygpath -u "$RUNNER_TEMP")
+          mkdir -p "$temp/bin"
+          {
+            "$toolchain/bin/rustc.exe" -vV > "$temp/rustc.txt"
+            "$toolchain/bin/cargo.exe" -V
+            echo 'toolchain ready'
+          } & warm=$!
+          {
+            curl -fsSL --retry 3 -o "$temp/nextest.tar.gz" \
+              "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/cargo-nextest-$NEXTEST_VERSION-x86_64-pc-windows-msvc.tar.gz"
+            echo "$NEXTEST_SHA256 *$temp/nextest.tar.gz" | sha256sum -c -
+            tar -xzf "$temp/nextest.tar.gz" -C "$temp/bin"
+            echo 'nextest ready'
+          } & nextest=$!
+          if [[ $VARIANT == lean-dev ]]; then
+            printf '%s\n' "$DEV_DRIVE" > "$temp/dev-drive.ps1"
+            pwsh -NoProfile -File "$RUNNER_TEMP\\dev-drive.ps1"
+            mkdir -p /v/ws
+            cd /v/ws
+          fi
+          git init -q .
+          git fetch -q --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          echo 'checkout ready'
+          wait "$warm"
+          wait "$nextest"
+          mkdir -p "$ROOT/tmp"
+          {
+            cygpath -w "$temp/bin"
+            cygpath -w "$toolchain/bin"
+          } >> "$GITHUB_PATH"
+          {
+            printf '%s\n' "CARGO_HOME=$ROOT\\cargo" "TEMP=$ROOT\\tmp" "TMP=$ROOT\\tmp"
+          } >> "$GITHUB_ENV"
+          echo "key=$(cat "$temp/rustc.txt" Cargo.lock | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: Test
+        if: matrix.variant != 'arm'
+        shell: bash
+        working-directory: ${{ matrix.variant == 'lean-dev' && 'V:\ws' || github.workspace }}
+        run: |
+          cargo nextest run -p web-doctor -p axum-doctor -p web-doctor-core --all-features --locked
+          cargo clean -p web-doctor -p axum-doctor -p web-doctor-core
+      - if: matrix.variant != 'arm'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: bench-${{ matrix.variant }}-${{ steps.prepare.outputs.key }}
+          path: |
+            ${{ matrix.root }}\cargo\registry\index
+            ${{ matrix.root }}\cargo\registry\cache
+            ${{ matrix.variant == 'lean-dev' && 'V:\ws' || github.workspace }}\target
+      - name: Report
+        if: always()
+        shell: pwsh
+        env:
+          LABEL: Seed ${{ matrix.variant }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ${{ env.REPORT }}
+
+  bench:
+    name: ${{ matrix.variant.name }} (${{ matrix.sample }})
+    needs: seed
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        sample: [1, 2, 3]
+        variant:
+          - { name: base, os: windows-latest, pairs: tests }
+          - { name: temp-d, os: windows-latest, pairs: tests }
+          - { name: cargo-test, os: windows-latest, pairs: tests }
+          - { name: no-cache, os: windows-latest, pairs: compile }
+          - { name: win2022, os: windows-2022 }
+          - { name: arm, os: windows-11-arm }
+          - { name: lean, os: windows-latest, root: 'D:' }
+          - { name: lean-dev, os: windows-latest, root: 'V:' }
+    runs-on: ${{ matrix.variant.os }}
+    timeout-minutes: 15
+    steps:
+      # The steps of ci.yml. Each variant changes one thing.
+      - if: "!matrix.variant.root"
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      # This key equals the one that ci.yml saves on main.
+      - if: "!matrix.variant.root && matrix.variant.name != 'no-cache'"
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: test-windows
+          add-job-id-key: "false"
+          save-if: "false"
+      - if: "!matrix.variant.root && matrix.variant.name != 'cargo-test'"
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: nextest
+      - name: Test
+        if: "!matrix.variant.root && matrix.variant.name != 'cargo-test' && matrix.variant.name != 'temp-d'"
+        shell: pwsh
+        run: cargo nextest run -p web-doctor -p axum-doctor -p web-doctor-core --all-features --locked
+      - name: Test with TEMP on D
+        if: matrix.variant.name == 'temp-d'
+        shell: pwsh
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: cargo nextest run -p web-doctor -p axum-doctor -p web-doctor-core --all-features --locked
+      - name: Test with cargo test
+        if: matrix.variant.name == 'cargo-test'
+        shell: pwsh
+        run: cargo test -p web-doctor -p axum-doctor -p web-doctor-core --all-features --locked --tests
+
+      # The combined variants.
+      - name: Prepare
+        id: prepare
+        if: matrix.variant.root
+        shell: bash
+        env:
+          ROOT: ${{ matrix.variant.root }}
+          VARIANT: ${{ matrix.variant.name }}
+        run: *lean-prepare
+      - if: matrix.variant.root
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: bench-${{ matrix.variant.name }}-${{ steps.prepare.outputs.key }}
+          path: |
+            ${{ matrix.variant.root }}\cargo\registry\index
+            ${{ matrix.variant.root }}\cargo\registry\cache
+            ${{ matrix.variant.name == 'lean-dev' && 'V:\ws' || github.workspace }}\target
+      - name: Test combined
+        if: matrix.variant.root
+        shell: bash
+        working-directory: ${{ matrix.variant.name == 'lean-dev' && 'V:\ws' || github.workspace }}
+        run: cargo nextest run -p web-doctor -p axum-doctor -p web-doctor-core --all-features --locked
+
+      # The measured job ends here. The rest compares settings on the same machine.
+      - name: Report
+        if: always()
+        shell: pwsh
+        env:
+          LABEL: ${{ matrix.variant.name }} (${{ matrix.sample }})
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ${{ env.REPORT }}
+      - if: matrix.variant.name == 'cargo-test'
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: nextest
+      - name: Create a Dev Drive
+        if: matrix.variant.pairs
+        shell: pwsh
+        run: ${{ env.DEV_DRIVE }}
+      - name: Compare test runs
+        if: matrix.variant.pairs == 'tests'
+        shell: pwsh
+        env:
+          OFFSET: ${{ strategy.job-index }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $env:CARGO_TERM_COLOR = 'never'
+          $toolchain = (Get-Item "$env:USERPROFILE\.rustup\toolchains\stable-*").FullName + '\bin'
+          $packages = $env:PACKAGES -split ' '
+          New-Item -ItemType Directory -Force V:\tmp | Out-Null
+          $path = $env:PATH
+          $temp = $env:TEMP
+          $cases = @(
+            @{ Name = 'nextest, TEMP on C:'; Temp = $temp }
+            @{ Name = 'nextest, TEMP on D:'; Temp = $env:RUNNER_TEMP }
+            @{ Name = 'nextest, TEMP on Dev Drive'; Temp = 'V:\tmp' }
+            @{ Name = 'nextest, TEMP on C:, no rustup proxy'; Temp = $temp; Direct = $true }
+            @{ Name = 'cargo test, TEMP on C:'; Temp = $temp; CargoTest = $true }
+          )
+          cargo test @packages --tests --no-run *> $null
+          cargo nextest run @packages --no-run *> $null
+          $rows = @('### Test runs on this machine', '', '| Setting | Seconds | Exit code | Passed |', '| --- | ---: | ---: | ---: |')
+          foreach ($i in 0..($cases.Count - 1)) {
+            $case = $cases[($i + [int]$env:OFFSET) % $cases.Count]
+            $env:TEMP = $env:TMP = $case.Temp
+            $env:PATH = if ($case.Direct) { "$toolchain;$path" } else { $path }
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            if ($case.CargoTest) { $log = cargo test @packages --tests 2>&1 } else { $log = cargo nextest run @packages 2>&1 }
+            $code = $LASTEXITCODE
+            $seconds = $clock.Elapsed.TotalSeconds
+            $passed = ($log | Out-String | Select-String '(\d+)\D{0,12} passed' -AllMatches).Matches |
+              ForEach-Object { [int]$_.Groups[1].Value } | Measure-Object -Sum
+            if ($code -ne 0) { $log | Select-Object -Last 60 | Out-Host }
+            $rows += '| {0} | {1:N1} | {2} | {3} |' -f $case.Name, $seconds, $code, $passed.Sum
+          }
+          $rows += ''
+          $rows | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          exit 0
+      - name: Compare builds
+        if: matrix.variant.pairs == 'compile'
+        shell: pwsh
+        env:
+          OFFSET: ${{ matrix.sample }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $packages = $env:PACKAGES -split ' '
+          $env:CARGO_TERM_COLOR = 'never'
+          $roots = 'C:\bench', "$env:RUNNER_TEMP\bench", 'V:\bench'
+          foreach ($root in $roots) {
+            robocopy target "$root\target" /E /MT:16 /NFL /NDL /NP /NJH /NJS | Out-Null
+            New-Item -ItemType Directory -Force "$root\tmp" | Out-Null
+          }
+          $rows = @('### Builds of the three crates on this machine', '', '| Target and TEMP | Seconds | Exit code | Crates |', '| --- | ---: | ---: | ---: |')
+          foreach ($i in 0..5) {
+            $root = $roots[($i + [int]$env:OFFSET) % 3]
+            $env:CARGO_TARGET_DIR = "$root\target"
+            $env:TEMP = $env:TMP = "$root\tmp"
+            Get-ChildItem crates\web-doctor, crates\web-doctor-core, crates\axum-doctor -Recurse -Filter *.rs |
+              ForEach-Object { $_.LastWriteTime = Get-Date }
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $log = cargo nextest run @packages --no-run 2>&1
+            $code = $LASTEXITCODE
+            $seconds = $clock.Elapsed.TotalSeconds
+            $crates = @($log | Select-String 'Compiling').Count
+            if ($code -ne 0) { $log | Select-Object -Last 60 | Out-Host }
+            $rows += '| {0} | {1:N1} | {2} | {3} |' -f $root, $seconds, $code, $crates
+          }
+          $rows += ''
+          $rows | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          exit 0
+
+  # The same standard actions as ci.yml, with the independent ones at the same time.
+  parallel:
+    name: parallel (${{ matrix.sample }})
+    needs: seed
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [1, 2, 3]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - parallel:
+          - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+            with:
+              persist-credentials: false
+          - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+            with:
+              tool: nextest
+          - name: Load the toolchain
+            shell: bash
+            working-directory: ${{ runner.temp }}
+            run: rustc -vV && cargo -V
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: test-windows
+          add-job-id-key: "false"
+          save-if: "false"
+      - name: Test
+        shell: bash
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: cargo nextest run -p web-doctor -p axum-doctor -p web-doctor-core --all-features --locked
+      - name: Report
+        if: always()
+        shell: pwsh
+        env:
+          LABEL: parallel (${{ matrix.sample }})
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ${{ env.REPORT }}
