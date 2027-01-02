@@ -1,9 +1,9 @@
-use super::{finding_files, project, resolved_handlers, HANDLERS};
+use super::{assert_crate_handlers, finding_files, project, HANDLERS};
 use axum_doctor::{unstable::build_project_snapshot, Confidence};
 
 #[test]
 fn block_items_prevent_guesses_from_imports() -> Result<(), Box<dyn std::error::Error>> {
-    for (outer, inner, handler) in [
+    let cases = [
         ("", "use crate::admins::*; async fn list() {}", "list"),
         ("use crate::admins::list;", "async fn list() {}", "list"),
         (
@@ -31,7 +31,8 @@ fn block_items_prevent_guesses_from_imports() -> Result<(), Box<dyn std::error::
             "let (list, _) = (crate::users::list, 1);",
             "list",
         ),
-    ] {
+    ]
+    .map(|(outer, inner, handler)| {
         let source = format!(
             "{HANDLERS}
             fn app() -> axum::Router {{
@@ -39,13 +40,9 @@ fn block_items_prevent_guesses_from_imports() -> Result<(), Box<dyn std::error::
                 {{ {inner} axum::Router::new().route(\"/\", axum::routing::get({handler})) }}
             }}"
         );
-        assert_eq!(
-            resolved_handlers(&[("src/lib.rs", &source)])?,
-            [("src/lib.rs".to_owned(), None)],
-            "{inner}"
-        );
-    }
-    Ok(())
+        (source, None)
+    });
+    assert_crate_handlers(&cases)
 }
 
 #[test]
@@ -104,11 +101,12 @@ fn a_shadowed_handler_does_not_trigger_body_rules() -> Result<(), Box<dyn std::e
 
 #[test]
 fn importing_a_type_does_not_hide_a_function() -> Result<(), Box<dyn std::error::Error>> {
-    for item in [
+    let cases = [
         "pub type Handler = ();",
         "pub trait Handler {}",
         "pub struct Handler {}",
-    ] {
+    ]
+    .map(|item| {
         let source = format!(
             "{HANDLERS}
             mod types {{ {item} }}
@@ -118,13 +116,9 @@ fn importing_a_type_does_not_hide_a_function() -> Result<(), Box<dyn std::error:
                 axum::Router::new().route(\"/\", axum::routing::get(list))
             }}"
         );
-        assert_eq!(
-            resolved_handlers(&[("src/lib.rs", &source)])?,
-            [("src/lib.rs".to_owned(), Some("users::list".to_owned()))],
-            "{item}"
-        );
-    }
-    Ok(())
+        (source, Some("users::list"))
+    });
+    assert_crate_handlers(&cases)
 }
 
 #[test]
@@ -153,7 +147,7 @@ fn nested_router_factories_follow_the_local_import() -> Result<(), Box<dyn std::
 #[test]
 fn local_globs_types_and_parameters_respect_value_bindings(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    for (params, items, expected) in [
+    let cases = [
         ("", "mod api { pub async fn list() {} } use api::*;", None),
         ("", "use axum::routing::*;", Some("users::list")),
         (
@@ -167,7 +161,8 @@ fn local_globs_types_and_parameters_respect_value_bindings(
             "use crate::admins::list;",
             Some("admins::list"),
         ),
-    ] {
+    ]
+    .map(|(params, items, expected)| {
         let source = format!(
             "{HANDLERS}
             use users::list;
@@ -176,11 +171,7 @@ fn local_globs_types_and_parameters_respect_value_bindings(
                 axum::Router::new().route(\"/\", axum::routing::get(list))
             }}"
         );
-        assert_eq!(
-            resolved_handlers(&[("src/lib.rs", &source)])?,
-            [("src/lib.rs".to_owned(), expected.map(str::to_owned))],
-            "{params} {items}"
-        );
-    }
-    Ok(())
+        (source, expected)
+    });
+    assert_crate_handlers(&cases)
 }

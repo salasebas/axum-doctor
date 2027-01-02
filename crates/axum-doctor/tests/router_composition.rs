@@ -1,5 +1,7 @@
 #![cfg(feature = "unstable-api")]
 
+#[path = "support/stubs.rs"]
+mod stubs;
 mod support;
 
 use std::error::Error;
@@ -8,6 +10,7 @@ use std::fs;
 use axum_doctor::unstable::{build_project_snapshot, ProjectSnapshot, RouteInfo};
 use axum_doctor::{run_check, Profile, ScanOptions};
 use camino::Utf8PathBuf;
+use stubs::stub_dependencies;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -131,7 +134,7 @@ fn a_module_shared_by_two_targets_lists_each_route_once() -> TestResult {
 
 #[test]
 fn clones_are_separate_only_when_they_differ() -> TestResult {
-    for (case, body, expected) in [
+    let cases = [
         (
             "layered clone",
             "let private = public.clone().layer(auth()); (public, private)",
@@ -215,16 +218,18 @@ fn clones_are_separate_only_when_they_differ() -> TestResult {
             r#"Router::new().nest("/a", public.clone()); let public = public.route("/y", get(show));"#,
             &["/x []", "/y []"],
         ),
-    ] {
-        let source = format!(
+    ];
+    let snapshot = snapshot_of_crates(cases.iter().map(|(_, body, _)| {
+        format!(
             r#"use axum::{{routing::get, Router}};
             pub fn app() {{
                 let public = Router::new().route("/x", get(show));
                 {body}
             }}"#
-        );
-        let snapshot = snapshot_of(&[SERVICE, ("src/lib.rs", &source)])?;
-        assert_eq!(layers(&snapshot), expected, "{case}");
+        )
+    }))?;
+    for (index, (case, _, expected)) in cases.into_iter().enumerate() {
+        assert_eq!(layers_in(&snapshot, &crate_root(index)), expected, "{case}");
     }
     Ok(())
 }
@@ -234,7 +239,7 @@ fn served_routers_keep_the_routes_and_layers_written_inline() -> TestResult {
     let secured = r#"Router::new().nest("/items", items()).layer(auth())"#;
     let bound = format!("let app = {secured}; axum::serve(listener, app).await.unwrap();");
     let expected = &["/items/new [auth()]"][..];
-    for (body, expected) in [
+    let cases = [
         (bound, expected),
         (format!("axum::serve(listener, {secured}).await.unwrap();"), expected),
         (format!("axum::serve(listener, {secured}).await?; Ok(())"), expected),
@@ -297,19 +302,19 @@ fn served_routers_keep_the_routes_and_layers_written_inline() -> TestResult {
             format!("fn serve(a: A, b: B) {{}} serve(listener, {secured});"),
             &["/new []"],
         ),
-    ] {
-        let source = format!(
+    ];
+    let snapshot = snapshot_of_crates(cases.iter().map(|(body, _)| {
+        format!(
             r#"use axum::{{routing::{{get, post}}, Router}};
             fn items() -> Router {{ Router::new().route("/new", post(create)) }}
             async fn run() {{ {body} }}"#
-        );
-        let snapshot = snapshot_of(&[SERVICE, ("src/lib.rs", &source)])?;
-        assert_eq!(layers(&snapshot), expected, "{body}");
-        assert!(
-            snapshot.route_index.unresolved_references.is_empty(),
-            "{body}"
-        );
+        )
+    }))?;
+    for (index, (body, expected)) in cases.into_iter().enumerate() {
+        assert_eq!(layers_in(&snapshot, &crate_root(index)), expected, "{body}");
     }
+    let unresolved = &snapshot.route_index.unresolved_references;
+    assert!(unresolved.is_empty(), "{unresolved:?}");
     Ok(())
 }
 
@@ -567,6 +572,7 @@ fn project(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, ScanOptions), B
         fs::create_dir_all(path.parent().ok_or("missing parent directory")?)?;
         fs::write(path, source)?;
     }
+    stub_dependencies(temp.path())?;
     support::enable_rules(
         temp.path(),
         &["AXD2001", "AXD2006", "AXD2007", "AXD2010", "AXD9001"],
@@ -589,8 +595,46 @@ fn snapshot_of(files: &[(&str, &str)]) -> Result<ProjectSnapshot, Box<dyn Error>
     Ok(build_project_snapshot(&options)?.0)
 }
 
+/// Builds one workspace in which each source is the root of its own crate.
+fn snapshot_of_crates(
+    sources: impl Iterator<Item = String>,
+) -> Result<ProjectSnapshot, Box<dyn Error>> {
+    let mut members = Vec::new();
+    let mut files = Vec::new();
+    for (index, source) in sources.enumerate() {
+        let member = format!("case_{index}");
+        let manifest = SERVICE.1.replace("\"service\"", &format!("\"{member}\""));
+        files.push((format!("{member}/Cargo.toml"), manifest));
+        files.push((crate_root(index), source));
+        members.push(member);
+    }
+    files.push((
+        "Cargo.toml".to_owned(),
+        format!("[workspace]\nmembers = {members:?}\nresolver = \"2\"\n"),
+    ));
+    let files = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect::<Vec<_>>();
+    snapshot_of(&files)
+}
+
+fn crate_root(index: usize) -> String {
+    format!("case_{index}/src/lib.rs")
+}
+
 fn layers(snapshot: &ProjectSnapshot) -> Vec<String> {
-    snapshot.route_index.routes.iter().map(described).collect()
+    layers_in(snapshot, "")
+}
+
+fn layers_in(snapshot: &ProjectSnapshot, prefix: &str) -> Vec<String> {
+    snapshot
+        .route_index
+        .routes
+        .iter()
+        .filter(|route| route.span.file.as_str().starts_with(prefix))
+        .map(described)
+        .collect()
 }
 
 fn described(route: &RouteInfo) -> String {

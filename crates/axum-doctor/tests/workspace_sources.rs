@@ -1,3 +1,6 @@
+#[path = "support/cargo_home.rs"]
+mod cargo_home;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -5,6 +8,7 @@ use std::process::Command;
 use assert_cmd::cargo::CommandCargoExt;
 use axum_doctor::{run_check, FileOverlay, JsonReport, ScanOptions, SourceRange};
 use camino::Utf8PathBuf;
+use cargo_home::use_private_cargo_home;
 use tempfile::TempDir;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -15,6 +19,7 @@ const CHILD: &str = "child:crates/child/src/lib.rs";
 const API: &str = "api:services/http/api/src/lib.rs";
 
 fn workspace() -> TestResult<(TempDir, ScanOptions)> {
+    use_private_cargo_home();
     let dir = tempfile::tempdir()?;
     let root = Utf8PathBuf::try_from(dir.path().canonicalize()?)?;
     for (name, path) in [

@@ -1,8 +1,12 @@
+#[path = "support/lockfile.rs"]
+mod lockfile;
+
 use std::error::Error;
 use std::fs;
 
 use axum_doctor::{run_check, Diagnostic, ScanOptions, Severity};
 use camino::Utf8PathBuf;
+use lockfile::lock_dependencies;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -30,6 +34,7 @@ fn scan_files(
         root.join("axum-doctor.toml"),
         format!("version = 1\n[rules]\nAXD6002.enabled = true\n{rules}"),
     )?;
+    lock_dependencies(root.as_std_path())?;
     let report = run_check(&ScanOptions {
         manifest_path: Some(root.join("Cargo.toml")),
         ..ScanOptions::default()
@@ -397,7 +402,7 @@ fn the_same_registration_can_reach_multiple_servers() -> TestResult {
 #[test]
 fn all_mounts_count_across_packages() -> TestResult {
     let temp = tempfile::tempdir()?;
-    let root = Utf8PathBuf::try_from(temp.path().canonicalize()?)?;
+    let root = Utf8PathBuf::try_from(temp.path().to_path_buf())?;
     fs::write(
         root.join("Cargo.toml"),
         "[workspace]\nmembers = ['api', 'server']\nresolver = '2'\n",
@@ -429,6 +434,7 @@ fn all_mounts_count_across_packages() -> TestResult {
         let other = format!("pub fn other() -> Router {{ Router::new(){mount} }}");
         for (extra, expected) in [("", Severity::Info), (other.as_str(), Severity::Warn)] {
             fs::write(root.join("server/src/lib.rs"), format!("{covered}{extra}"))?;
+            lock_dependencies(root.as_std_path())?;
             let report = run_check(&ScanOptions {
                 manifest_path: Some(root.join("Cargo.toml")),
                 workspace: true,

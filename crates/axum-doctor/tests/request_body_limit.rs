@@ -1,7 +1,11 @@
+#[path = "support/lockfile.rs"]
+mod lockfile;
+
 use std::fs;
 
 use axum_doctor::{run_check, Diagnostic, Profile, ScanOptions, Severity};
 use camino::Utf8PathBuf;
+use lockfile::lock_dependencies;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -25,6 +29,7 @@ fn scan_files<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result
     for (file, source) in files {
         fs::write(root.join("src").join(file), source)?;
     }
+    lock_dependencies(root.as_std_path())?;
     let report = run_check(&ScanOptions {
         manifest_path: Some(root.join("Cargo.toml")),
         profile: Some(Profile::Prod),

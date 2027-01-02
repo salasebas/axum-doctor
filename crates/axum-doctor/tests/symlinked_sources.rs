@@ -1,5 +1,8 @@
 #![cfg(unix)]
 
+#[path = "support/lockfile.rs"]
+mod lockfile;
+
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::process::Command;
@@ -7,6 +10,7 @@ use std::process::Command;
 use assert_cmd::cargo::CommandCargoExt;
 use axum_doctor::{run_check, FileOverlay, ScanOptions};
 use camino::Utf8PathBuf;
+use lockfile::lock_dependencies;
 use tempfile::TempDir;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -37,15 +41,10 @@ impl Project {
             _dir: dir,
         };
         project.write(
-            "axum/Cargo.toml",
-            "[package]\nname = 'axum'\nversion = '0.8.0'\nedition = '2021'\n",
-        )?;
-        project.write("axum/src/lib.rs", "")?;
-        project.write(
             "Cargo.toml",
             "[package]\nname = 'app'\nversion = '0.1.0'\nedition = '2021'\n\
-             [workspace]\nmembers = ['axum']\n\
-             [dependencies]\naxum = { path = 'axum' }\n",
+             [workspace]\n\
+             [dependencies]\naxum = '0.8'\n",
         )?;
         project.write(
             "axum-doctor.toml",
@@ -57,6 +56,7 @@ impl Project {
         for (path, target) in links {
             project.link(path, target)?;
         }
+        lock_dependencies(project.root.as_std_path())?;
         Ok(project)
     }
 

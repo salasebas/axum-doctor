@@ -1,3 +1,6 @@
+#[path = "support/lockfile.rs"]
+mod lockfile;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::process::{Command, Output};
@@ -8,6 +11,7 @@ use axum_doctor::{
     SourceRange,
 };
 use camino::Utf8PathBuf;
+use lockfile::lock_dependencies;
 use tempfile::TempDir;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -27,23 +31,18 @@ impl Project {
     fn new() -> TestResult<Self> {
         let dir = tempfile::tempdir()?;
         let root = Utf8PathBuf::try_from(dir.path().canonicalize()?)?;
-        fs::create_dir_all(root.join("axum/src"))?;
         fs::create_dir(root.join("src"))?;
-        fs::write(
-            root.join("axum/Cargo.toml"),
-            "[package]\nname = 'axum'\nversion = '0.8.0'\nedition = '2021'\n",
-        )?;
-        fs::write(root.join("axum/src/lib.rs"), "")?;
         fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = 'app'\nversion = '0.1.0'\nedition = '2021'\n\
-             [dependencies]\naxum = { path = 'axum' }\n\
-             [workspace]\nresolver = '2'\nexclude = ['axum']\n",
+             [dependencies]\naxum = '0.8'\n\
+             [workspace]\nresolver = '2'\n",
         )?;
         let project = Self { _dir: dir, root };
         project.configure("")?;
         project.write("src/lib.rs", LIB)?;
         project.write("src/admin.rs", ADMIN)?;
+        lock_dependencies(project.root.as_std_path())?;
         Ok(project)
     }
 

@@ -1,3 +1,5 @@
+#[path = "support/lockfile.rs"]
+mod lockfile;
 mod support;
 
 use std::error::Error;
@@ -7,6 +9,7 @@ use std::process::Command;
 use assert_cmd::cargo::CommandCargoExt;
 use axum_doctor::{run_check, JsonReport, Profile, ScanOptions, ScanReport, SourceRange};
 use camino::Utf8PathBuf;
+use lockfile::lock_dependencies;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -23,15 +26,9 @@ impl Project {
         fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = 'fingerprints'\nversion = '0.1.0'\nedition = '2021'\n\
-             [dependencies]\naxum = { path = 'axum' }\n\
-             [workspace]\nexclude = ['axum']\n",
+             [dependencies]\naxum = '0.8'\n\
+             [workspace]\n",
         )?;
-        fs::create_dir_all(root.join("axum/src"))?;
-        fs::write(
-            root.join("axum/Cargo.toml"),
-            "[package]\nname = 'axum'\nversion = '0.8.0'\nedition = '2021'\n",
-        )?;
-        fs::write(root.join("axum/src/lib.rs"), "")?;
         support::enable_rules(
             root.as_std_path(),
             &[
@@ -48,6 +45,7 @@ impl Project {
             },
         };
         project.write_source(source)?;
+        lock_dependencies(root.as_std_path())?;
         Ok(project)
     }
 

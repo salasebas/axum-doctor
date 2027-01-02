@@ -4,6 +4,8 @@
 mod block_scopes;
 #[path = "reexports/private_imports.rs"]
 mod private_imports;
+#[path = "support/stubs.rs"]
+mod stubs;
 mod support;
 
 use std::fs;
@@ -11,6 +13,7 @@ use std::fs;
 use axum_doctor::unstable::build_project_snapshot;
 use axum_doctor::{run_check, Confidence, Profile, ScanOptions};
 use camino::Utf8PathBuf;
+use stubs::stub_dependencies;
 
 const HANDLERS: &str = "
 pub mod users {
@@ -40,6 +43,7 @@ fn project(
         fs::create_dir_all(path.parent().ok_or("missing parent directory")?)?;
         fs::write(path, source)?;
     }
+    stub_dependencies(temp.path())?;
     support::enable_rules(temp.path(), &["AXD7002"])?;
     let manifest = Utf8PathBuf::from_path_buf(temp.path().join("Cargo.toml"))
         .map_err(|path| format!("path is not UTF-8: {}", path.display()))?;
@@ -384,6 +388,45 @@ fn app() -> Router { Router::new().route("/items", post(handlers::create)) }"#;
     Ok(())
 }
 
+/// Scans one workspace in which each source is the root of its own crate with one route.
+fn assert_crate_handlers(
+    cases: &[(String, Option<&str>)],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut members = Vec::new();
+    let mut files = Vec::new();
+    for (index, (source, _)) in cases.iter().enumerate() {
+        let member = format!("case_{index}");
+        files.push((
+            format!("{member}/Cargo.toml"),
+            format!(
+                "[package]\nname = '{member}'\nversion = '0.1.0'\n[dependencies]\naxum = '0.8'\n"
+            ),
+        ));
+        files.push((format!("{member}/src/lib.rs"), source.clone()));
+        members.push(member);
+    }
+    files.push((
+        "Cargo.toml".to_owned(),
+        format!("[workspace]\nmembers = {members:?}\nresolver = '2'\n"),
+    ));
+    let files = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect::<Vec<_>>();
+    let handlers = resolved_handlers(&files)?;
+    assert_eq!(handlers.len(), cases.len(), "{handlers:?}");
+    for (index, (source, expected)) in cases.iter().enumerate() {
+        let file = format!("case_{index}/src/lib.rs");
+        let actual = handlers
+            .iter()
+            .filter(|(path, _)| *path == file)
+            .map(|(_, handler)| handler.as_deref())
+            .collect::<Vec<_>>();
+        assert_eq!(actual, [*expected], "{source}");
+    }
+    Ok(())
+}
+
 fn assert_handlers(cases: &[Case]) -> Result<(), Box<dyn std::error::Error>> {
     let mut root = String::new();
     let mut files = Vec::new();
@@ -573,7 +616,7 @@ fn an_absolute_path_names_an_external_crate() -> Result<(), Box<dyn std::error::
 
 #[test]
 fn handlers_follow_function_imports_in_their_namespace() -> Result<(), Box<dyn std::error::Error>> {
-    for (items, import, handler, expected) in [
+    let cases = [
         (
             "use users::*;",
             "use crate::admins::list;",
@@ -647,7 +690,8 @@ fn handlers_follow_function_imports_in_their_namespace() -> Result<(), Box<dyn s
             "users::list",
             Some("users::list"),
         ),
-    ] {
+    ]
+    .map(|(items, import, handler, expected)| {
         let source = format!(
             "{HANDLERS}{items}
             fn app() -> axum::Router {{
@@ -655,13 +699,9 @@ fn handlers_follow_function_imports_in_their_namespace() -> Result<(), Box<dyn s
                 axum::Router::new().route(\"/\", axum::routing::get({handler}))
             }}"
         );
-        assert_eq!(
-            resolved_handlers(&[("src/lib.rs", &source)])?,
-            [("src/lib.rs".to_owned(), expected.map(str::to_owned))],
-            "{import}"
-        );
-    }
-    Ok(())
+        (source, expected)
+    });
+    assert_crate_handlers(&cases)
 }
 
 #[test]

@@ -1,13 +1,25 @@
+#[path = "support/fixture.rs"]
+mod fixture;
+#[path = "support/lockfile.rs"]
+mod lockfile;
+#[path = "support/stubs.rs"]
+mod stubs;
 mod support;
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{panic, thread};
 
 use assert_cmd::cargo::CommandCargoExt;
 use axum_doctor::{run_check, Diagnostic, OutputFormat, Profile, ScanOptions, Severity, Summary};
 use camino::{Utf8Path, Utf8PathBuf};
+use fixture::copy_fixture;
+use lockfile::lock_dependencies;
 use serde::Deserialize;
+#[cfg(feature = "unstable-api")]
+use stubs::stub_dependencies;
 
 const EXPECTATIONS_FILE: &str = "expected-diagnostics.json";
 const OFF_BY_DEFAULT: [&str; 18] = [
@@ -28,11 +40,52 @@ fn catalog_lists_the_rules_that_are_off_by_default() -> Result<(), Box<dyn std::
 }
 
 #[test]
+fn a_locked_fixture_can_be_scanned_but_not_resolved() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = copy_fixture("module_resolution")?;
+    let root = temp.path();
+    for (path, text) in [
+        (
+            ".cargo/config.toml",
+            "[source.crates-io]\nreplace-with = 'vendored'\n\
+             [source.vendored]\ndirectory = 'vendor'\n",
+        ),
+        (
+            "vendor/axum/Cargo.toml",
+            "[package]\nname = 'axum'\nversion = '0.8.0'\nedition = '2021'\n",
+        ),
+        ("vendor/axum/src/lib.rs", ""),
+        (
+            "vendor/axum/.cargo-checksum.json",
+            r#"{"files":{},"package":"published"}"#,
+        ),
+    ] {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().ok_or("file without a parent")?)?;
+        fs::write(path, text)?;
+    }
+    let lock = fs::read(root.join("Cargo.lock"))?;
+    let run = |args: &[&str]| -> Result<_, Box<dyn std::error::Error>> {
+        Ok(std::process::Command::cargo_bin("cargo-axum-doctor")?
+            .current_dir(root)
+            .args(args)
+            .output()?)
+    };
+
+    let scan = run(&["check", "--fail-on", "off"])?;
+    assert!(scan.status.success(), "{scan:?}");
+    assert_eq!(fs::read(root.join("Cargo.lock"))?, lock);
+
+    let resolution = run(&["inspect", "deps"])?;
+    let stderr = String::from_utf8(resolution.stderr)?;
+    assert!(!resolution.status.success(), "{stderr}");
+    assert!(stderr.contains("checksum for `axum v0.8.0`"), "{stderr}");
+    Ok(())
+}
+
+#[test]
 fn fixtures_report_no_opt_in_rule_by_default() -> Result<(), Box<dyn std::error::Error>> {
-    let fixtures_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-    for case in fixture_case_dirs(&fixtures_root)? {
-        let temp = tempfile::tempdir()?;
-        copy_dir(&case, temp.path())?;
+    for_each_fixture(|case| {
+        let temp = copy_fixture(fixture_name(case)?)?;
         let report = run_check(&ScanOptions {
             manifest_path: Some(utf8_path(temp.path())?.join("Cargo.toml")),
             profile: Some(Profile::Prod),
@@ -45,28 +98,62 @@ fn fixtures_report_no_opt_in_rule_by_default() -> Result<(), Box<dyn std::error:
             .map(|diagnostic| diagnostic.id.as_str())
             .collect::<Vec<_>>();
         assert!(unexpected.is_empty(), "{}: {unexpected:?}", case.display());
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 #[test]
 fn fixture_expectations_match() -> Result<(), Box<dyn std::error::Error>> {
+    for_each_fixture(run_fixture_case)
+}
+
+fn for_each_fixture(
+    check: impl Fn(&Path) -> Result<(), Box<dyn std::error::Error>> + Sync,
+) -> Result<(), Box<dyn std::error::Error>> {
     let fixtures_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-    let mut cases = fixture_case_dirs(&fixtures_root)?;
-
-    for case in &mut cases {
-        run_fixture_case(case)?;
+    let cases = fixture_case_dirs(&fixtures_root)?;
+    let next = AtomicUsize::new(0);
+    let run_cases = || {
+        let mut failures = Vec::new();
+        while let Some(case) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
+            if let Err(error) = check(case) {
+                failures.push(format!("{}: {error}", case.display()));
+            }
+        }
+        failures
+    };
+    let failures = thread::scope(|scope| {
+        let workers = (0..thread::available_parallelism()?.get())
+            .map(|_| scope.spawn(run_cases))
+            .collect::<Vec<_>>();
+        let failures = workers
+            .into_iter()
+            .flat_map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| panic::resume_unwind(panic))
+            })
+            .collect::<Vec<_>>();
+        Ok::<_, std::io::Error>(failures)
+    })?;
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failure(failures.join("\n\n")))
     }
+}
 
-    Ok(())
+fn fixture_name(case: &Path) -> Result<&str, Box<dyn std::error::Error>> {
+    case.file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| failure(format!("fixture path is not UTF-8: {}", case.display())))
 }
 
 #[cfg(feature = "unstable-api")]
 #[test]
 fn router_constructors_preserve_routes_and_layer_order() -> Result<(), Box<dyn std::error::Error>> {
-    let temp = tempfile::tempdir()?;
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/router_constructors");
-    copy_dir(&fixture, temp.path())?;
+    let temp = copy_fixture("router_constructors")?;
+    stub_dependencies(temp.path())?;
     let (snapshot, _) = axum_doctor::unstable::build_project_snapshot(&ScanOptions {
         manifest_path: Some(utf8_path(temp.path())?.join("Cargo.toml")),
         ..ScanOptions::default()
@@ -158,9 +245,7 @@ fn router_constructors_inside_returned_ok() -> Result<(), Box<dyn std::error::Er
 }
 
 fn inspect_router_source(source: &str) -> Result<String, Box<dyn std::error::Error>> {
-    let temp = tempfile::tempdir()?;
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/router_constructors");
-    copy_dir(&fixture, temp.path())?;
+    let temp = copy_fixture("router_constructors")?;
     fs::write(temp.path().join("src/lib.rs"), source)?;
     inspect_routes(temp.path())
 }
@@ -168,9 +253,8 @@ fn inspect_router_source(source: &str) -> Result<String, Box<dyn std::error::Err
 #[cfg(feature = "unstable-api")]
 #[test]
 fn services_count_once_per_layer() -> Result<(), Box<dyn std::error::Error>> {
-    let temp = tempfile::tempdir()?;
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/route_registrations");
-    copy_dir(&fixture, temp.path())?;
+    let temp = copy_fixture("route_registrations")?;
+    stub_dependencies(temp.path())?;
     let (snapshot, _) = axum_doctor::unstable::build_project_snapshot(&ScanOptions {
         manifest_path: Some(utf8_path(temp.path())?.join("Cargo.toml")),
         ..ScanOptions::default()
@@ -196,9 +280,7 @@ fn services_count_once_per_layer() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn router_ext_project(source: &str) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
-    let temp = tempfile::tempdir()?;
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/route_registrations");
-    copy_dir(&fixture, temp.path())?;
+    let temp = copy_fixture("route_registrations")?;
     fs::write(temp.path().join("src/lib.rs"), source)?;
     Ok(temp)
 }
@@ -256,6 +338,7 @@ fn router_ext_counts_registrations_across_layers() -> Result<(), Box<dyn std::er
                 .route_service_with_tsr(files(), svc)
         }"#,
     )?;
+    stub_dependencies(temp.path())?;
     let (snapshot, _) = axum_doctor::unstable::build_project_snapshot(&ScanOptions {
         manifest_path: Some(utf8_path(temp.path())?.join("Cargo.toml")),
         ..ScanOptions::default()
@@ -331,9 +414,7 @@ fn inspect_router_ext_routes() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn factory_and_local_bindings_keep_the_extended_router() -> Result<(), Box<dyn std::error::Error>> {
-    let temp = tempfile::tempdir()?;
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/utoipa_routes");
-    copy_dir(&fixture, temp.path())?;
+    let temp = copy_fixture("utoipa_routes")?;
     let base = r#"fn base() -> OpenApiRouter { OpenApiRouter::new().route("/known", get(show)) }"#;
     let api = "fn api() -> OpenApiRouter { base().routes(routes!(health)) }";
     let app = r#"
@@ -359,9 +440,7 @@ fn factory_and_local_bindings_keep_the_extended_router() -> Result<(), Box<dyn s
 #[test]
 fn repeated_factories_keep_duplicates_scoped_to_one_router(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let temp = tempfile::tempdir()?;
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/utoipa_routes");
-    copy_dir(&fixture, temp.path())?;
+    let temp = copy_fixture("utoipa_routes")?;
     fs::write(
         temp.path().join("src/lib.rs"),
         r#"
@@ -397,9 +476,7 @@ fn repeated_factories_keep_duplicates_scoped_to_one_router(
 
 #[test]
 fn inspect_routes_only_lists_production_routes() -> Result<(), Box<dyn std::error::Error>> {
-    let temp = tempfile::tempdir()?;
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/production_routes");
-    copy_dir(&fixture, temp.path())?;
+    let temp = copy_fixture("production_routes")?;
     let stdout = inspect_routes(temp.path())?;
     let routes = stdout
         .lines()
@@ -411,9 +488,7 @@ fn inspect_routes_only_lists_production_routes() -> Result<(), Box<dyn std::erro
 
 #[test]
 fn inspect_partial_utoipa_routes() -> Result<(), Box<dyn std::error::Error>> {
-    let temp = tempfile::tempdir()?;
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/utoipa_routes");
-    copy_dir(&fixture, temp.path())?;
+    let temp = copy_fixture("utoipa_routes")?;
     let stdout = inspect_routes(temp.path())?;
     assert!(stdout.contains("partial"), "{stdout}");
     assert_eq!(stdout.matches("/users/:id").count(), 1, "{stdout}");
@@ -520,6 +595,7 @@ fn endpoint_checks_use_each_packages_route_coverage() -> Result<(), Box<dyn std:
         fs::write(package.join("src/lib.rs"), source)?;
     }
 
+    lock_dependencies(temp.path())?;
     support::enable_rules(temp.path(), &OFF_BY_DEFAULT)?;
     let report = run_check(&ScanOptions {
         manifest_path: Some(root.join("Cargo.toml")),
@@ -544,9 +620,7 @@ fn endpoint_checks_use_each_packages_route_coverage() -> Result<(), Box<dyn std:
 
 #[test]
 fn dbg_severity_is_independent_from_server_prints() -> Result<(), Box<dyn std::error::Error>> {
-    let temp = tempfile::tempdir()?;
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/print_contexts");
-    copy_dir(&fixture, temp.path())?;
+    let temp = copy_fixture("print_contexts")?;
     let exit_code = |profile: &str,
                      prints: &str,
                      dbg: &str|
@@ -588,9 +662,7 @@ fn missing_lockfile_fixture_expectation_matches() -> Result<(), Box<dyn std::err
 
 #[test]
 fn verbose_scan_lists_only_selected_packages() -> Result<(), Box<dyn std::error::Error>> {
-    let temp = tempfile::tempdir()?;
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/workspace_rule_findings");
-    copy_dir(&fixture, temp.path())?;
+    let temp = copy_fixture("workspace_rule_findings")?;
     for args in [&[][..], &["--exclude", "workspace-rule-app-one"]] {
         let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
             .current_dir(temp.path())
@@ -719,10 +791,7 @@ fn built_in_rules() -> Result<Vec<RuleCatalogEntry>, Box<dyn std::error::Error>>
 }
 
 fn run_fixture_case(case: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let name = case
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| failure(format!("fixture path is not UTF-8: {}", case.display())))?;
+    let name = fixture_name(case)?;
     let expectation_path = case.join(EXPECTATIONS_FILE);
     if !expectation_path.is_file() {
         return Err(failure(format!(
@@ -739,12 +808,10 @@ fn run_fixture_case(case: &Path) -> Result<(), Box<dyn std::error::Error>> {
         )));
     }
 
-    let temp_dir = tempfile::tempdir()?;
-    let runtime_case = temp_dir.path().join(name);
-    copy_dir(case, &runtime_case)?;
-    support::enable_rules(&runtime_case, &OFF_BY_DEFAULT)?;
+    let temp = copy_fixture(name)?;
+    support::enable_rules(temp.path(), &OFF_BY_DEFAULT)?;
 
-    let fixture_root = utf8_path(&runtime_case)?;
+    let fixture_root = utf8_path(temp.path())?;
     let report = run_check(&ScanOptions {
         manifest_path: Some(fixture_root.join("Cargo.toml")),
         format: Some(OutputFormat::Json),
@@ -1000,25 +1067,6 @@ fn normalized_file(file: &Utf8Path, fixture_root: &Utf8Path) -> String {
 fn utf8_path(path: &Path) -> Result<Utf8PathBuf, Box<dyn std::error::Error>> {
     Utf8PathBuf::from_path_buf(path.to_path_buf())
         .map_err(|path| failure(format!("path is not UTF-8: {}", path.display())))
-}
-
-fn copy_dir(source: &Path, destination: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    fs::create_dir_all(destination)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let source_path = entry.path();
-        if entry.file_name() == "target" {
-            continue;
-        }
-
-        let destination_path = destination.join(entry.file_name());
-        if source_path.is_dir() {
-            copy_dir(&source_path, &destination_path)?;
-        } else if source_path.is_file() {
-            fs::copy(&source_path, &destination_path)?;
-        }
-    }
-    Ok(())
 }
 
 fn failure(message: String) -> Box<dyn std::error::Error> {
