@@ -1,16 +1,12 @@
-#![cfg(feature = "unstable-api")]
-
-#[path = "support/stubs.rs"]
-mod stubs;
-mod support;
-
 use std::error::Error;
 use std::fs;
 
 use axum_doctor::unstable::{build_project_snapshot, ProjectSnapshot, RouteInfo};
 use axum_doctor::{run_check, Profile, ScanOptions};
 use camino::Utf8PathBuf;
-use stubs::stub_dependencies;
+
+use crate::support;
+use crate::support::stubs::stub_dependencies;
 
 type TestResult = Result<(), Box<dyn Error>>;
 

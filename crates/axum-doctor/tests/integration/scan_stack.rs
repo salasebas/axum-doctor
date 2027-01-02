@@ -42,9 +42,12 @@ fn deeply_nested_source_fits_in_the_scan_stack() -> TestResult {
 
     for (min_stack, depth) in [(None, "300"), (Some("268435456"), "3000")] {
         let mut scan = Command::new(env::current_exe()?);
-        scan.args(["--exact", "deeply_nested_source_fits_in_the_scan_stack"])
-            .env(DEPTH, depth)
-            .env_remove("RUST_MIN_STACK");
+        scan.args([
+            "--exact",
+            "scan_stack::deeply_nested_source_fits_in_the_scan_stack",
+        ])
+        .env(DEPTH, depth)
+        .env_remove("RUST_MIN_STACK");
         if let Some(min_stack) = min_stack {
             scan.env("RUST_MIN_STACK", min_stack);
         }

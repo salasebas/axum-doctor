@@ -1,9 +1,5 @@
 mod branch_joins;
-#[path = "../support/lockfile.rs"]
-mod lockfile;
 mod modules_and_packages;
-#[path = "../support/mod.rs"]
-mod support;
 mod waits;
 
 use std::fs;
@@ -11,7 +7,9 @@ use std::path::Path;
 
 use axum_doctor::{run_check, Diagnostic, Profile, ScanOptions, Severity};
 use camino::Utf8PathBuf;
-use lockfile::lock_dependencies;
+
+use crate::support;
+use crate::support::lockfile::lock_dependencies;
 
 const IMPORTS: &str = "
 use std::time::Duration;

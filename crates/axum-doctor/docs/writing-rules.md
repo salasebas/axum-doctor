@@ -70,7 +70,7 @@ Consider a table when comparing outcomes.
 2. Add `docs/rules/<ID>.md` or record why local docs are unavailable. Update
    `expected_rule_catalog()` and `built_in_rule_modes_match_expected_ids()` in `src/rules.rs`.
 3. If the pattern is often intentional or depends on unseen policy, call
-   `.opt_in()` and update `OFF_BY_DEFAULT` in `tests/fixtures.rs` and the
+   `.opt_in()` and update `OFF_BY_DEFAULT` in `tests/integration/fixtures.rs` and the
    [opt-in list](rules.md).
 4. Add [fixtures](https://github.com/salasebas/web-doctor/tree/main/crates/axum-doctor/fixtures)
    for the failure and a valid case. Add focused tests for complex logic.
@@ -78,7 +78,7 @@ Consider a table when comparing outcomes.
 Run the fixture and catalog checks from the workspace root.
 
 ```sh
-cargo test -p axum-doctor --all-features --test fixtures
+cargo test -p axum-doctor --all-features --test integration fixtures::
 cargo test -p axum-doctor --all-features --lib built_in_rule_
 ```
 

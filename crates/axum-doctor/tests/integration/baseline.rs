@@ -1,13 +1,11 @@
-#[path = "support/cargo_home.rs"]
-mod cargo_home;
-
 use std::fs;
 use std::process::{Command, Output};
 
 use assert_cmd::cargo::CommandCargoExt;
 use camino::Utf8PathBuf;
-use cargo_home::use_private_cargo_home;
 use tempfile::TempDir;
+
+use crate::support::cargo_home::use_private_cargo_home;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

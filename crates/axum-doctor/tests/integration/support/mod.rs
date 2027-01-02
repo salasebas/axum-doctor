@@ -1,3 +1,9 @@
+pub mod cargo_home;
+pub mod cases;
+pub mod fixture;
+pub mod lockfile;
+pub mod stubs;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;

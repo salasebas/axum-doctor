@@ -1,13 +1,11 @@
-#[path = "support/lockfile.rs"]
-mod lockfile;
-
 use std::fs;
 
 use axum_doctor::{
     run_check, run_editor_check, DoctorResult, EditorWorkspace, ScanOptions, ScanReport,
 };
-use lockfile::lock_dependencies;
 use proc_macro2::{extra::invalidate_current_thread_spans, Ident, Span};
+
+use crate::support::lockfile::lock_dependencies;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

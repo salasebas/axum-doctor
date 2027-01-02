@@ -1,7 +1,3 @@
-#[path = "support/lockfile.rs"]
-mod lockfile;
-mod support;
-
 use std::error::Error;
 use std::fs;
 use std::process::Command;
@@ -9,7 +5,9 @@ use std::process::Command;
 use assert_cmd::cargo::CommandCargoExt;
 use axum_doctor::{run_check, JsonReport, Profile, ScanOptions, ScanReport, SourceRange};
 use camino::Utf8PathBuf;
-use lockfile::lock_dependencies;
+
+use crate::support;
+use crate::support::lockfile::lock_dependencies;
 
 type TestResult = Result<(), Box<dyn Error>>;
 

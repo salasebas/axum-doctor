@@ -1,18 +1,13 @@
-#[path = "support/lockfile.rs"]
-mod lockfile;
-#[cfg(feature = "unstable-api")]
-#[path = "support/stubs.rs"]
-mod stubs;
-
 use std::fs;
 use std::process::Command;
 
 use assert_cmd::cargo::CommandCargoExt;
 use axum_doctor::{run_check, ScanOptions, ScanReport};
 use camino::Utf8PathBuf;
-use lockfile::lock_dependencies;
 use serde_json::Value;
 use tempfile::TempDir;
+
+use crate::support::lockfile::lock_dependencies;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -118,7 +113,7 @@ pub mod api {
   pub(crate) fn other() { #![allow(unused)] }
   const unsafe extern "C" fn run() {}"#,
     )?;
-    stubs::stub_dependencies(project.root.as_std_path())?;
+    crate::support::stubs::stub_dependencies(project.root.as_std_path())?;
     let (snapshot, _) = axum_doctor::unstable::build_project_snapshot(&ScanOptions {
         manifest_path: Some(project.root.join("Cargo.toml")),
         offline: true,

@@ -1,8 +1,3 @@
-#![cfg(unix)]
-
-#[path = "support/lockfile.rs"]
-mod lockfile;
-
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::process::Command;
@@ -10,8 +5,9 @@ use std::process::Command;
 use assert_cmd::cargo::CommandCargoExt;
 use axum_doctor::{run_check, FileOverlay, ScanOptions};
 use camino::Utf8PathBuf;
-use lockfile::lock_dependencies;
 use tempfile::TempDir;
+
+use crate::support::lockfile::lock_dependencies;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

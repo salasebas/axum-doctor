@@ -1,5 +1,3 @@
-mod private_cargo_home;
-
 use std::fs;
 
 use axum_doctor::{
@@ -7,6 +5,8 @@ use axum_doctor::{
 };
 use camino::Utf8PathBuf;
 use tempfile::TempDir;
+
+use crate::support::cargo_home::use_private_cargo_home;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -268,62 +268,60 @@ fn configuration_and_cargo_changes_need_a_new_workspace() -> TestResult {
 
 #[test]
 fn new_targets_and_lockfiles_need_a_new_workspace() -> TestResult {
-    private_cargo_home::run("new_targets_and_lockfiles_need_a_new_workspace", || {
-        let project = Project::new()?;
-        let options = project.options();
-        project.use_local_axum()?;
-        fs::remove_file(project.root.join("src/main.rs"))?;
-        project.write("src/lib.rs", "")?;
-        fs::remove_file(project.root.join("Cargo.lock"))?;
-        let workspace = EditorWorkspace::load(&options)?;
-        fs::remove_file(project.root.join("Cargo.lock"))?;
+    use_private_cargo_home();
+    let project = Project::new()?;
+    let options = project.options();
+    project.use_local_axum()?;
+    fs::remove_file(project.root.join("src/main.rs"))?;
+    project.write("src/lib.rs", "")?;
+    fs::remove_file(project.root.join("Cargo.lock"))?;
+    let workspace = EditorWorkspace::load(&options)?;
+    fs::remove_file(project.root.join("Cargo.lock"))?;
 
-        project.write("src/bin/admin.rs", CLEAN)?;
-        assert_eq!(ids(&workspace.check(Vec::new())?), [""; 0]);
-        let reloaded = EditorWorkspace::load(&options)?;
-        assert_eq!(ids(&reloaded.check(Vec::new())?), [MISSING_LOCKFILE]);
+    project.write("src/bin/admin.rs", CLEAN)?;
+    assert_eq!(ids(&workspace.check(Vec::new())?), [""; 0]);
+    let reloaded = EditorWorkspace::load(&options)?;
+    assert_eq!(ids(&reloaded.check(Vec::new())?), [MISSING_LOCKFILE]);
 
-        assert!(project.root.join("Cargo.lock").exists());
-        let reloaded = EditorWorkspace::load(&options)?;
-        assert_eq!(ids(&reloaded.check(Vec::new())?), [""; 0]);
-        Ok(())
-    })
+    assert!(project.root.join("Cargo.lock").exists());
+    let reloaded = EditorWorkspace::load(&options)?;
+    assert_eq!(ids(&reloaded.check(Vec::new())?), [""; 0]);
+    Ok(())
 }
 
 #[test]
 fn loading_verifies_a_locked_workspace_once() -> TestResult {
-    private_cargo_home::run("loading_verifies_a_locked_workspace_once", || {
-        let project = Project::new()?;
-        project.use_local_axum()?;
-        let options = ScanOptions {
-            locked: true,
-            ..project.options()
-        };
-        let workspace = EditorWorkspace::load(&options)?;
-        assert_current(
-            &workspace,
-            &options,
-            &main_overlay(DEBUG),
-            &[DEBUG_MACRO],
-            "current lock",
-        )?;
+    use_private_cargo_home();
+    let project = Project::new()?;
+    project.use_local_axum()?;
+    let options = ScanOptions {
+        locked: true,
+        ..project.options()
+    };
+    let workspace = EditorWorkspace::load(&options)?;
+    assert_current(
+        &workspace,
+        &options,
+        &main_overlay(DEBUG),
+        &[DEBUG_MACRO],
+        "current lock",
+    )?;
 
-        project.write_local_axum("0.8.1")?;
-        assert_eq!(
-            ids(&workspace.check(main_overlay(DEBUG))?),
-            [DEBUG_MACRO],
-            "a stale lock does not stop a loaded workspace"
-        );
-        let one_shot = run_editor_check(&options, Vec::new()).err();
-        for error in [
-            load_error(&options)?,
-            one_shot.ok_or("the check should fail")?,
-        ] {
-            assert_eq!(error.exit_code(), 3, "{error}");
-            assert!(error.to_string().contains("--locked"), "{error}");
-        }
-        Ok(())
-    })
+    project.write_local_axum("0.8.1")?;
+    assert_eq!(
+        ids(&workspace.check(main_overlay(DEBUG))?),
+        [DEBUG_MACRO],
+        "a stale lock does not stop a loaded workspace"
+    );
+    let one_shot = run_editor_check(&options, Vec::new()).err();
+    for error in [
+        load_error(&options)?,
+        one_shot.ok_or("the check should fail")?,
+    ] {
+        assert_eq!(error.exit_code(), 3, "{error}");
+        assert!(error.to_string().contains("--locked"), "{error}");
+    }
+    Ok(())
 }
 
 #[test]

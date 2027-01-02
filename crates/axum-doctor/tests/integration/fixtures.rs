@@ -1,25 +1,18 @@
-#[path = "support/fixture.rs"]
-mod fixture;
-#[path = "support/lockfile.rs"]
-mod lockfile;
-#[path = "support/stubs.rs"]
-mod stubs;
-mod support;
-
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::{panic, thread};
 
 use assert_cmd::cargo::CommandCargoExt;
 use axum_doctor::{run_check, Diagnostic, OutputFormat, Profile, ScanOptions, Severity, Summary};
 use camino::{Utf8Path, Utf8PathBuf};
-use fixture::copy_fixture;
-use lockfile::lock_dependencies;
 use serde::Deserialize;
+
+use crate::support;
+use crate::support::cases::check_cases;
+use crate::support::fixture::copy_fixture;
+use crate::support::lockfile::lock_dependencies;
 #[cfg(feature = "unstable-api")]
-use stubs::stub_dependencies;
+use crate::support::stubs::stub_dependencies;
 
 const EXPECTATIONS_FILE: &str = "expected-diagnostics.json";
 const OFF_BY_DEFAULT: [&str; 18] = [
@@ -112,35 +105,11 @@ fn for_each_fixture(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixtures_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     let cases = fixture_case_dirs(&fixtures_root)?;
-    let next = AtomicUsize::new(0);
-    let run_cases = || {
-        let mut failures = Vec::new();
-        while let Some(case) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
-            if let Err(error) = check(case) {
-                failures.push(format!("{}: {error}", case.display()));
-            }
-        }
-        failures
-    };
-    let failures = thread::scope(|scope| {
-        let workers = (0..thread::available_parallelism()?.get())
-            .map(|_| scope.spawn(run_cases))
-            .collect::<Vec<_>>();
-        let failures = workers
-            .into_iter()
-            .flat_map(|worker| {
-                worker
-                    .join()
-                    .unwrap_or_else(|panic| panic::resume_unwind(panic))
-            })
-            .collect::<Vec<_>>();
-        Ok::<_, std::io::Error>(failures)
-    })?;
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(failure(failures.join("\n\n")))
-    }
+    check_cases(
+        &cases,
+        |case| case.display().to_string(),
+        |case, _| check(case),
+    )
 }
 
 fn fixture_name(case: &Path) -> Result<&str, Box<dyn std::error::Error>> {

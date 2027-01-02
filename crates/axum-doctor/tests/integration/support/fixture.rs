@@ -4,8 +4,9 @@ use std::path::Path;
 
 use tempfile::TempDir;
 
-use crate::lockfile::lock_dependencies;
-use crate::stubs::{stub_dependencies, use_private_cargo_home};
+use super::cargo_home::use_private_cargo_home;
+use super::lockfile::lock_dependencies;
+use super::stubs::stub_dependencies;
 
 /// Copies a fixture to a directory where it can be scanned without a registry.
 pub fn copy_fixture(name: &str) -> Result<TempDir, Box<dyn Error>> {
