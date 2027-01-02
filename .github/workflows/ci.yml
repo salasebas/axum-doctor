@@ -146,10 +146,19 @@ jobs:
     env:
       PACKAGES: ${{ needs.changes.outputs.windows }}
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          persist-credentials: false
-      # Uses the stable Rust that the runner image ships. Updating it takes about 20 s.
+      - parallel:
+          - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+            with:
+              persist-credentials: false
+          # Uses the stable Rust that the runner image ships, because updating it takes about 20 s.
+          # Loading it from the slow system drive would delay the first build by about 9 s.
+          - name: Copy Rust to D
+            shell: pwsh
+            run: |
+              $toolchain = Resolve-Path ~\.rustup\toolchains\stable-*
+              robocopy $toolchain "$env:RUNNER_TEMP\rust" /E /MT:8 /R:1 /W:1 /NFL /NDL /NP /XD i686-pc-windows-msvc x86_64-pc-windows-gnu
+              "$env:RUNNER_TEMP\rust\bin" >> $env:GITHUB_PATH
+              exit [int]($LASTEXITCODE -ge 8) # Robocopy reports failures as 8 or more.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
