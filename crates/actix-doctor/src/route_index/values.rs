@@ -336,6 +336,16 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// Whether a method can change the value without an assignment, and without being noticed.
+    pub(super) fn can_change_in_place(&self) -> bool {
+        match self {
+            Self::Text(_) => true,
+            Self::List(_) => !self.holds_app(),
+            Self::OneOf(values) => values.iter().any(Self::can_change_in_place),
+            _ => false,
+        }
+    }
+
     pub(super) fn holds_app(&self) -> bool {
         match self {
             Self::App(_) => true,

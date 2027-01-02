@@ -2,6 +2,8 @@
 
 use syn::Pat;
 
+use crate::routing::services::Cause;
+
 use super::values::{Group, Value};
 
 #[derive(Clone)]
@@ -25,7 +27,13 @@ impl<'a> State<'a> {
         self.bindings.push(Binding { name, value });
     }
 
+    /// Gives a variable another value. Text and lists are then unknown, as for `let mut`.
     pub(super) fn assign(&mut self, name: &str, value: Value<'a>) {
+        let value = if value.can_change_in_place() {
+            Value::unknown(Cause::Value)
+        } else {
+            value
+        };
         let binding = self
             .bindings
             .iter_mut()
@@ -37,12 +45,19 @@ impl<'a> State<'a> {
     }
 
     /// Binds the names of a pattern. A name that takes only a part of a value gets `part`.
+    ///
+    /// So does a `mut` name for text or a list, because nothing follows calls like `push_str`.
     pub(super) fn bind_pattern(&mut self, pat: &Pat, value: Value<'a>, part: &Value<'a>) {
         match pat {
             Pat::Ident(pat) => {
                 if let Some((_, pat)) = &pat.subpat {
                     self.bind_pattern(pat, part.clone(), part);
                 }
+                let value = if pat.mutability.is_some() && value.can_change_in_place() {
+                    part.clone()
+                } else {
+                    value
+                };
                 self.bind(pat.ident.to_string(), value);
             }
             Pat::Type(pat) => self.bind_pattern(&pat.pat, value, part),

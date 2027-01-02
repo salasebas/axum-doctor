@@ -163,6 +163,51 @@ fn a_caller_adds_to_the_app_that_a_function_returns() -> TestResult {
 }
 
 #[test]
+fn a_path_that_changes_in_place_is_unknown() -> TestResult {
+    with_routes(
+        "fn routes_under(cfg: &mut web::ServiceConfig, prefix: &'static str) {
+            let mut path = prefix.to_owned();
+            let mut route = move |suffix: &str| {
+                path.truncate(prefix.len());
+                path.push_str(suffix);
+                cfg.route(&path, web::get().to(ok));
+            };
+            route(\"/a\");
+            route(\"/b\");
+        }
+        fn reassigned(cfg: &mut web::ServiceConfig) {
+            let mut path = String::new();
+            path = String::from(\"/c\");
+            path += \"/d\";
+            cfg.route(&path, web::get().to(ok));
+        }
+        fn several(cfg: &mut web::ServiceConfig) {
+            let mut paths = vec![\"/e\"];
+            paths.push(\"/f\");
+            cfg.service(web::resource(paths).to(ok));
+        }
+        fn main() {
+            HttpServer::new(|| App::new()
+                .configure(|cfg| routes_under(cfg, \"/x\"))
+                .configure(reassigned)
+                .configure(several));
+        }",
+        |index, _| {
+            let apps: Vec<_> = index.apps.iter().map(summary).collect();
+            assert_eq!(
+                apps,
+                [[
+                    "GET <unknown> ok",
+                    "GET <unknown> ok",
+                    "GET <unknown> ok",
+                    "ANY <unknown> ok",
+                ]]
+            );
+        },
+    )
+}
+
+#[test]
 fn a_server_whose_app_cannot_be_read_is_still_listed() -> TestResult {
     with_routes(
         "macro_rules! app { () => { App::new() } }
