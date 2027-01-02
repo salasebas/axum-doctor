@@ -203,3 +203,34 @@ fn scope_attributes_only_change_the_methods_that_actix_recognizes() -> TestResul
         ],
     )
 }
+
+#[test]
+fn a_name_search_that_is_cut_short_hides_no_app() -> TestResult {
+    let modules = 40;
+    let globs = (0..modules)
+        .map(|module| format!("pub use super::m{module}::*;"))
+        .collect::<String>();
+    let modules = (0..modules)
+        .map(|module| format!("pub mod m{module} {{ {globs} }}\n"))
+        .collect::<String>();
+    with_routes(
+        &format!(
+            "{modules}
+            mod server {{
+                use super::m0::*;
+                pub fn serve() {{ HttpServer::new(|| App::new().configure(routes)); }}
+            }}
+            mod far {{
+                use super::m0::missing::*;
+                pub fn serve() {{ HttpServer::new(|| App::new().configure(routes)); }}
+            }}
+            fn main() {{ server::serve(); far::serve(); HttpServer::new(|| App::new().configure(m1::routes).route(\"/x\", web::get().to(ok))); }}"
+        ),
+        |index, _| {
+            assert_eq!(index.apps.len(), 3, "{:?}", index.apps);
+            for app in &index.apps {
+                assert!(causes(&app.services).contains(&Cause::TooLarge));
+            }
+        },
+    )
+}

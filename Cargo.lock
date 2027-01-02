@@ -9,6 +9,7 @@ dependencies = [
  "actix-router",
  "camino",
  "proc-macro2",
+ "quote",
  "serde_json",
  "syn",
  "tempfile",

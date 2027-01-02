@@ -37,6 +37,7 @@ pub(super) enum Name {
 pub(super) struct Meanings {
     pub(super) names: Vec<Name>,
     pub(super) may_be_generated: bool,
+    pub(super) is_cut_short: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -87,7 +88,14 @@ enum Source {
     External(Vec<String>),
 }
 
+#[derive(Default)]
+struct Sources {
+    found: Vec<Source>,
+    is_cut_short: bool,
+}
+
 type FileId = *const SourceFile;
+type Globs = HashMap<*const Import, Rc<Sources>>;
 type Resolved = HashMap<(ScopeId, Vec<String>, Namespace), Rc<Meanings>>;
 
 pub(super) struct Names<'a> {
@@ -98,7 +106,7 @@ pub(super) struct Names<'a> {
     crates: HashMap<&'a SourceTarget, HashSet<String>>,
     pub(super) implementations: Vec<Implementation<'a>>,
     resolved: RefCell<Resolved>,
-    globs: RefCell<HashMap<*const Import, Rc<[Source]>>>,
+    globs: RefCell<Globs>,
 }
 
 pub(super) struct FunctionIds(HashMap<(FileId, LineColumn), usize>);
@@ -306,12 +314,14 @@ impl<'a> Names<'a> {
             seen: Vec::new(),
             steps: 0,
             may_be_generated: false,
+            is_cut_short: false,
         };
         let mut found = search.path(scope, path, None);
-        if search.steps > MAX_STEPS {
+        if search.is_cut_short {
             found.names.clear();
         }
         let meanings = Rc::new(Meanings {
+            is_cut_short: search.is_cut_short,
             may_be_generated: search.may_be_generated
                 && found.names.iter().all(Name::is_possibly_external),
             names: found.names,
@@ -422,6 +432,7 @@ struct Search<'s, 'a> {
     seen: Vec<(ScopeId, Vec<String>)>,
     steps: usize,
     may_be_generated: bool,
+    is_cut_short: bool,
 }
 
 impl Search<'_, '_> {
@@ -491,7 +502,11 @@ impl Search<'_, '_> {
         let mut found = Found::default();
         let key = (id, path.to_vec());
         self.steps += 1;
-        if self.steps > MAX_STEPS || self.seen.contains(&key) {
+        if self.steps > MAX_STEPS {
+            self.is_cut_short = true;
+            return found;
+        }
+        if self.seen.contains(&key) {
             return found;
         }
         self.seen.push(key);
@@ -594,7 +609,9 @@ impl Search<'_, '_> {
             if !is_usable(&import) {
                 continue;
             }
-            for source in self.sources_of(id, import).iter() {
+            let sources = self.sources_of(id, import);
+            self.is_cut_short |= sources.is_cut_short;
+            for source in &sources.found {
                 let names = match source {
                     Source::Module(module) => self.in_scope(id, *module, path, None).names,
                     Source::External(root) => {
@@ -613,27 +630,32 @@ impl Search<'_, '_> {
         }
     }
 
-    fn sources_of(&mut self, id: ScopeId, import: &Import) -> Rc<[Source]> {
+    fn sources_of(&mut self, id: ScopeId, import: &Import) -> Rc<Sources> {
         let key = std::ptr::from_ref(import);
         if let Some(known) = self.names.globs.borrow().get(&key) {
             return Rc::clone(known);
         }
-        self.names.globs.borrow_mut().insert(key, Rc::from([]));
+        self.names.globs.borrow_mut().insert(key, Rc::default());
         let mut search = Search {
             names: self.names,
             namespace: Namespace::Type,
             seen: Vec::new(),
             steps: 0,
             may_be_generated: false,
+            is_cut_short: false,
         };
-        let sources: Rc<[Source]> = match search.module_named(id, &import.target) {
-            Some(module) => Rc::from([Source::Module(module)]),
+        let found = match search.module_named(id, &import.target) {
+            Some(module) => vec![Source::Module(module)],
             None => {
                 let found = search.path(id, &import.target, Some(import));
                 let names = found.names.into_iter();
                 names.filter_map(|name| self.source(name)).collect()
             }
         };
+        let sources = Rc::new(Sources {
+            found,
+            is_cut_short: search.is_cut_short,
+        });
         self.names
             .globs
             .borrow_mut()

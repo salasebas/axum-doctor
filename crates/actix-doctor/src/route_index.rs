@@ -5,14 +5,19 @@ mod describe;
 mod evaluate;
 mod flow;
 mod functions;
+mod loops;
 mod macros;
+mod methods;
+mod models;
 mod names;
 mod ordered;
 mod paths;
+mod patterns;
 mod register;
 mod roots;
 mod sources;
 mod types;
+mod unmodelled;
 mod values;
 
 #[cfg(test)]

@@ -59,19 +59,25 @@ fn a_list_that_changes_in_another_way_is_unknown() -> TestResult {
 }
 
 #[test]
-fn a_path_in_a_list_or_a_parameter_changes_in_place() -> TestResult {
+fn a_path_in_a_tuple_or_a_list_is_known_until_it_changes() -> TestResult {
     assert_routes(
-        "fn add(cfg: &mut web::ServiceConfig, path: &mut String) {
-            path.push_str(\"/x\");
-            cfg.route(path, web::get().to(ok));
-        }
+        "fn add(paths: &mut Vec<&'static str>) { paths.push(\"/x\"); }
         fn main() { HttpServer::new(|| App::new().configure(|cfg| {
-            add(cfg, &mut String::from(\"/a\"));
-            let mut paths = (\"/b\", 1);
-            paths.0 = \"/c\";
-            cfg.route(paths.0, web::get().to(ok));
+            let mut pair = (\"/a\", 1);
+            cfg.route(pair.0, web::get().to(ok));
+            pair.0 = \"/b\";
+            cfg.route(pair.0, web::get().to(ok));
+            let mut paths = vec![\"/c\"];
+            cfg.service(web::resource(paths.clone()).to(ok));
+            add(&mut paths);
+            cfg.service(web::resource(paths).to(ok));
         })); }",
-        ["GET <unknown> ok", "GET <unknown> ok"],
+        [
+            "GET /a ok",
+            "GET <unknown> ok",
+            "ANY /c ok",
+            "ANY <unknown> ok",
+        ],
     )
 }
 
@@ -118,8 +124,16 @@ fn a_builder_can_change_places_with_another() -> TestResult {
             let inner = std::mem::replace(&mut outer, web::scope(\"/outer\"));
             let mut all = vec![web::scope(\"/list\").route(\"/x\", web::get().to(ok))];
             let taken = std::mem::take(&mut all);
-            App::new().service(outer.service(inner)).service(all).service(taken)
+            let mut one = web::scope(\"/one\").route(\"/x\", web::get().to(ok));
+            let mut two = web::scope(\"/two\").route(\"/x\", web::get().to(ok));
+            std::mem::swap(&mut one, &mut two);
+            App::new().service(outer.service(inner)).service(all).service(taken).service(one).service(two)
         }); }",
-        ["GET /outer/inner/x ok", "GET /list/x ok"],
+        [
+            "GET /outer/inner/x ok",
+            "GET /list/x ok",
+            "GET /two/x ok",
+            "GET /one/x ok",
+        ],
     )
 }

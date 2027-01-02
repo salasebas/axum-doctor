@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use syn::ExprClosure;
@@ -61,7 +60,7 @@ pub(super) struct Group<'a> {
     pub(super) services: Ordered<Service<'a>>,
     pub(super) setup: Arguments<'a>,
     pub(super) default_services: DefaultServices,
-    pub(super) default_calls: BTreeSet<usize>,
+    pub(super) may_be_another: bool,
 }
 
 #[derive(Clone)]
@@ -83,10 +82,6 @@ pub(super) struct Arguments<'a> {
 }
 
 impl<'a> Arguments<'a> {
-    fn extends(&self, other: &Self) -> bool {
-        self.app_data.extends(&other.app_data) && self.layers.extends(&other.layers)
-    }
-
     fn join(self, other: Self) -> Self {
         Self {
             app_data: self.app_data.join(other.app_data),
@@ -119,8 +114,8 @@ impl<'a> Group<'a> {
             guards: Guards::none(),
             services: Ordered::default(),
             setup: Arguments::default(),
-            default_calls: BTreeSet::new(),
             default_services: DefaultServices::default(),
+            may_be_another: false,
         }
     }
 
@@ -130,7 +125,6 @@ impl<'a> Group<'a> {
         for default in config.default_services.iter() {
             self.default_services.set(default.clone());
         }
-        self.default_calls.extend(config.default_calls);
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -141,22 +135,12 @@ impl<'a> Group<'a> {
 
     pub(super) fn join(mut self, other: Self) -> Self {
         self.default_services.join(other.default_services);
-        self.default_calls.extend(other.default_calls);
         Self {
             guards: join_guards(&self.guards, &other.guards),
             services: self.services.join(other.services),
             setup: self.setup.join(other.setup),
+            may_be_another: self.may_be_another || other.may_be_another,
             ..self
-        }
-    }
-
-    pub(super) fn join_version(self, other: Self) -> Self {
-        if other.extends(&self) {
-            other
-        } else if self.extends(&other) {
-            self
-        } else {
-            self.join(other)
         }
     }
 
@@ -165,12 +149,6 @@ impl<'a> Group<'a> {
         self.setup.app_data.make_conditional();
         self.setup.layers.make_conditional();
         self.default_services.make_conditional();
-    }
-
-    fn extends(&self, other: &Self) -> bool {
-        self.services.extends(&other.services)
-            && self.setup.extends(&other.setup)
-            && self.default_calls.is_superset(&other.default_calls)
     }
 
     pub(super) fn into_app(self) -> App<'a> {
@@ -237,6 +215,16 @@ impl<'a> Value<'a> {
         })
     }
 
+    pub(super) fn without_type(self) -> Self {
+        match self {
+            Self::Unknown(unknown) => Self::Unknown(Unknown {
+                ty: None,
+                ..unknown
+            }),
+            value => value,
+        }
+    }
+
     pub(super) fn receiver(&self) -> Option<Receiver> {
         Some(match self {
             Self::App(_) => Receiver::App,
@@ -285,6 +273,15 @@ impl<'a> Value<'a> {
         }
     }
 
+    pub(super) fn runs_code(&self) -> bool {
+        match self {
+            Self::Closure(_) | Self::Config(_) => true,
+            Self::List(values) => values.iter().any(|(_, value)| value.runs_code()),
+            Self::OneOf(values) => values.iter().any(Self::runs_code),
+            _ => false,
+        }
+    }
+
     pub(super) fn into_success(self) -> Self {
         match self {
             Self::OneOf(values) => {
@@ -315,8 +312,8 @@ impl<'a> Value<'a> {
                 }
             }
         }
-        let holds_app = alternatives.iter().any(Self::holds_app);
-        if alternatives.len() > MAX_ALTERNATIVES && !holds_app {
+        let is_needed = |value: &Self| value.holds_app() || value.runs_code();
+        if alternatives.len() > MAX_ALTERNATIVES && !alternatives.iter().any(is_needed) {
             return Self::unknown(Cause::TooLarge);
         }
         match alternatives.pop() {
@@ -329,7 +326,7 @@ impl<'a> Value<'a> {
         }
     }
 
-    fn id(&self) -> Option<usize> {
+    pub(super) fn id(&self) -> Option<usize> {
         match self {
             Self::App(group) | Self::Scope(group) => Some(group.id),
             Self::Resource(resource) => Some(resource.id),
@@ -342,6 +339,7 @@ impl<'a> Value<'a> {
             (Self::App(left), Self::App(right)) => Self::App(left.join(right)),
             (Self::Scope(left), Self::Scope(right)) => Self::Scope(left.join(right)),
             (Self::Resource(left), Self::Resource(right)) => Self::Resource(left.join(right)),
+            (Self::List(left), Self::List(right)) => Self::List(left.join(right)),
             (left, _) => left,
         }
     }
@@ -352,6 +350,7 @@ impl<'a> Value<'a> {
                 left.cause == right.cause && has_same_origin(left, right)
             }
             (Self::Failure, Self::Failure) => true,
+            (Self::List(left), Self::List(right)) => left.is_same(right),
             (Self::Text(left), Self::Text(right)) => left == right,
             (Self::Guard(left), Self::Guard(right)) => left == right,
             (Self::Functions(left), Self::Functions(right)) => left == right,

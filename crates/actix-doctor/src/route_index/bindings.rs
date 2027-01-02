@@ -1,13 +1,12 @@
-use syn::Pat;
-
 use crate::routing::services::Cause;
 
 use super::values::{Group, Value};
 
 #[derive(Clone)]
 pub(super) struct Binding<'a> {
-    name: String,
-    value: Value<'a>,
+    pub(super) name: String,
+    pub(super) value: Value<'a>,
+    is_mutable: bool,
 }
 
 #[derive(Clone, Default)]
@@ -18,11 +17,19 @@ pub(super) struct State<'a> {
 
 impl<'a> State<'a> {
     pub(super) fn get(&self, name: &str) -> Option<&Value<'a>> {
-        find(&self.bindings, name)
+        find(&self.bindings, name).map(|binding| &binding.value)
     }
 
-    pub(super) fn bind(&mut self, name: String, value: Value<'a>) {
-        self.bindings.push(Binding { name, value });
+    pub(super) fn is_mutable(&self, name: &str) -> bool {
+        find(&self.bindings, name).is_some_and(|binding| binding.is_mutable)
+    }
+
+    pub(super) fn bind(&mut self, name: String, value: Value<'a>, is_mutable: bool) {
+        self.bindings.push(Binding {
+            name,
+            value,
+            is_mutable,
+        });
     }
 
     pub(super) fn assign(&mut self, name: &str, value: Value<'a>) {
@@ -43,47 +50,9 @@ impl<'a> State<'a> {
             .map(|binding| &mut binding.value)
     }
 
-    pub(super) fn bind_pattern(&mut self, pat: &Pat, value: Value<'a>, part: &Value<'a>) {
-        match pat {
-            Pat::Ident(pat) => {
-                if let Some((_, pat)) = &pat.subpat {
-                    self.bind_pattern(pat, part.clone(), part);
-                }
-                let value = if pat.mutability.is_some() && value.is_text() {
-                    part.clone()
-                } else {
-                    value
-                };
-                self.bind(pat.ident.to_string(), value);
-            }
-            Pat::Type(pat) => self.bind_pattern(&pat.pat, value, part),
-            Pat::Paren(pat) => self.bind_pattern(&pat.pat, value, part),
-            Pat::Reference(pat) => self.bind_pattern(&pat.pat, value, part),
-            Pat::TupleStruct(pat) if pat.elems.len() == 1 => {
-                self.bind_pattern(&pat.elems[0], value.into_success(), part);
-            }
-            Pat::Tuple(pat) => match value {
-                Value::List(values) if values.len() == pat.elems.len() => {
-                    for (pat, value) in pat.elems.iter().zip(values.into_values()) {
-                        self.bind_pattern(pat, value, part);
-                    }
-                }
-                _ => self.bind_parts(&pat.elems, part),
-            },
-            Pat::TupleStruct(pat) => self.bind_parts(&pat.elems, part),
-            Pat::Slice(pat) => self.bind_parts(&pat.elems, part),
-            Pat::Struct(pat) => {
-                self.bind_parts(pat.fields.iter().map(|field| field.pat.as_ref()), part);
-            }
-            Pat::Or(pat) => self.bind_parts(&pat.cases, part),
-            _ => {}
-        }
-    }
-
-    fn bind_parts<'p>(&mut self, pats: impl IntoIterator<Item = &'p Pat>, part: &Value<'a>) {
-        for pat in pats {
-            self.bind_pattern(pat, part.clone(), part);
-        }
+    pub(super) fn move_out(&mut self, name: &str) -> Option<Value<'a>> {
+        let variable = self.get_mut(name)?;
+        Some(std::mem::replace(variable, Value::unknown(Cause::Value)))
     }
 
     pub(super) fn bindings(&self) -> &[Binding<'a>] {
@@ -103,34 +72,49 @@ impl<'a> State<'a> {
     }
 
     fn join_two(self, other: Self) -> Self {
-        let (longer, shorter) = if self.bindings.len() >= other.bindings.len() {
-            (&self.bindings, &other.bindings)
-        } else {
-            (&other.bindings, &self.bindings)
-        };
-        let declared = longer[shorter.len()..]
-            .iter()
-            .map(|binding| Binding {
-                name: binding.name.clone(),
-                value: match find(shorter, &binding.name) {
-                    Some(value) => value.clone().join(binding.value.clone()),
-                    None => binding.value.clone(),
-                },
-            })
-            .collect::<Vec<_>>();
-        let mut bindings = self
-            .bindings
-            .into_iter()
-            .zip(other.bindings)
-            .map(|(left, right)| Binding {
-                name: left.name,
-                value: left.value.join(right.value),
-            })
-            .collect::<Vec<_>>();
-        bindings.extend(declared);
+        let (mut longer, mut shorter) = (self.bindings, other.bindings);
+        let is_swapped = longer.len() < shorter.len();
+        if is_swapped {
+            std::mem::swap(&mut longer, &mut shorter);
+        }
+        let mut declared = longer.split_off(shorter.len());
+        for binding in &mut declared {
+            let outer = shorter.iter_mut().rev();
+            let mut outer = outer.filter(|outer| outer.name == binding.name);
+            if let Some(outer) = outer.next() {
+                let value = if outer.value.holds_app() {
+                    std::mem::replace(&mut outer.value, Value::unknown(Cause::Value))
+                } else {
+                    outer.value.clone()
+                };
+                let own = std::mem::replace(&mut binding.value, Value::Failure);
+                binding.value = value.join(own);
+            }
+        }
+        if is_swapped {
+            std::mem::swap(&mut longer, &mut shorter);
+        }
+        let shared = longer.into_iter().zip(shorter);
+        let shared = shared.map(|(left, right)| left.join(right));
         Self {
-            bindings,
+            bindings: shared.chain(declared).collect(),
             configs: join_configs(self.configs, other.configs),
+        }
+    }
+
+    pub(super) fn join_shared(&mut self, other: &Self) {
+        for (variable, other) in self.bindings.iter_mut().zip(&other.bindings) {
+            *variable = variable.clone().join(other.clone());
+        }
+        self.configs = join_configs(std::mem::take(&mut self.configs), other.configs.clone());
+    }
+}
+
+impl Binding<'_> {
+    fn join(self, other: Self) -> Self {
+        Self {
+            value: self.value.join(other.value),
+            ..self
         }
     }
 }
@@ -142,14 +126,6 @@ pub(super) fn join_configs<'a>(left: Vec<Group<'a>>, right: Vec<Group<'a>>) -> V
         .collect()
 }
 
-pub(super) fn values<'s, 'a>(bindings: &'s [Binding<'a>]) -> impl Iterator<Item = &'s Value<'a>> {
-    bindings.iter().map(|binding| &binding.value)
-}
-
-fn find<'s, 'a>(bindings: &'s [Binding<'a>], name: &str) -> Option<&'s Value<'a>> {
-    bindings
-        .iter()
-        .rev()
-        .find(|binding| binding.name == name)
-        .map(|binding| &binding.value)
+fn find<'s, 'a>(bindings: &'s [Binding<'a>], name: &str) -> Option<&'s Binding<'a>> {
+    bindings.iter().rev().find(|binding| binding.name == name)
 }

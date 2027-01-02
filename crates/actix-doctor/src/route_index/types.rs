@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use syn::{Expr, GenericArgument, ImplItem, Member, PathArguments, ReturnType, Type};
-use web_doctor_core::rust_rules::is_test_only;
+use syn::{Expr, Field, GenericArgument, ImplItem, Member, PathArguments, ReturnType, Type};
+use web_doctor_core::rust_rules::{is_conditional, is_test_only};
 use web_doctor_engine::functions::Function;
 use web_doctor_engine::resolution::rooted_segments;
 
@@ -21,6 +21,7 @@ pub(super) type Constant<'a> = (ScopeId, &'a Expr);
 #[derive(Default)]
 struct Members<'a> {
     functions: HashMap<String, Vec<usize>>,
+    conditional: HashSet<usize>,
     constants: HashMap<String, Vec<Constant<'a>>>,
     traits: Vec<Rc<TypeKey>>,
 }
@@ -50,6 +51,9 @@ impl<'a> Types<'a> {
                             let name = method.sig.ident.to_string();
                             members.functions.entry(name).or_default().push(id);
                             types.owners.insert(id, Rc::clone(&owner));
+                            if is_conditional(&method.attrs) {
+                                members.conditional.insert(id);
+                            }
                         }
                     }
                     ImplItem::Const(item) if !is_test_only(&item.attrs) => {
@@ -98,14 +102,16 @@ impl<'a> Types<'a> {
         if is_trait(names, key) {
             return Vec::new();
         }
-        if let Some(functions) = members.functions.get(name) {
-            return functions.clone();
+        let mut found = members.functions.get(name).cloned().unwrap_or_default();
+        if found.iter().any(|id| !members.conditional.contains(id)) {
+            return found;
         }
         let defaults = members
             .traits
             .iter()
             .filter_map(|key| self.members.get(key)?.functions.get(name));
-        defaults.flatten().copied().collect()
+        found.extend(defaults.flatten());
+        found
     }
 
     pub(super) fn functions_of_external(&self, ty: &str, name: &str) -> Vec<usize> {
@@ -160,18 +166,16 @@ fn named_through(
         let ([name], None) = (path.as_slice(), items.next()) else {
             return None;
         };
-        let alias = names.scope(scope).items(name).find_map(|item| match item {
-            ItemKind::Alias(ty) => Some(ty),
-            _ => None,
-        });
-        return match alias {
-            Some(Type::Path(alias)) => {
+        let aliases = aliases.checked_sub(1)?;
+        let found = names.scope(scope).items(name).map(|item| match item {
+            ItemKind::Alias(Type::Path(alias)) => {
                 let path = rooted_segments(&alias.path);
-                named_through(names, scope, &path, aliases.checked_sub(1)?)
+                named_through(names, scope, &path, aliases)
             }
-            Some(_) => None,
-            None => Some(Rc::new(TypeKey::Item(scope, name.clone()))),
-        };
+            ItemKind::Alias(_) => None,
+            _ => Some(Rc::new(TypeKey::Item(scope, name.clone()))),
+        });
+        return only(found);
     }
     match meanings.names.as_slice() {
         [name] => Some(Rc::new(TypeKey::External(name.external()?.to_vec()))),
@@ -210,6 +214,26 @@ pub(super) fn written(
     }
 }
 
+pub(super) fn is_trait_object(ty: &Type) -> bool {
+    match ty {
+        Type::TraitObject(_) => true,
+        Type::Reference(ty) => is_trait_object(&ty.elem),
+        Type::Paren(ty) => is_trait_object(&ty.elem),
+        Type::Group(ty) => is_trait_object(&ty.elem),
+        Type::Path(ty) => ty
+            .path
+            .segments
+            .iter()
+            .any(|segment| match &segment.arguments {
+                PathArguments::AngleBracketed(arguments) => arguments.args.iter().any(
+                    |argument| matches!(argument, GenericArgument::Type(ty) if is_trait_object(ty)),
+                ),
+                _ => false,
+            }),
+        _ => false,
+    }
+}
+
 pub(super) fn returned<'f>(function: &'f Function<'_>) -> Option<&'f Type> {
     match &function.signature.output {
         ReturnType::Type(_, ty) => Some(ty),
@@ -217,25 +241,31 @@ pub(super) fn returned<'f>(function: &'f Function<'_>) -> Option<&'f Type> {
     }
 }
 
-pub(super) fn field<'n>(
-    names: &Names<'n>,
-    key: &TypeKey,
-    member: &Member,
-) -> Option<(ScopeId, &'n Type)> {
+pub(super) fn only<T: PartialEq>(mut found: impl Iterator<Item = Option<T>>) -> Option<T> {
+    let first = found.next()??;
+    found
+        .all(|other| other.as_ref() == Some(&first))
+        .then_some(first)
+}
+
+pub(super) fn field_type(names: &Names<'_>, key: &TypeKey, member: &Member) -> Option<Rc<TypeKey>> {
     let TypeKey::Item(scope, name) = key else {
         return None;
     };
-    names.scope(*scope).items(name).find_map(|item| {
-        let ItemKind::Struct(item) = item else {
-            return None;
-        };
-        let field = match member {
-            Member::Named(name) => item
-                .fields
-                .iter()
-                .find(|field| field.ident.as_ref() == Some(name)),
-            Member::Unnamed(index) => item.fields.iter().nth(index.index as usize),
-        };
-        Some((*scope, &field?.ty))
-    })
+    let structs = names.scope(*scope).items(name).map(|item| match item {
+        ItemKind::Struct(item) => {
+            let is_same = |(place, field): &(usize, &Field)| match member {
+                Member::Named(name) => field.ident.as_ref() == Some(name),
+                Member::Unnamed(index) => *place == index.index as usize,
+            };
+            let is_numbered = matches!(member, Member::Unnamed(_));
+            if is_numbered && item.fields.iter().any(|field| is_conditional(&field.attrs)) {
+                return None;
+            }
+            let fields = item.fields.iter().enumerate().filter(is_same);
+            only(fields.map(|(_, field)| written(names, *scope, None, &field.ty)))
+        }
+        _ => None,
+    });
+    only(structs)
 }

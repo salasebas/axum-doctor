@@ -3,7 +3,6 @@ use std::rc::Rc;
 use proc_macro2::Span;
 use syn::visit::{self, Visit};
 use syn::{Expr, ExprCall, ExprMethodCall, Path};
-use web_doctor_core::rust_rules::is_test_only_expr;
 use web_doctor_core::SourceSpan;
 use web_doctor_engine::source_index::ungrouped_expression;
 
@@ -20,6 +19,7 @@ use super::macros::{can_be_rewritten, MethodAttribute};
 use super::names::Namespace;
 use super::ordered::{Ordered, Registered};
 use super::sources::source_text;
+use super::unmodelled::{method_text, Gap};
 use super::values::{Arguments, Endpoint, Group, Value};
 
 impl<'a> Evaluator<'a> {
@@ -115,13 +115,7 @@ impl<'a> Evaluator<'a> {
             _ => (Cause::Value, None),
         };
         let unresolved = self.unresolved(cause, origin, syntax);
-        let [id, number] = [self.next_number(), self.next_number()];
-        let span = self.start(expr);
-        let path = Resolved::Known(String::new());
-        let mut app = Group::new(id, self.function, span.clone(), path, span);
-        let service = Service::Unresolved(unresolved);
-        app.services.push(number, Presence::Always, service);
-        self.record_apps(&Value::App(app));
+        self.record_hidden_app(unresolved, self.start(expr));
     }
 
     fn path_text(&mut self, argument: Option<Argument<'a>>) -> Resolved<String> {
@@ -162,16 +156,15 @@ impl<'a> Evaluator<'a> {
         &mut self,
         mut value: Value<'a>,
         effect: Effect,
+        arguments: Vec<Argument<'a>>,
         call: &'a ExprMethodCall,
     ) -> Option<Value<'a>> {
         let span = self.span(call.method.span());
-        if matches!(effect, Effect::AddData | Effect::AddLayer) {
-            self.add_to_setup(&mut value, effect, call)?;
-            return Some(value);
-        }
-        let arguments = self.arguments(&call.args)?;
         match effect {
-            Effect::Keep | Effect::AddData | Effect::AddLayer => {}
+            Effect::Keep => {}
+            Effect::AddData | Effect::AddLayer => {
+                self.add_to_setup(&mut value, effect, &arguments);
+            }
             Effect::AddRoute => self.add_route(&mut value, arguments, call),
             Effect::AddService => {
                 for argument in arguments {
@@ -196,14 +189,10 @@ impl<'a> Evaluator<'a> {
             Effect::SetDefaultService => {
                 for argument in arguments {
                     let defaults = self.default_services(&argument, &span);
-                    let number = self.next_number();
                     let known = match &mut value {
                         Value::Resource(resource) => &mut resource.default_services,
                         value => match self.group(value) {
-                            Some(group) => {
-                                group.default_calls.insert(number);
-                                &mut group.default_services
-                            }
+                            Some(group) => &mut group.default_services,
                             None => continue,
                         },
                     };
@@ -251,17 +240,6 @@ impl<'a> Evaluator<'a> {
                 if let Value::Route(route) = &mut value {
                     Rc::make_mut(route).handler = handler;
                 }
-            }
-            Effect::Map => {
-                let Some(argument) = only(arguments) else {
-                    return Some(value);
-                };
-                let builder = Argument {
-                    syntax: &call.receiver,
-                    value,
-                    presence: Presence::Always,
-                };
-                return self.call_value(argument.value, vec![builder], argument.syntax);
             }
             Effect::AddDocument => {
                 let path = one_for_each_parameter(arguments).into_iter().next();
@@ -313,7 +291,7 @@ impl<'a> Evaluator<'a> {
             let unresolved = self.unresolved(Cause::Value, None, &call.receiver);
             let unresolved = Unresolved {
                 span,
-                source: unknown_call(call),
+                source: method_text(call),
                 ..unresolved
             };
             return self.add_service(value, Service::Unresolved(unresolved), Presence::Always);
@@ -334,7 +312,13 @@ impl<'a> Evaluator<'a> {
 
     fn group<'v>(&'v mut self, value: &'v mut Value<'a>) -> Option<&'v mut Group<'a>> {
         match value {
-            Value::App(group) | Value::Scope(group) => Some(group),
+            Value::App(app) => {
+                if std::mem::take(&mut app.may_be_another) {
+                    app.make_conditional();
+                }
+                Some(app)
+            }
+            Value::Scope(scope) => Some(scope),
             Value::Config(config) => self.state.configs.get_mut(*config),
             _ => None,
         }
@@ -364,21 +348,10 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn add_to_setup(
-        &mut self,
-        value: &mut Value<'a>,
-        effect: Effect,
-        call: &'a ExprMethodCall,
-    ) -> Option<()> {
-        let is_production = |syntax: &&Expr| !is_test_only_expr(syntax);
-        let origins: Vec<_> = call
-            .args
-            .iter()
-            .filter(is_production)
-            .map(|syntax| self.origin(syntax))
-            .collect();
-        for (argument, origin) in self.arguments(&call.args)?.into_iter().zip(origins) {
+    fn add_to_setup(&mut self, value: &mut Value<'a>, effect: Effect, arguments: &[Argument<'a>]) {
+        for argument in arguments {
             let presence = argument.presence;
+            let origin = self.origin(argument.syntax);
             let expression = Expression { presence, ..origin };
             let number = self.next_number();
             let setup = match &mut *value {
@@ -401,7 +374,6 @@ impl<'a> Evaluator<'a> {
                 _ => setup.app_data.push(number, presence, expression),
             }
         }
-        Some(())
     }
 
     fn origin(&self, syntax: &'a Expr) -> Expression<'a> {
@@ -417,31 +389,6 @@ impl<'a> Evaluator<'a> {
             _ => None,
         }
         .unwrap_or_else(|| self.expression(syntax))
-    }
-
-    pub(super) fn with_unknown_call(
-        &mut self,
-        mut value: Value<'a>,
-        call: &'a ExprMethodCall,
-    ) -> Value<'a> {
-        let unresolved = Unresolved {
-            span: self.span(call.method.span()),
-            cause: Cause::UnknownMethod,
-            source: unknown_call(call),
-        };
-        match &mut value {
-            Value::Resource(_) => {
-                let entry = RouteEntry::Unresolved(unresolved);
-                self.add_route_entry(&mut value, entry, Presence::Always);
-            }
-            Value::Route(route) => {
-                let route = Rc::make_mut(route);
-                route.guards = route.guards.and(&Guards::custom());
-            }
-            Value::SwaggerUi(services) => services.push(Service::Unresolved(unresolved)),
-            value => self.add_service(value, Service::Unresolved(unresolved), Presence::Always),
-        }
-        value
     }
 
     pub(super) fn add_config(&mut self, span: Span) -> usize {
@@ -546,7 +493,7 @@ impl<'a> Evaluator<'a> {
                 vec![Service::Unresolved(unresolved)]
             }
             value => {
-                self.escape(&value, Cause::Value, syntax);
+                self.give_away(&value, Gap::at(Cause::Value, syntax));
                 vec![Service::Unresolved(self.unresolved(
                     Cause::Value,
                     None,
@@ -763,11 +710,6 @@ fn receiver_of_clone(syntax: &Expr) -> &Expr {
         Expr::MethodCall(call) if call.method == "clone" => receiver_of_clone(&call.receiver),
         syntax => syntax,
     }
-}
-
-fn unknown_call(call: &ExprMethodCall) -> String {
-    let arguments = call.args.iter().map(source_text).collect::<Vec<_>>();
-    format!(".{}({})", call.method, arguments.join(", "))
 }
 
 #[derive(Default)]

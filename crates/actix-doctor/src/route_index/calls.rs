@@ -126,7 +126,6 @@ pub(super) enum Effect {
     SetHandler,
     OrGuard,
     AndGuard,
-    Map,
     AddDocument,
     SplitApp,
     Keep,
@@ -143,7 +142,6 @@ pub(super) fn effect(receiver: Receiver, method: &str) -> Option<Effect> {
         (App | Scope | Config | Resource | Route, "app_data") => Effect::AddData,
         (App | Scope | Resource | Route, "wrap" | "wrap_fn") => Effect::AddLayer,
         (Scope | Resource | Route | Files | Service, "guard") => Effect::AddGuard,
-        (App | Scope, "map") => Effect::Map,
         (App, "openapi_service") => Effect::AddServiceFromClosure,
         (App, "split_for_parts") => Effect::SplitApp,
         (SwaggerUi, "url") => Effect::AddDocument,
@@ -161,10 +159,33 @@ pub(super) fn effect(receiver: Receiver, method: &str) -> Option<Effect> {
         | (Resource | Scope, "name")
         | (Route, "service")
         | (SwaggerUi, "config" | "oauth")
-        | (Files | Service | Guard, _)
-        | (_, "as_mut" | "as_ref" | "clone" | "expect" | "into" | "to_owned" | "unwrap") => {
-            Effect::Keep
-        }
+        | (
+            Files,
+            "default_handler"
+            | "disable_content_disposition"
+            | "files_listing_renderer"
+            | "follow_symlinks"
+            | "hidden_files_policy"
+            | "index_file"
+            | "method_guard"
+            | "mime_override"
+            | "path_filter"
+            | "prefer_utf8"
+            | "read_mode_threshold"
+            | "redirect_to_slash_directory"
+            | "show_files_listing"
+            | "try_compressed"
+            | "use_etag"
+            | "use_guards"
+            | "use_hidden_files"
+            | "use_last_modified"
+            | "with_permanent_redirect",
+        )
+        | (
+            Service,
+            "finish" | "name" | "permanent" | "see_other" | "temporary" | "to"
+            | "using_status_code",
+        ) => Effect::Keep,
         _ => return None,
     })
 }

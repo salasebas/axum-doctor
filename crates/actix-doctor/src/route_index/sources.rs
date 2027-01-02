@@ -28,6 +28,7 @@ pub(crate) struct Sources<'a> {
     types: Types<'a>,
     lists: HashMap<(&'a str, LineColumn), Vec<Expr>>,
     attributes: BTreeMap<usize, Vec<MethodAttribute>>,
+    first_at_site: Vec<usize>,
 }
 
 impl<'a> Sources<'a> {
@@ -42,6 +43,7 @@ impl<'a> Sources<'a> {
             types,
             lists: HashMap::new(),
             attributes: BTreeMap::new(),
+            first_at_site: first_at_site(&functions.functions),
         };
         let prefixes: HashMap<usize, String> = files()
             .filter(|file| sources.is_supported(&file.package))
@@ -65,6 +67,10 @@ impl<'a> Sources<'a> {
     pub(super) fn list(&self, file: &'a SourceFile, call: &Macro) -> Option<&[Expr]> {
         let key = (file.relative_path.as_str(), call.bang_token.span.start());
         self.lists.get(&key).map(Vec::as_slice)
+    }
+
+    pub(super) fn first_at_site(&self, function: usize) -> usize {
+        self.first_at_site[function]
     }
 
     pub(super) fn is_supported(&self, package: &str) -> bool {
@@ -164,8 +170,7 @@ impl<'a> Sources<'a> {
     }
 
     pub(super) fn field_type(&self, ty: &TypeKey, member: &syn::Member) -> Option<Rc<TypeKey>> {
-        let (scope, ty) = types::field(&self.names, ty, member)?;
-        types::written(&self.names, scope, None, ty)
+        types::field_type(&self.names, ty, member)
     }
 
     pub(super) fn type_of_path(&self, function: usize, path: &Path) -> Option<Rc<TypeKey>> {
@@ -181,12 +186,12 @@ impl<'a> Sources<'a> {
         };
         match item.as_slice() {
             [name] => {
-                let mut items = self.names.scope(*scope).items(name);
-                items.find_map(|item| match item {
+                let items = self.names.scope(*scope).items(name);
+                types::only(items.map(|item| match item {
                     ItemKind::Struct(_) => Some(Rc::new(TypeKey::Item(*scope, name.clone()))),
                     ItemKind::Constant { ty, .. } => types::written(&self.names, *scope, None, ty),
                     _ => None,
-                })
+                }))
             }
             [owner, _] => Some(Rc::new(TypeKey::Item(*scope, owner.clone()))),
             _ => None,
@@ -267,6 +272,31 @@ impl<'a> Sources<'a> {
         self.external(function, path, Namespace::Value, constructor)
     }
 
+    pub(super) fn possible_constructor(
+        &self,
+        function: &Function<'_>,
+        path: &Path,
+    ) -> Option<Constructor> {
+        let constructor = match rooted_segments(path).as_slice() {
+            [.., owner, name] if owner == "App" && (name == "new" || name == "default") => {
+                Constructor::App
+            }
+            [.., owner, name] if owner == "HttpServer" && name == "new" => Constructor::Server,
+            _ => return None,
+        };
+        let is_possible = self.is_supported(&function.file.package)
+            && self.meanings(function, path, Namespace::Value).is_cut_short;
+        is_possible.then_some(constructor)
+    }
+
+    pub(super) fn creates_app(&self, function: &Function<'_>, path: &Path) -> bool {
+        let constructor = self.constructor(function, path);
+        matches!(
+            constructor.or_else(|| self.possible_constructor(function, path)),
+            Some(Constructor::App | Constructor::Server)
+        )
+    }
+
     pub(super) fn mentions_actix(&self, function: &Function<'_>, ty: &Type) -> bool {
         const TYPES: [&str; 12] = [
             "App",
@@ -337,6 +367,9 @@ impl<'a> Sources<'a> {
             return Cause::UnknownMethod;
         }
         let meanings = self.meanings(function, path, Namespace::Value);
+        if meanings.is_cut_short {
+            return Cause::TooLarge;
+        }
         if meanings.may_be_generated {
             return Cause::Macro;
         }
@@ -374,6 +407,13 @@ impl<'a> Sources<'a> {
             .file
             .span_at(start.line.max(1), start.column + 1)
     }
+}
+
+fn first_at_site(functions: &[Function<'_>]) -> Vec<usize> {
+    let mut first = HashMap::new();
+    let ids = functions.iter().enumerate();
+    ids.map(|(id, function)| *first.entry(function.site()).or_insert(id))
+        .collect()
 }
 
 fn name_in_self(path: &Path) -> Option<String> {

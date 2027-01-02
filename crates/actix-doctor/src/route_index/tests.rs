@@ -1,6 +1,7 @@
 mod changes;
 mod names;
 mod presence;
+mod unmodelled;
 mod unread;
 
 use std::error::Error;
@@ -72,10 +73,19 @@ fn with_routes<F>(source: &str, check: F) -> TestResult
 where
     F: Fn(&RouteIndex<'_>, &Sources<'_>) + Sync + RefUnwindSafe + 'static,
 {
+    with_files(&[("main.rs", source)], check)
+}
+
+fn with_files<F>(files: &[(&str, &str)], check: F) -> TestResult
+where
+    F: Fn(&RouteIndex<'_>, &Sources<'_>) + Sync + RefUnwindSafe + 'static,
+{
     let directory = tempfile::tempdir()?;
     let root = Utf8PathBuf::try_from(directory.path().canonicalize()?)?;
     fs::create_dir(root.join("src"))?;
-    fs::write(root.join("src/main.rs"), format!("{PRELUDE}{source}"))?;
+    for (name, source) in files {
+        fs::write(root.join("src").join(name), format!("{PRELUDE}{source}"))?;
+    }
     let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/branches/");
     for name in ["Cargo.toml", "Cargo.lock"] {
         fs::copy(format!("{fixture}{name}"), root.join(name))?;

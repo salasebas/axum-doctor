@@ -1,5 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use camino::Utf8PathBuf;
 use proc_macro2::LineColumn;
 use syn::visit::{self, Visit};
 use syn::{Expr, ExprCall, ExprMethodCall, FnArg, Macro, Path, Stmt};
@@ -7,9 +8,8 @@ use web_doctor_engine::functions::Function;
 use web_doctor_engine::resolution::last_segment;
 use web_doctor_engine::source_index::ungrouped_expression;
 
-use crate::routing::services::{App, Presence};
+use crate::routing::services::{App, Presence, Service, Unresolved};
 
-use super::calls::Constructor;
 use super::evaluate::{creates_app, Argument, Evaluator, Outcome};
 use super::sources::Sources;
 use super::values::{Group, Value};
@@ -51,33 +51,13 @@ struct Roots<'a, 's> {
 
 impl<'a> Roots<'a, '_> {
     fn apps(&mut self) -> Vec<App<'a>> {
-        let mut apps: Vec<App<'a>> = Vec::new();
+        let mut known = KnownApps::default();
         for &creator in &self.sites.creators {
             for app in self.apps_from(creator, &mut BTreeSet::from([creator])) {
-                let app = app.into_app();
-                if !apps.iter().any(|known| self.is_same(known, &app)) {
-                    apps.push(app);
-                }
+                known.add(app.into_app(), self.sources);
             }
         }
-        apps
-    }
-
-    fn is_same(&self, left: &App<'a>, right: &App<'a>) -> bool {
-        if left.span != right.span {
-            return false;
-        }
-        let functions = &self.sources.functions.functions;
-        let mut left = left.clone();
-        let mut right = right.clone();
-        let mut ids = Vec::new();
-        left.visit_functions(&mut |id| ids.push(std::mem::take(id)));
-        let mut others = Vec::new();
-        right.visit_functions(&mut |id| others.push(std::mem::take(id)));
-        let is_same_site = |(left, right): (&usize, &usize)| {
-            left == right || functions[*left].site() == functions[*right].site()
-        };
-        ids.len() == others.len() && ids.iter().zip(&others).all(is_same_site) && left == right
+        known.apps
     }
 
     fn apps_from(&mut self, creator: usize, seen: &mut BTreeSet<usize>) -> Vec<Group<'a>> {
@@ -205,6 +185,54 @@ fn is_test(function: &Function<'_>) -> bool {
         .any(|attribute| last_segment(attribute.path()) == "test")
 }
 
+#[derive(Default)]
+struct KnownApps<'a> {
+    apps: Vec<App<'a>>,
+    of_place: HashMap<(Utf8PathBuf, usize, usize), Vec<Candidate<'a>>>,
+}
+
+struct Candidate<'a> {
+    position: usize,
+    app: App<'a>,
+    given_away: Option<Unresolved>,
+}
+
+impl<'a> KnownApps<'a> {
+    fn add(&mut self, app: App<'a>, sources: &Sources<'a>) {
+        let mut normal = app.clone();
+        normal.visit_functions(&mut |id| *id = sources.first_at_site(*id));
+        let last = normal.services.pop();
+        let given_away = match last {
+            Some(Service::Unresolved(unresolved)) => Some(unresolved),
+            last => {
+                normal.services.extend(last);
+                None
+            }
+        };
+        let place = (app.span.file.clone(), app.span.line, app.span.column);
+        let known = self.of_place.entry(place).or_default();
+        let same = known.iter_mut().find(|known| {
+            let both = known.given_away.as_ref().zip(given_away.as_ref());
+            known.app == normal && both.is_none_or(|(left, right)| left == right)
+        });
+        match same {
+            Some(same) if same.given_away.is_none() && given_away.is_some() => {
+                same.given_away = given_away;
+                self.apps[same.position] = app;
+            }
+            Some(_) => {}
+            None => {
+                known.push(Candidate {
+                    position: self.apps.len(),
+                    app: normal,
+                    given_away,
+                });
+                self.apps.push(app);
+            }
+        }
+    }
+}
+
 struct CallSites<'a> {
     creators: BTreeSet<usize>,
     callers: BTreeMap<String, Vec<(usize, Called<'a>)>>,
@@ -282,9 +310,7 @@ impl<'a> Visit<'a> for CallVisitor<'a, '_> {
     fn visit_expr_call(&mut self, call: &'a ExprCall) {
         if let Expr::Path(function) = ungrouped_expression(&call.func) {
             let path = &function.path;
-            let constructor = self.sources.constructor(self.function, path);
-            let is_app = matches!(constructor, Some(Constructor::App | Constructor::Server));
-            if is_app && self.is_production(path) {
+            if self.sources.creates_app(self.function, path) && self.is_production(path) {
                 self.sites.creators.insert(self.id);
             }
             self.sites

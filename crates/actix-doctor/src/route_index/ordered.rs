@@ -97,10 +97,9 @@ impl<T> Ordered<T> {
             .count()
     }
 
-    pub(super) fn extends(&self, other: &Self) -> bool {
-        let rest = &other.0[self.shared_with(other)..];
-        let has = |number| self.0.iter().any(|entry| entry.number == number);
-        rest.iter().all(|entry| has(entry.number))
+    pub(super) fn is_same(&self, other: &Self) -> bool {
+        let is_same = |(left, right): (&Entry<T>, &Entry<T>)| Rc::ptr_eq(&left.value, &right.value);
+        self.0.len() == other.0.len() && self.0.iter().zip(&other.0).all(is_same)
     }
 
     pub(super) fn join(mut self, other: Self) -> Self {

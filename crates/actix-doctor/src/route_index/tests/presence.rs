@@ -89,20 +89,37 @@ fn code_after_a_question_mark_may_not_run() -> TestResult {
 
 #[test]
 fn macros_that_return_end_the_function() -> TestResult {
+    for leave in [
+        "anyhow::ensure!(admin, \"not an admin\");",
+        "if !admin { anyhow::bail!(\"not an admin\"); }",
+    ] {
+        assert_routes(
+            &format!(
+                "fn register(cfg: &mut web::ServiceConfig, admin: bool) -> anyhow::Result<()> {{
+                    cfg.route(\"/first\", web::get().to(ok));
+                    {leave}
+                    cfg.route(\"/x\", web::get().to(ok));
+                    Ok(())
+                }}
+                fn main() {{ HttpServer::new(|| App::new().configure(|cfg| {{
+                    let _ = register(cfg, true);
+                    cfg.route(\"/x\", web::post().to(ok));
+                }})); }}"
+            ),
+            ["GET /first ok", "? GET /x ok", "POST /x ok"],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn code_after_bail_never_runs() -> TestResult {
     assert_routes(
-        "fn register(cfg: &mut web::ServiceConfig, admin: bool) -> anyhow::Result<()> {
-            cfg.route(\"/first\", web::get().to(ok));
-            anyhow::ensure!(admin, \"not an admin\");
-            cfg.route(\"/x\", web::get().to(ok));
-            if !admin { anyhow::bail!(\"not an admin\"); }
-            cfg.route(\"/y\", web::get().to(ok));
-            Ok(())
-        }
-        fn main() { HttpServer::new(|| App::new().configure(|cfg| {
-            let _ = register(cfg, true);
-            cfg.route(\"/x\", web::post().to(ok));
-        })); }",
-        ["GET /first ok", "? GET /x ok", "? GET /y ok", "POST /x ok"],
+        &registering(
+            "if s.admin { bail!(\"no\"); cfg.route(\"/never\", web::get().to(ok)); }
+            cfg.route(\"/x\", web::get().to(ok));",
+        ),
+        ["? GET /x ok"],
     )
 }
 

@@ -1,30 +1,85 @@
 use std::collections::BTreeSet;
 
-use proc_macro2::{TokenStream, TokenTree};
 use syn::visit::{self, Visit};
-use syn::{BinOp, Expr, ExprMethodCall, Item, Macro, PatIdent};
-use web_doctor_engine::resolution::last_segment;
+use syn::{
+    Arm, BinOp, Block, Expr, ExprAssign, ExprAsync, ExprClosure, ExprForLoop, ExprIf, ExprLet,
+    ExprMethodCall, ExprWhile, Item, Local, Macro, Pat, PatIdent,
+};
+
+use super::models::{macro_model, only_reads, MacroModel, TokenEffects};
 
 #[derive(Default)]
 pub(super) struct Changes {
     pub(super) replaced: BTreeSet<String>,
-    pub(super) called: BTreeSet<String>,
     pub(super) pushed: BTreeSet<String>,
-    declared: BTreeSet<String>,
+    pub(super) extended: BTreeSet<String>,
+    pub(super) called: BTreeSet<(String, String)>,
+    pub(super) used: BTreeSet<String>,
+    pub(super) moved: BTreeSet<String>,
+    locals: Vec<String>,
+    own: Option<String>,
 }
 
 impl Changes {
     pub(super) fn in_expression(expr: &Expr) -> Self {
         let mut changes = Self::default();
         changes.visit_expr(expr);
-        for names in [
-            &mut changes.replaced,
-            &mut changes.called,
-            &mut changes.pushed,
-        ] {
-            names.retain(|name| !changes.declared.contains(name));
-        }
         changes
+    }
+
+    pub(super) fn in_body(pat: &Pat, body: &Block) -> Self {
+        let mut changes = Self::default();
+        changes.declare(pat);
+        changes.visit_block(body);
+        changes
+    }
+
+    pub(super) fn names(&self) -> BTreeSet<&String> {
+        let called = self.called.iter().map(|(name, _)| name);
+        let changed = self.replaced.iter().chain(&self.pushed);
+        changed.chain(&self.extended).chain(called).collect()
+    }
+
+    pub(super) fn only_adds(&self, name: &String) -> bool {
+        !self.replaced.contains(name)
+            && !self.used.contains(name)
+            && !self.called.iter().any(|(called, _)| called == name)
+    }
+
+    fn outer(&self, name: Option<String>) -> Option<String> {
+        name.filter(|name| !self.locals.contains(name))
+    }
+
+    fn replace(&mut self, name: Option<String>) {
+        self.replaced.extend(self.outer(name));
+    }
+
+    fn use_variable(&mut self, name: Option<String>, is_moved: bool) {
+        let Some(name) = self.outer(name) else {
+            return;
+        };
+        if is_moved {
+            self.moved.insert(name.clone());
+        }
+        if self.own.as_ref() != Some(&name) {
+            self.used.insert(name);
+        }
+    }
+
+    fn declare(&mut self, pat: &Pat) {
+        self.locals.extend(names_of(pat));
+    }
+
+    fn match_on(&mut self, place: &Expr, pat: &Pat) {
+        if borrows_mutably(pat) {
+            self.replace(variable_of(place));
+        }
+    }
+
+    fn inside(&mut self, visit: impl FnOnce(&mut Self)) {
+        let count = self.locals.len();
+        visit(self);
+        self.locals.truncate(count);
     }
 }
 
@@ -32,37 +87,234 @@ impl<'ast> Visit<'ast> for Changes {
     fn visit_item(&mut self, _: &'ast Item) {}
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
-        let changed = match expr {
-            Expr::Assign(node) => variable_of(&node.left),
-            Expr::Binary(node) if is_assignment(&node.op) => variable_of(&node.left),
-            Expr::Reference(node) if node.mutability.is_some() => variable_of(&node.expr),
-            _ => None,
-        };
-        self.replaced.extend(changed);
+        match expr {
+            Expr::Binary(node) if is_assignment(&node.op) => self.replace(variable_of(&node.left)),
+            Expr::Reference(node) if node.mutability.is_some() => {
+                self.replace(variable_of(&node.expr));
+            }
+            Expr::Reference(node) => {
+                if let Some(name) = plain_variable(&node.expr) {
+                    return self.use_variable(Some(name), false);
+                }
+            }
+            Expr::RawAddr(node) => self.replace(variable_of(&node.expr)),
+            Expr::Path(_) => return self.use_variable(plain_variable(expr), true),
+            _ => {}
+        }
         visit::visit_expr(self, expr);
     }
 
-    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
-        if let Some(name) = variable_of(&call.receiver) {
-            if call.method == "push" {
-                self.pushed.insert(name);
-            } else if !only_reads(&call.method.to_string()) {
-                self.called.insert(name);
+    fn visit_expr_assign(&mut self, node: &'ast ExprAssign) {
+        let name = self.outer(plain_variable(&node.left));
+        match name {
+            Some(name) if !leaves(&node.right) => {
+                self.extended.insert(name.clone());
+                let outer = self.own.replace(name);
+                self.visit_expr(&node.right);
+                self.own = outer;
+            }
+            _ => {
+                self.visit_expr(&node.right);
+                for name in assigned_variables(&node.left) {
+                    self.replace(Some(name));
+                }
+                self.visit_expr(&node.left);
             }
         }
-        visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
+        let method = call.method.to_string();
+        match plain_variable(&call.receiver) {
+            Some(name) => match method.as_str() {
+                "push" => self.pushed.extend(self.outer(Some(name))),
+                "is_empty" | "len" => {}
+                method => {
+                    self.use_variable(Some(name.clone()), !super::models::borrows(method));
+                    if !only_reads(method) && self.own.as_ref() != Some(&name) {
+                        let name = self.outer(Some(name));
+                        self.called
+                            .extend(name.map(|name| (name, method.to_owned())));
+                    }
+                }
+            },
+            None => {
+                if !only_reads(&method) {
+                    self.replace(variable_of(&call.receiver));
+                }
+                self.visit_expr(&call.receiver);
+            }
+        }
+        for argument in &call.args {
+            self.visit_expr(argument);
+        }
+    }
+
+    fn visit_expr_closure(&mut self, node: &'ast ExprClosure) {
+        self.inside(|changes| {
+            for pat in &node.inputs {
+                changes.declare(pat);
+            }
+            changes.visit_expr(&node.body);
+        });
+    }
+
+    fn visit_expr_async(&mut self, node: &'ast ExprAsync) {
+        self.visit_block(&node.block);
+    }
+
+    fn visit_block(&mut self, block: &'ast Block) {
+        self.inside(|changes| visit::visit_block(changes, block));
+    }
+
+    fn visit_local(&mut self, local: &'ast Local) {
+        if let Some(init) = &local.init {
+            self.visit_expr(&init.expr);
+            self.match_on(&init.expr, &local.pat);
+            if let Some((_, otherwise)) = &init.diverge {
+                self.visit_expr(otherwise);
+            }
+        }
+        self.declare(&local.pat);
+    }
+
+    fn visit_expr_let(&mut self, node: &'ast ExprLet) {
+        self.visit_expr(&node.expr);
+        self.match_on(&node.expr, &node.pat);
+        self.declare(&node.pat);
+    }
+
+    fn visit_expr_if(&mut self, node: &'ast ExprIf) {
+        self.inside(|changes| {
+            changes.visit_expr(&node.cond);
+            changes.visit_block(&node.then_branch);
+        });
+        if let Some((_, otherwise)) = &node.else_branch {
+            self.visit_expr(otherwise);
+        }
+    }
+
+    fn visit_expr_while(&mut self, node: &'ast ExprWhile) {
+        self.inside(|changes| {
+            changes.visit_expr(&node.cond);
+            changes.visit_block(&node.body);
+        });
+    }
+
+    fn visit_expr_for_loop(&mut self, node: &'ast ExprForLoop) {
+        self.visit_expr(&node.expr);
+        self.inside(|changes| {
+            changes.match_on(&node.expr, &node.pat);
+            changes.declare(&node.pat);
+            changes.visit_block(&node.body);
+        });
+    }
+
+    fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
+        self.visit_expr(&node.expr);
+        for arm in &node.arms {
+            self.match_on(&node.expr, &arm.pat);
+            self.visit_arm(arm);
+        }
+    }
+
+    fn visit_arm(&mut self, arm: &'ast Arm) {
+        self.inside(|changes| {
+            changes.declare(&arm.pat);
+            if let Some((_, guard)) = &arm.guard {
+                changes.visit_expr(guard);
+            }
+            changes.visit_expr(&arm.body);
+        });
     }
 
     fn visit_macro(&mut self, call: &'ast Macro) {
-        if !is_reading_macro(call) {
-            self.called.extend(names_in(call.tokens.clone()));
+        let effects = TokenEffects::of(call.tokens.clone());
+        let model = macro_model(call);
+        if model != Some(MacroModel::Reads) {
+            for name in &effects.names {
+                self.use_variable(Some(name.clone()), true);
+            }
+        }
+        let changed = match model {
+            Some(MacroModel::List | MacroModel::Reads) => effects.changed,
+            _ => effects.names,
+        };
+        for name in changed {
+            self.replace(Some(name));
+        }
+    }
+}
+
+fn leaves(expr: &Expr) -> bool {
+    struct Jumps(bool);
+
+    impl<'ast> Visit<'ast> for Jumps {
+        fn visit_item(&mut self, _: &'ast Item) {}
+        fn visit_expr_closure(&mut self, _: &'ast ExprClosure) {}
+        fn visit_expr_async(&mut self, _: &'ast ExprAsync) {}
+
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            self.0 |= matches!(expr, Expr::Return(_) | Expr::Break(_) | Expr::Continue(_));
+            visit::visit_expr(self, expr);
+        }
+
+        fn visit_macro(&mut self, call: &'ast Macro) {
+            let effects = TokenEffects::of(call.tokens.clone());
+            self.0 |= macro_model(call).is_none() || effects.may_return || effects.may_break;
         }
     }
 
-    fn visit_pat_ident(&mut self, pat: &'ast PatIdent) {
-        self.declared.insert(pat.ident.to_string());
-        visit::visit_pat_ident(self, pat);
+    let mut jumps = Jumps(false);
+    jumps.visit_expr(expr);
+    jumps.0
+}
+
+fn names_of(pat: &Pat) -> Vec<String> {
+    struct Names(Vec<String>);
+
+    impl<'ast> Visit<'ast> for Names {
+        fn visit_pat_ident(&mut self, pat: &'ast PatIdent) {
+            if is_binding(pat) {
+                self.0.push(pat.ident.to_string());
+            }
+            visit::visit_pat_ident(self, pat);
+        }
+
+        fn visit_expr(&mut self, _: &'ast Expr) {}
     }
+
+    let mut names = Names(Vec::new());
+    names.visit_pat(pat);
+    names.0
+}
+
+pub(super) fn binds_names(pat: &Pat) -> bool {
+    !names_of(pat).is_empty()
+}
+
+/// A name such as `None` or `MAX` in a pattern is a constant, as Rust warns about such variables.
+pub(super) fn is_binding(pat: &PatIdent) -> bool {
+    let starts_like_a_constant = |name: String| name.starts_with(char::is_uppercase);
+    pat.by_ref.is_some()
+        || pat.mutability.is_some()
+        || pat.subpat.is_some()
+        || !starts_like_a_constant(pat.ident.to_string())
+}
+
+pub(super) fn borrows_mutably(pat: &Pat) -> bool {
+    struct Borrows(bool);
+
+    impl<'ast> Visit<'ast> for Borrows {
+        fn visit_pat_ident(&mut self, pat: &'ast PatIdent) {
+            self.0 |= pat.by_ref.is_some() && pat.mutability.is_some();
+            visit::visit_pat_ident(self, pat);
+        }
+    }
+
+    let mut borrows = Borrows(false);
+    borrows.visit_pat(pat);
+    borrows.0
 }
 
 pub(super) fn variable_of(place: &Expr) -> Option<String> {
@@ -75,6 +327,29 @@ pub(super) fn variable_of(place: &Expr) -> Option<String> {
         Expr::Reference(node) => variable_of(&node.expr),
         Expr::Unary(node) => variable_of(&node.expr),
         _ => None,
+    }
+}
+
+pub(super) fn plain_variable(place: &Expr) -> Option<String> {
+    match place {
+        Expr::Path(path) if path.qself.is_none() => path.path.get_ident().map(ToString::to_string),
+        Expr::Group(node) => plain_variable(&node.expr),
+        Expr::Paren(node) => plain_variable(&node.expr),
+        _ => None,
+    }
+}
+
+pub(super) fn assigned_variables(place: &Expr) -> Vec<String> {
+    let all =
+        |places: &mut dyn Iterator<Item = &Expr>| places.flat_map(assigned_variables).collect();
+    match place {
+        Expr::Array(node) => all(&mut node.elems.iter()),
+        Expr::Call(node) => all(&mut node.args.iter()),
+        Expr::Group(node) => assigned_variables(&node.expr),
+        Expr::Paren(node) => assigned_variables(&node.expr),
+        Expr::Struct(node) => all(&mut node.fields.iter().map(|field| &field.expr)),
+        Expr::Tuple(node) => all(&mut node.elems.iter()),
+        place => variable_of(place).into_iter().collect(),
     }
 }
 
@@ -92,81 +367,4 @@ pub(super) fn is_assignment(operator: &BinOp) -> bool {
             | BinOp::ShlAssign(_)
             | BinOp::ShrAssign(_)
     )
-}
-
-pub(super) fn only_reads(method: &str) -> bool {
-    method.starts_with("to_")
-        || method.starts_with("trim")
-        || matches!(
-            method,
-            "as_bytes"
-                | "as_ref"
-                | "as_slice"
-                | "as_str"
-                | "chars"
-                | "clone"
-                | "concat"
-                | "contains"
-                | "ends_with"
-                | "expect"
-                | "first"
-                | "get"
-                | "into"
-                | "into_iter"
-                | "is_empty"
-                | "iter"
-                | "join"
-                | "last"
-                | "len"
-                | "replace"
-                | "split"
-                | "starts_with"
-                | "strip_prefix"
-                | "strip_suffix"
-                | "unwrap"
-        )
-}
-
-pub(super) fn is_reading_macro(call: &Macro) -> bool {
-    matches!(
-        last_segment(&call.path).as_str(),
-        "assert"
-            | "assert_eq"
-            | "assert_ne"
-            | "concat"
-            | "debug"
-            | "debug_assert"
-            | "debug_assert_eq"
-            | "debug_assert_ne"
-            | "eprint"
-            | "eprintln"
-            | "error"
-            | "format"
-            | "format_args"
-            | "info"
-            | "json"
-            | "log"
-            | "matches"
-            | "print"
-            | "println"
-            | "trace"
-            | "warn"
-    )
-}
-
-pub(super) fn names_in(tokens: TokenStream) -> Vec<String> {
-    let mut names = Vec::new();
-    let mut is_borrowed = false;
-    for token in tokens {
-        let follows_borrow = std::mem::replace(
-            &mut is_borrowed,
-            matches!(&token, TokenTree::Punct(punct) if punct.as_char() == '&'),
-        );
-        match token {
-            TokenTree::Ident(name) if !follows_borrow => names.push(name.to_string()),
-            TokenTree::Group(group) => names.extend(names_in(group.stream())),
-            _ => {}
-        }
-    }
-    names
 }

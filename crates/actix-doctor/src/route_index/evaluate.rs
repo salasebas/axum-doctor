@@ -1,26 +1,30 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
 use proc_macro2::{Span, TokenStream, TokenTree};
 use syn::spanned::Spanned;
-use syn::visit::{self, Visit};
-use syn::{Expr, ExprMacro, ExprReference, Macro, Member, Pat, Path, Type, UnOp};
-use web_doctor_core::rust_rules::{is_conditional_expr, is_test_only_expr};
+use syn::{
+    Expr, ExprField, ExprMacro, ExprReference, ExprStruct, Macro, Member, Pat, Path, Type, UnOp,
+};
+use web_doctor_core::rust_rules::{
+    is_conditional, is_conditional_expr, is_test_only, is_test_only_expr,
+};
 use web_doctor_core::SourceSpan;
 use web_doctor_engine::functions::Function;
-use web_doctor_engine::resolution::last_segment;
 use web_doctor_engine::source_index::ungrouped_expression;
 
 use crate::routing::services::{Cause, Expression, Presence, Resolved, Service, Unresolved};
 
-use super::bindings::State;
-use super::calls::Constructor;
-use super::changes::{is_assignment, is_reading_macro, names_in, variable_of, Changes};
+use super::bindings::{Binding, State};
+use super::calls::effect;
+use super::changes::{assigned_variables, is_assignment, plain_variable, Changes};
 use super::flow::Exits;
+use super::models::{macro_model, runs_every_part, MacroModel, TokenEffects};
 use super::ordered::Ordered;
 use super::paths::{constant_text, text, Variables};
 use super::sources::{source_text, Sources};
-use super::types::TypeKey;
+use super::types::{is_trait_object, TypeKey};
+use super::unmodelled::{parts_that_run, Gap, Syntax};
 use super::values::{Closure, Group, Unknown, Value};
 
 #[derive(Default)]
@@ -28,6 +32,24 @@ pub(super) struct Outcome<'a> {
     pub(super) apps: BTreeMap<usize, Group<'a>>,
     pub(super) visited: BTreeSet<usize>,
     pub(super) depends_on_parameter: bool,
+}
+
+impl<'a> Outcome<'a> {
+    pub(super) fn join(&mut self, later: Self) {
+        for (_, app) in later.apps {
+            self.add_app(app);
+        }
+        self.visited.extend(later.visited);
+        self.depends_on_parameter |= later.depends_on_parameter;
+    }
+
+    fn add_app(&mut self, app: Group<'a>) {
+        let version = match self.apps.remove(&app.id) {
+            Some(known) => known.join(app),
+            None => app,
+        };
+        self.apps.insert(version.id, version);
+    }
 }
 
 pub(super) struct Evaluator<'a> {
@@ -38,6 +60,7 @@ pub(super) struct Evaluator<'a> {
     pub(super) handlers: BTreeSet<usize>,
     pub(super) calls: super::functions::Calls,
     pub(super) exits: Exits<'a>,
+    awaited: HashSet<*const Expr>,
     numbers: usize,
 }
 
@@ -58,6 +81,7 @@ impl<'a> Evaluator<'a> {
             handlers: BTreeSet::new(),
             calls: super::functions::Calls::default(),
             exits: Exits::default(),
+            awaited: HashSet::new(),
             numbers: 0,
         }
     }
@@ -133,13 +157,7 @@ impl<'a> Evaluator<'a> {
 
     pub(super) fn record_apps(&mut self, value: &Value<'a>) {
         match value {
-            Value::App(app) => {
-                let version = match self.outcome.apps.remove(&app.id) {
-                    Some(known) => known.join_version(app.clone()),
-                    None => app.clone(),
-                };
-                self.outcome.apps.insert(app.id, version);
-            }
+            Value::App(app) => self.outcome.add_app(app.clone()),
             Value::List(values) => {
                 for (_, value) in values.iter() {
                     self.record_apps(value);
@@ -161,15 +179,25 @@ impl<'a> Evaluator<'a> {
             Expr::Reference(node) => self.reference(node, expr),
             Expr::Try(node) => {
                 let value = self.evaluate(&node.expr)?;
-                self.may_return();
-                (!matches!(value, Value::Failure)).then(|| value.into_success())
+                self.may_return(Value::Failure);
+                Some(self.success(value, expr))
             }
-            Expr::Await(node) => self.evaluate(&node.base),
-            Expr::Cast(node) => self.evaluate(&node.expr),
+            Expr::Await(node) => {
+                self.awaited.insert(ungrouped_expression(&node.base));
+                self.evaluate(&node.base)
+            }
+            Expr::Cast(node) => {
+                let value = self.evaluate(&node.expr)?;
+                Some(if is_trait_object(&node.ty) {
+                    value.without_type()
+                } else {
+                    value
+                })
+            }
             Expr::Unary(node) if matches!(node.op, UnOp::Deref(_)) => self.evaluate(&node.expr),
             Expr::Async(node) => {
-                self.forget_what_a_closure_changes(expr);
-                Some(self.maybe(|evaluator| evaluator.run_async(&node.block)))
+                let captured = self.capture(expr, true);
+                Some(self.maybe(|evaluator| Some(evaluator.run_async(&node.block, captured))))
             }
             Expr::Block(node) => match &node.label {
                 Some(label) => self.labeled_block(label, &node.block),
@@ -192,17 +220,14 @@ impl<'a> Evaluator<'a> {
                 Some(owner) => Some(self.qualified_path(&owner.ty, &node.path, expr)),
             },
             Expr::Lit(_) => Some(self.text_or_unknown(expr)),
-            Expr::Closure(node) => {
-                self.forget_what_a_closure_changes(expr);
-                Some(Value::Closure(Closure {
-                    syntax: node,
-                    function: self.function,
-                    captured: Rc::from(self.state.bindings()),
-                }))
-            }
+            Expr::Closure(node) => Some(Value::Closure(Closure {
+                syntax: node,
+                function: self.function,
+                captured: Rc::from(self.capture(expr, false)),
+            })),
             Expr::Assign(node) => {
                 let value = self.evaluate(&node.right)?;
-                self.assign(&node.left, value, expr);
+                self.assign(&node.left, value, expr)?;
                 Some(Value::unknown(Cause::Value))
             }
             Expr::Return(node) => {
@@ -213,19 +238,16 @@ impl<'a> Evaluator<'a> {
             }
             Expr::Break(node) => self.break_out(node),
             Expr::Continue(node) => {
-                self.leave_to(node.label.as_ref(), None);
+                self.leave_to(node.label.as_ref(), None, true);
                 None
             }
             Expr::Let(node) => {
                 let value = self.evaluate(&node.expr)?;
-                self.state
-                    .bind_pattern(&node.pat, value, &self.unknown(Cause::Value, &node.expr));
+                let part = self.unknown(Cause::Value, &node.expr);
+                self.match_on(&node.expr, &node.pat, value, &part);
                 Some(Value::unknown(Cause::Value))
             }
-            Expr::Field(node) => {
-                let base = self.evaluate(&node.base)?;
-                Some(self.field(base, &node.member, expr))
-            }
+            Expr::Field(node) => self.field(node, expr),
             Expr::Binary(node) => {
                 self.evaluate(&node.left)?;
                 if matches!(node.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) {
@@ -234,30 +256,87 @@ impl<'a> Evaluator<'a> {
                     self.evaluate(&node.right)?;
                 }
                 if is_assignment(&node.op) {
-                    self.forget_variable_of(&node.left, Cause::Value, expr);
+                    self.may_change(&node.left, Gap::at(Cause::Value, expr));
                 }
                 Some(self.unknown(Cause::Value, expr))
             }
-            Expr::Struct(node) => {
-                self.children(expr)?;
-                let ty = self.sources.type_named(self.function, &node.path);
-                Some(self.unknown_of_type(Cause::CustomService, expr, ty))
-            }
-            _ => {
-                self.children(expr)?;
+            Expr::Struct(node) => self.structure(node, expr),
+            _ if runs_every_part(expr) => {
+                for part in parts_that_run(expr) {
+                    let value = self.borrowed(part)?;
+                    if value.runs_code() {
+                        self.give_away(&value, Gap::at(Cause::Value, part));
+                    }
+                }
                 Some(self.unknown(Cause::Value, expr))
             }
+            _ => Some(self.assume_worst(expr)),
         }
     }
 
-    fn children(&mut self, expr: &'a Expr) -> Option<()> {
-        let mut children = Children(Vec::new());
-        visit::visit_expr(&mut children, expr);
-        for child in children.0 {
-            let value = self.evaluate(child)?;
-            self.escape(&value, Cause::Value, child);
+    fn structure(&mut self, node: &'a ExprStruct, expr: &'a Expr) -> Option<Value<'a>> {
+        for field in &node.fields {
+            if is_test_only(&field.attrs) {
+                continue;
+            }
+            let value = if is_conditional(&field.attrs) {
+                self.maybe(|evaluator| evaluator.evaluate(&field.expr))
+            } else {
+                self.evaluate(&field.expr)?
+            };
+            self.give_away(&value, Gap::at(Cause::Value, &field.expr));
         }
-        Some(())
+        if let Some(rest) = &node.rest {
+            let value = self.evaluate(rest)?;
+            self.give_away(&value, Gap::at(Cause::Value, rest));
+        }
+        let ty = self.sources.type_named(self.function, &node.path);
+        Some(self.unknown_of_type(Cause::CustomService, expr, ty))
+    }
+
+    fn capture(&mut self, syntax: &'a Expr, runs_once: bool) -> Vec<Binding<'a>> {
+        let changes = Changes::in_expression(syntax);
+        let before = self.state.bindings().to_vec();
+        let mut changed: BTreeSet<&String> = changes.replaced.iter().collect();
+        changed.extend(changes.pushed.iter().chain(&changes.extended));
+        for (name, method) in &changes.called {
+            let receiver = self.state.get(name).and_then(Value::receiver);
+            let is_consumed = receiver.is_some_and(|receiver| effect(receiver, method).is_some());
+            if !is_consumed {
+                changed.insert(name);
+            }
+        }
+        for name in changed {
+            self.may_change_variable(name, Gap::at(Cause::Value, syntax));
+        }
+        let mut captured = if runs_once {
+            before
+        } else {
+            self.state.bindings().to_vec()
+        };
+        for binding in &mut captured {
+            if binding.value.holds_app() && !changes.moved.contains(&binding.name) {
+                binding.value = Value::unknown(Cause::Value);
+            }
+        }
+        for name in &changes.moved {
+            if self.state.get(name).is_some_and(Value::holds_app) {
+                self.state.move_out(name);
+            }
+        }
+        captured
+    }
+
+    pub(super) fn borrowed(&mut self, expr: &'a Expr) -> Option<Value<'a>> {
+        let variable = plain_variable(expr).and_then(|name| self.state.get(&name));
+        match variable {
+            Some(value) => Some(value.clone()),
+            None => self.evaluate(expr),
+        }
+    }
+
+    pub(super) fn is_awaited(&self, call: &'a Expr) -> bool {
+        self.awaited.contains(&std::ptr::from_ref(call))
     }
 
     pub(super) fn optional(&mut self, expr: Option<&'a Expr>) -> Option<Value<'a>> {
@@ -267,18 +346,29 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    pub(super) fn may_return(&mut self) {
+    pub(super) fn may_return(&mut self, value: Value<'a>) {
         let configs = self.state.configs.clone();
-        self.exits.returns.push((Value::Failure, configs));
+        self.exits.returns.push((value, configs));
     }
 
-    fn field(&mut self, base: Value<'a>, member: &Member, expr: &'a Expr) -> Value<'a> {
-        match (base, member) {
-            (Value::List(values), Member::Unnamed(index)) => values
-                .into_values()
-                .into_iter()
-                .nth(index.index as usize)
-                .unwrap_or_else(|| self.unknown(Cause::Value, expr)),
+    pub(super) fn success(&self, value: Value<'a>, expr: &'a Expr) -> Value<'a> {
+        match value.into_success() {
+            Value::Failure => self.unknown(Cause::Value, expr),
+            value => value,
+        }
+    }
+
+    fn field(&mut self, node: &'a ExprField, expr: &'a Expr) -> Option<Value<'a>> {
+        let base = self.borrowed(&node.base)?;
+        Some(match (base, &node.member) {
+            (Value::List(values), Member::Unnamed(index))
+                if values
+                    .iter()
+                    .all(|(presence, _)| presence == Presence::Always) =>
+            {
+                let value = values.into_values().into_iter().nth(index.index as usize);
+                value.unwrap_or_else(|| self.unknown(Cause::Value, expr))
+            }
             (Value::Unknown(base), member) => {
                 let cause = match base.cause {
                     Cause::Parameter => Cause::Parameter,
@@ -287,109 +377,73 @@ impl<'a> Evaluator<'a> {
                 let ty = base.ty.and_then(|ty| self.sources.field_type(&ty, member));
                 self.unknown_of_type(cause, expr, ty)
             }
-            _ => self.unknown(Cause::Value, expr),
-        }
+            (base, _) => {
+                self.give_away(&base, Gap::at(Cause::Value, expr));
+                self.unknown(Cause::Value, expr)
+            }
+        })
     }
 
     fn reference(&mut self, node: &'a ExprReference, expr: &'a Expr) -> Option<Value<'a>> {
-        let value = self.evaluate(&node.expr)?;
-        if node.mutability.is_some() {
-            self.forget_variable_of(&node.expr, Cause::Value, expr);
-        }
-        Some(value)
-    }
-
-    fn assign(&mut self, place: &'a Expr, value: Value<'a>, expr: &'a Expr) {
-        let mut target = ungrouped_expression(place);
-        while let Expr::Unary(node) = target {
-            target = ungrouped_expression(&node.expr);
-        }
-        let name = match target {
-            Expr::Path(target) => target.path.get_ident(),
-            _ => None,
-        };
-        let Some(name) = name.map(ToString::to_string) else {
-            self.escape(&value, Cause::Value, expr);
-            return self.forget_variable_of(place, Cause::Value, expr);
-        };
-        if let Some(old) = self.state.get(&name).filter(|old| old.holds_app()).cloned() {
-            self.record_apps(&old);
-        }
-        self.state.assign(&name, value);
-    }
-
-    pub(super) fn forget_variable_of(&mut self, place: &Expr, cause: Cause, syntax: &Expr) {
-        if let Some(name) = variable_of(place) {
-            self.forget(&name, cause, syntax);
-        }
-    }
-
-    fn forget(&mut self, name: &str, cause: Cause, syntax: &Expr) {
-        let unresolved = self.unresolved(cause, None, syntax);
-        self.forget_as(name, &unresolved);
-    }
-
-    fn forget_as(&mut self, name: &str, unresolved: &Unresolved) {
-        if let Some(value) = self.state.get(name).cloned() {
-            self.record_apps(&value);
-            let value = self.changed(value, unresolved);
-            if let Some(variable) = self.state.get_mut(name) {
-                *variable = value;
+        let value = self.borrowed(&node.expr)?;
+        let is_variable = plain_variable(&node.expr).is_some();
+        if node.mutability.is_none() {
+            if !value.holds_app() {
+                return Some(value);
             }
+            if !is_variable {
+                self.record_apps(&value);
+            }
+            return Some(self.unknown(Cause::Value, expr));
         }
+        let gap = Gap::at(Cause::Value, expr);
+        if let Value::Config(_) | Value::Closure(_) | Value::Functions(_) = value {
+            return Some(value);
+        }
+        if !is_variable {
+            self.give_away(&value, gap);
+        }
+        self.may_change(&node.expr, gap);
+        Some(match value {
+            Value::Unknown(unknown) => Value::Unknown(unknown),
+            _ => self.unknown(Cause::Value, expr),
+        })
     }
 
-    fn changed(&mut self, value: Value<'a>, unresolved: &Unresolved) -> Value<'a> {
-        match value {
-            Value::Config(_) => value,
-            Value::App(mut app) => {
-                app.make_conditional();
-                let number = self.next_number();
-                let service = Service::Unresolved(unresolved.clone());
-                app.services.push(number, Presence::Always, service);
-                Value::App(app)
+    fn assign(&mut self, place: &'a Expr, value: Value<'a>, expr: &'a Expr) -> Option<()> {
+        let place = ungrouped_expression(place);
+        match (place, value) {
+            (Expr::Infer(_), value) => self.record_apps(&value),
+            (Expr::Tuple(places), Value::List(values))
+                if values.len() == places.elems.len()
+                    && !places
+                        .elems
+                        .iter()
+                        .any(|place| matches!(place, Expr::Range(_))) =>
+            {
+                for (place, value) in places.elems.iter().zip(values.into_values()) {
+                    self.assign(place, value, expr)?;
+                }
             }
-            Value::OneOf(values) => {
-                let values = values.into_iter();
-                let changed: Vec<_> = values
-                    .map(|value| self.changed(value, unresolved))
-                    .collect();
-                Value::one_of(changed)
-            }
-            Value::Unknown(unknown) => Value::Unknown(Unknown {
-                origin: None,
-                ..unknown
-            }),
-            value if value.is_builder() => Value::one_of([value, Value::unknown(unresolved.cause)]),
-            _ => Value::unknown(unresolved.cause),
+            (place, value) => match plain_variable(place) {
+                Some(name) if self.state.get(&name).is_some() => {
+                    if let Some(old) = self.state.move_out(&name) {
+                        self.record_apps(&old);
+                    }
+                    self.state.assign(&name, value);
+                }
+                _ => {
+                    let gap = Gap::at(Cause::Value, expr);
+                    self.give_away(&value, gap);
+                    let old = self.evaluate(place)?;
+                    self.record_apps(&old);
+                    for name in assigned_variables(place) {
+                        self.lose_variable(&name, gap);
+                    }
+                }
+            },
         }
-    }
-
-    fn forget_what_a_closure_changes(&mut self, syntax: &Expr) {
-        let changes = Changes::in_expression(syntax);
-        for name in &changes.replaced {
-            self.forget(name, Cause::Value, syntax);
-        }
-        for name in changes.called.iter().chain(&changes.pushed) {
-            if matches!(
-                self.state.get(name),
-                Some(Value::List(_) | Value::Text(_) | Value::OneOf(_))
-            ) {
-                self.forget(name, Cause::Value, syntax);
-            }
-        }
-    }
-
-    pub(super) fn forget_what_a_loop_changes(&mut self, changes: &Changes, syntax: &Expr) {
-        for name in changes.replaced.iter().chain(&changes.called) {
-            let is_followed = self
-                .state
-                .get(name)
-                .is_none_or(|value| value.is_builder() || matches!(value, Value::List(_)));
-            if !is_followed {
-                self.forget(name, Cause::Value, syntax);
-            }
-        }
+        Some(())
     }
 
     fn text_or_unknown(&self, expr: &'a Expr) -> Value<'a> {
@@ -401,8 +455,12 @@ impl<'a> Evaluator<'a> {
 
     fn path(&mut self, path: &'a Path, expr: &'a Expr) -> Value<'a> {
         if let Some(name) = path.get_ident() {
-            if let Some(value) = self.state.get(&name.to_string()) {
-                return value.clone();
+            let name = name.to_string();
+            if let Some(value) = self.state.get(&name).cloned() {
+                if value.holds_app() {
+                    self.state.move_out(&name);
+                }
+                return value;
             }
             if name == "None" {
                 return Value::Failure;
@@ -440,10 +498,16 @@ impl<'a> Evaluator<'a> {
             .into_iter()
             .filter(|syntax| !is_test_only_expr(syntax))
             .map(|syntax| {
+                let is_conditional = is_conditional_expr(syntax);
+                let value = if is_conditional {
+                    self.maybe(|evaluator| evaluator.evaluate(syntax))
+                } else {
+                    self.evaluate(syntax)?
+                };
                 Some(Argument {
                     syntax,
-                    value: self.evaluate(syntax)?,
-                    presence: if is_conditional_expr(syntax) {
+                    value,
+                    presence: if is_conditional {
                         Presence::Conditional
                     } else {
                         Presence::Always
@@ -477,25 +541,34 @@ impl<'a> Evaluator<'a> {
         call: &'a Macro,
         expr: Option<&'a Expr>,
     ) -> Option<Value<'a>> {
-        let name = last_segment(&call.path);
-        match name.as_str() {
-            "services" | "vec" => {
-                let sources = self.sources;
-                if let Some(members) = sources.list(self.current().file, call) {
-                    return self.list(members);
-                }
+        let model = macro_model(call);
+        if model == Some(MacroModel::List) {
+            let sources = self.sources;
+            if let Some(members) = sources.list(self.current().file, call) {
+                return self.list(members);
             }
-            "panic" | "todo" | "unimplemented" | "unreachable" => return None,
-            _ => {}
         }
-        self.mark_macro(call);
-        match name.as_str() {
-            "bail" => {
-                self.may_return();
-                return None;
+        let gap = Gap {
+            cause: Cause::Macro,
+            syntax: Syntax::Macro(call),
+        };
+        match model {
+            Some(MacroModel::Panics) => return None,
+            None | Some(MacroModel::List) => self.assume_worst_of(call.tokens.clone(), gap),
+            Some(MacroModel::Reads | MacroModel::Returns | MacroModel::MayReturn) => {
+                self.read_tokens(call.tokens.clone(), gap);
             }
-            "ensure" => self.may_return(),
-            _ => {}
+        }
+        if creates_app(self.sources, self.current(), call) {
+            let unresolved = self.unresolved_at(gap);
+            let span = unresolved.span.clone();
+            self.record_hidden_app(unresolved, span);
+        }
+        if matches!(model, Some(MacroModel::Returns | MacroModel::MayReturn)) {
+            self.may_return(Value::Failure);
+        }
+        if model == Some(MacroModel::Returns) {
+            return None;
         }
         Some(match expr {
             Some(expr) => match text(expr, self) {
@@ -506,31 +579,32 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    fn mark_macro(&mut self, call: &'a Macro) {
-        let unresolved = Unresolved {
-            span: self.span(call.path.span()),
-            cause: Cause::Macro,
-            source: source_text(call),
-        };
-        for name in names_in(call.tokens.clone()) {
-            match self.state.get(&name) {
-                Some(Value::Config(config)) => {
-                    let config = *config;
-                    self.add_unresolved_service(config, unresolved.clone());
-                }
-                Some(_) if !is_reading_macro(call) => self.forget_as(&name, &unresolved),
-                _ => {}
+    fn read_tokens(&mut self, tokens: TokenStream, gap: Gap<'_>) {
+        let effects = TokenEffects::of(tokens);
+        if effects.may_return {
+            self.may_return(Value::unknown(gap.cause));
+        }
+        if effects.may_break {
+            self.may_break();
+        }
+        for name in &effects.names {
+            let value = self.state.get(name).filter(|value| value.runs_code());
+            if let Some(value) = value.cloned() {
+                self.give_away(&value, gap);
             }
         }
-        if creates_app(self.sources, self.current(), call) {
-            let [id, number] = [self.next_number(), self.next_number()];
-            let span = unresolved.span.clone();
-            let path = Resolved::Known(String::new());
-            let mut app = Group::new(id, self.function, span.clone(), path, span);
-            let service = Service::Unresolved(unresolved);
-            app.services.push(number, Presence::Always, service);
-            self.record_apps(&Value::App(app));
+        for name in &effects.changed {
+            self.may_change_variable(name, gap);
         }
+    }
+
+    pub(super) fn record_hidden_app(&mut self, unresolved: Unresolved, span: SourceSpan) {
+        let [id, number] = [self.next_number(), self.next_number()];
+        let path = Resolved::Known(String::new());
+        let mut app = Group::new(id, self.function, span.clone(), path, span);
+        let service = Service::Unresolved(unresolved);
+        app.services.push(number, Presence::Always, service);
+        self.record_apps(&Value::App(app));
     }
 }
 
@@ -547,21 +621,9 @@ impl Variables for Evaluator<'_> {
     }
 }
 
-struct Children<'a>(Vec<&'a Expr>);
-
-impl<'a> Visit<'a> for Children<'a> {
-    fn visit_expr(&mut self, expr: &'a Expr) {
-        self.0.push(expr);
-    }
-}
-
 pub(super) fn creates_app(sources: &Sources<'_>, function: &Function<'_>, call: &Macro) -> bool {
-    paths_in(call.tokens.clone()).iter().any(|path| {
-        matches!(
-            sources.constructor(function, path),
-            Some(Constructor::App | Constructor::Server)
-        )
-    })
+    let paths = paths_in(call.tokens.clone());
+    paths.iter().any(|path| sources.creates_app(function, path))
 }
 
 fn paths_in(tokens: TokenStream) -> Vec<Path> {
@@ -592,7 +654,7 @@ fn paths_in(tokens: TokenStream) -> Vec<Path> {
     paths
 }
 
-fn first_token(expr: &Expr) -> Span {
+pub(super) fn first_token(expr: &Expr) -> Span {
     let mut expr = expr;
     loop {
         expr = match expr {
