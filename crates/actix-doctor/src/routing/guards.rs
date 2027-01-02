@@ -93,6 +93,30 @@ impl Guards {
         }
     }
 
+    /// `guard::Any(self).or(other)`.
+    pub(crate) fn or(&self, other: &Self) -> Self {
+        if self.has_custom || other.has_custom {
+            return Self::custom();
+        }
+        Self {
+            methods: self.methods.union(&other.methods),
+            has_custom: false,
+        }
+    }
+
+    /// One name for each method, `ANY` for every method, or `NONE` when no method passes.
+    pub(crate) fn method_names(&self) -> Vec<&str> {
+        match &self.methods {
+            MethodSet::Every => vec!["ANY"],
+            MethodSet::Only(methods) if methods.is_empty() => vec!["NONE"],
+            MethodSet::Only(methods) => methods.iter().map(String::as_str).collect(),
+        }
+    }
+
+    pub(crate) fn has_custom(&self) -> bool {
+        self.has_custom
+    }
+
     pub(crate) fn methods_that_may_pass(&self) -> &MethodSet {
         &self.methods
     }
