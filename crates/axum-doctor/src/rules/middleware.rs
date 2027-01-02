@@ -1,10 +1,12 @@
 use std::collections::BTreeSet;
 
-use crate::model::{Category, Confidence, Diagnostic, Severity};
+use web_doctor_core::{Category, Confidence, Diagnostic, Severity};
+use web_doctor_engine::source_index::source_range;
+
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
 use super::cors::applied_cors_policies;
-use super::helpers::{base, location, source_file_scan_rule, source_range, RuleSpec};
+use super::helpers::{base, location, source_file_scan_rule, RuleSpec};
 
 pub(super) fn rules<'p>() -> Vec<RuleDefinition<'p>> {
     vec![

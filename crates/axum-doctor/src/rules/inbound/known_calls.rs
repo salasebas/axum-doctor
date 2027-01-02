@@ -1,6 +1,5 @@
-use syn::{Expr, Member, Path};
-
-use crate::route_index::path_segments;
+use syn::{Expr, Member};
+use web_doctor_engine::resolution::segments;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum KnownCall {
@@ -117,15 +116,4 @@ pub(super) fn describe(expr: &Expr) -> Option<String> {
         Expr::Await(expr) => describe(&expr.base),
         _ => None,
     }
-}
-
-pub(super) fn segments(path: &Path) -> Vec<String> {
-    path_segments(path).unwrap_or_default()
-}
-
-pub(super) fn last_segment(path: &Path) -> String {
-    path.segments
-        .last()
-        .map(|segment| segment.ident.to_string())
-        .unwrap_or_default()
 }

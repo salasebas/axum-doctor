@@ -10,26 +10,28 @@ use syn::{
 use web_doctor_core::rust_rules::{
     is_conditional, is_conditional_expr, is_conditional_statement, is_test_only,
 };
+use web_doctor_core::Diagnostic;
+use web_doctor_engine::exits::may_leave;
+use web_doctor_engine::model::SourceFile;
+use web_doctor_engine::source_index::ungrouped_expression;
 
-use crate::model::{Diagnostic, SourceFile};
 use crate::rule::{RuleContext, RuleMetadata};
-use crate::source_index::ungrouped_expression;
 
-use super::exits::may_leave;
-use super::helpers::{base, selected_axum_packages};
+use super::helpers::base;
+use super::AXUM;
 
 pub(super) fn check_body_in_empty_response(
     context: &RuleContext<'_, '_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
-    for package in selected_axum_packages(context.project) {
+    for package in context.project.workspace.selected_with(AXUM) {
         let files = context.project.source_index.production_files();
         for file in files.filter(|file| file.package == package.name) {
             let Some(syntax) = file.parsed() else {
                 continue;
             };
-            let handlers = file.production_functions().filter(|info| info.is_handler);
+            let handlers = context.project.handlers.in_file(file);
             let mut responses = Responses {
                 handler_ends: handlers.map(|info| info.range.end).collect(),
                 returns: Returns::default(),

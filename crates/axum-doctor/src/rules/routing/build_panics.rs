@@ -1,8 +1,9 @@
 use semver::Version;
+use web_doctor_core::Diagnostic;
 
-use crate::model::{BuildPanicCause, Diagnostic};
+use crate::routes::BuildPanicCause;
 use crate::rule::{RuleContext, RuleMetadata};
-use crate::rules::helpers::{base, package};
+use crate::rules::helpers::{axum_version, base};
 
 pub(super) fn check_router_build_panics(
     context: &RuleContext<'_, '_>,
@@ -14,9 +15,7 @@ pub(super) fn check_router_build_panics(
         .build_panics
         .iter()
         .filter_map(|panic| {
-            let version = package(context.project, &panic.package)?
-                .axum_version
-                .as_ref()?;
+            let version = axum_version(context.project, &panic.package)?;
             let (message, help) = panic_advice(&panic.cause, version)?;
             Some(
                 base(metadata)

@@ -61,8 +61,10 @@ Consider a table when comparing outcomes.
 
 1. Define metadata and the check in the owning category. Set severity and
    confidence to match the evidence and respect configuration overrides.
-   `src/rules/registry.rs` combines registries. Pipeline diagnostics need only
-   catalog metadata.
+   `src/rules/registry.rs` combines registries. For a rule that applies to every
+   framework, put the check in `rust_rules` of `web-doctor-core` and register it in
+   `src/shared_rules.rs` of
+   [web-doctor-engine](https://github.com/salasebas/web-doctor/tree/main/crates/web-doctor-engine).
 2. Add `docs/rules/<ID>.md` or record why local docs are unavailable. Update
    `expected_rule_catalog()` and `built_in_rule_modes_match_expected_ids()` in `src/rules.rs`.
 3. Choose when the rule runs. Rules run in every profile unless you call one of

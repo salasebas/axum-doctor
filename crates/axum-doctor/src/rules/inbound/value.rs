@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::LineColumn;
+use web_doctor_core::SourceSpan;
 
 use super::body::{Method, Policy};
 use super::order::{add_placements, join_branch_placements, Order, Placement};
-use crate::model::SourceSpan;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::rules) struct Route {

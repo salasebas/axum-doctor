@@ -7,37 +7,44 @@ use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{Block, Expr, ExprCall, ExprMethodCall, ExprPath, Item, ItemFn, Pat, Path, Stmt};
 use web_doctor_core::rust_rules::is_conditional_statement;
-
-use crate::config::DoctorConfig;
-use crate::model::{
-    Confidence, HttpMethod, RouteInfo, SourceFile, SourceSpan, UnresolvedRouteReferenceKind,
+use web_doctor_core::{Confidence, SourceSpan};
+use web_doctor_engine::config::DetectConfig;
+use web_doctor_engine::model::{HttpMethod, SourceFile};
+use web_doctor_engine::resolution::{
+    path_segments, rooted_segments, FunctionReference, FunctionSymbolIndex, FunctionSymbolKey,
+    Scope,
 };
-use crate::source_index::{function_start, production_args};
+use web_doctor_engine::source_index::{call_span, function_start, production_args};
 
+use crate::routes::UnresolvedRouteReferenceKind;
+
+use super::auth_extractors::AuthExtractors;
 use super::bindings::{binding_uses, BindingFlow, UnfollowedCode};
 use super::blocks::{BlockRole, RouterBinding, RouterBlock};
-use super::materialize::TopologyMaterializer;
+use super::materialize::{merge_file_views, TopologyMaterializer};
 use super::model::{
-    CloneSource, ExtractedTopology, FallbackCall, FileId, FunctionSymbolKey, HandlerReference,
-    LayerCall, MergeCall, MethodRouterCall, NestCall, RouteCall, RouterCall, RouterOperation,
-    RouterReference, RouterSummary, Scope, ServiceCall, StateCall, UnresolvedCall,
+    CloneSource, ExtractedTopology, FallbackCall, FileId, LayerCall, MergeCall, MethodRouterCall,
+    NestCall, RouteCall, RouterCall, RouterOperation, RouterReference, RouterSummary, ServiceCall,
+    StateCall, UnresolvedCall,
 };
 use super::paths::{
     auth_markers, expr_path_ident, expr_reference, is_router_constructor, method_router_calls,
-    method_span, path_segments, registers_routes_macro, rooted_segments, route_path_literal,
-    router_binding, router_id, span_start,
+    method_span, registers_routes_macro, route_path_literal, router_binding, router_id, span_start,
 };
-use super::symbols::FunctionSymbolIndex;
+use super::serve_calls::serve_calls;
 
 pub(super) fn extract_topology(
     files: &[&SourceFile],
-    config: &DoctorConfig,
+    config: &DetectConfig,
     symbols: &FunctionSymbolIndex,
+    auth_extractors: &AuthExtractors,
 ) -> ExtractedTopology {
     let mut collector = RouteCollector {
         files,
         config,
         symbols,
+        auth_extractors,
+        serve_calls: files.iter().map(|file| serve_calls(file)).collect(),
         pending: BTreeMap::new(),
         router_extensions: BTreeMap::new(),
         factories: BTreeMap::new(),
@@ -65,8 +72,10 @@ struct RouterFunction<'a> {
 
 struct RouteCollector<'a> {
     files: &'a [&'a SourceFile],
-    config: &'a DoctorConfig,
+    config: &'a DetectConfig,
     symbols: &'a FunctionSymbolIndex,
+    auth_extractors: &'a AuthExtractors,
+    serve_calls: Vec<Vec<LineColumn>>,
     pending: BTreeMap<FunctionSymbolKey, RouterFunction<'a>>,
     router_extensions: BTreeMap<(FileId, Vec<String>), BTreeSet<String>>,
     factories: BTreeMap<FunctionSymbolKey, RouterSummary>,
@@ -181,7 +190,7 @@ impl<'a> RouteCollector<'a> {
     fn resolve_router(&mut self, scope: &Scope, path: &Path) -> Option<RouterSummary> {
         let key = self
             .symbols
-            .resolve_factory(scope, &rooted_segments(path))?;
+            .resolve_in_scope(scope, &rooted_segments(path))?;
         self.collect_function(&key);
         self.factories.get(&key).cloned()
     }
@@ -189,6 +198,7 @@ impl<'a> RouteCollector<'a> {
     fn into_topology(self) -> ExtractedTopology {
         let mut materializer = TopologyMaterializer {
             symbols: self.symbols,
+            auth_extractors: self.auth_extractors,
             files: self.files,
             routes: Vec::new(),
             routers: Vec::new(),
@@ -223,42 +233,11 @@ impl<'a> RouteCollector<'a> {
             routes: merge_file_views(self.files, materializer.routes),
             routers: materializer.routers,
             unresolved_references: materializer.unresolved_references,
-            handler_keys: materializer.handler_keys,
+            handlers: materializer.handler_keys.into_iter().collect(),
             registrations: materializer.registrations,
             build_panics: materializer.build_panics,
         }
     }
-}
-
-fn merge_file_views(files: &[&SourceFile], routes: Vec<(FileId, RouteInfo)>) -> Vec<RouteInfo> {
-    let mut merged = Vec::<RouteInfo>::with_capacity(routes.len());
-    let mut by_position = BTreeMap::<_, Vec<(FileId, usize)>>::new();
-    for (file, route) in routes {
-        let SourceFile {
-            package,
-            scanned_path,
-            ..
-        } = files[file.0];
-        let listed = by_position
-            .entry((package, scanned_path, route.span.line, route.span.column))
-            .or_default();
-        let repeated = listed.iter().any(|(other_file, index)| {
-            let other = &merged[*index];
-            *other_file != file
-                && route.method == other.method
-                && route.path == other.path
-                && route.handler_qualified_path == other.handler_qualified_path
-                && route.auth_markers == other.auth_markers
-                && route.confidence == other.confidence
-                && route.layers == other.layers
-                && route.state == other.state
-        });
-        if !repeated {
-            listed.push((file, merged.len()));
-            merged.push(route);
-        }
-    }
-    merged
 }
 
 enum PendingBinding {
@@ -269,7 +248,7 @@ enum PendingBinding {
 pub(super) struct FunctionRouteAnalyzer<'a, 'file> {
     pub(super) file: &'file SourceFile,
     file_id: FileId,
-    config: &'file DoctorConfig,
+    config: &'file DetectConfig,
     pub(super) scope: Scope,
     pub(super) scope_end: LineColumn,
     collector: &'a mut RouteCollector<'file>,
@@ -286,6 +265,10 @@ pub(super) struct FunctionRouteAnalyzer<'a, 'file> {
 }
 
 impl FunctionRouteAnalyzer<'_, '_> {
+    pub(super) fn is_serve_call(&self, call: &ExprCall) -> bool {
+        self.collector.serve_calls[self.file_id.0].contains(&call_span(call).start())
+    }
+
     fn analyze_body(&mut self, body: &Block) {
         self.analyze_block(body, BlockRole::FunctionBody);
         for (summary, router) in std::mem::take(&mut self.served) {
@@ -510,11 +493,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
                 return false;
             };
             let binds_here = role == BlockRole::FunctionBody
-                || self
-                    .scope
-                    .blocks
-                    .last()
-                    .is_some_and(|scope| scope.binds_value(&name));
+                || self.scope.binds_value_from(self.scope.depth() - 1, &name);
             return binds_here && self.bind_router(name, &assign.right);
         }
 
@@ -865,7 +844,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
         let span = method_span(self.file, method_call);
         let handler = production_args(&method_call.args, &self.file.test_code)
             .next()
-            .and_then(|expr| HandlerReference::from_expr(expr, &self.scope));
+            .and_then(|expr| FunctionReference::from_expr(expr, &self.scope));
         operations.push(RouterOperation::Fallback(FallbackCall { handler, span }));
     }
 
@@ -947,7 +926,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
     }
 }
 
-fn function_alias(local: &syn::Local, scope: &Scope) -> Option<(String, HandlerReference)> {
+fn function_alias(local: &syn::Local, scope: &Scope) -> Option<(String, FunctionReference)> {
     let pat = match &local.pat {
         Pat::Type(typed) => typed.pat.as_ref(),
         pat => pat,
@@ -959,7 +938,7 @@ fn function_alias(local: &syn::Local, scope: &Scope) -> Option<(String, HandlerR
     if name.mutability.is_some() || name.subpat.is_some() || init.diverge.is_some() {
         return None;
     }
-    let target = HandlerReference::from_expr(&init.expr, scope)?;
+    let target = FunctionReference::from_expr(&init.expr, scope)?;
     Some((name.ident.to_string(), target))
 }
 

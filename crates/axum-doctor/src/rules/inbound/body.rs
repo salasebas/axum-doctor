@@ -1,8 +1,7 @@
 use syn::{Expr, FnArg, GenericArgument, Pat, PathArguments, Type};
+use web_doctor_core::SourceSpan;
+use web_doctor_engine::functions::{Function, FunctionIndex};
 
-use crate::model::SourceSpan;
-
-use super::functions::{Function, FunctionIndex};
 use super::upload::{Source, Upload};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

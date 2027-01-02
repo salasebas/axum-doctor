@@ -9,15 +9,19 @@ use syn::{
     PathArguments, Type,
 };
 use web_doctor_core::rust_rules::visit_macro_arguments;
+use web_doctor_core::Diagnostic;
+use web_doctor_engine::config::DoctorConfig;
+use web_doctor_engine::identifiers::{identifiers, production_identifiers};
+use web_doctor_engine::model::{PackageInfo, SourceFile, SourceTarget};
+use web_doctor_engine::resolution::Handlers;
+use web_doctor_engine::source_index::{function_start, ungrouped_expression};
 
-use crate::config::DoctorConfig;
-use crate::identifiers::{identifiers, last_name, production_identifiers, words};
-use crate::model::{Diagnostic, PackageInfo, RouteInfo, SourceFile, SourceTarget};
+use crate::routes::RouteInfo;
 use crate::rule::{RuleContext, RuleMetadata};
-use crate::source_index::{function_start, ungrouped_expression};
 
 use super::helpers::{base, location, path_matches_public};
 use super::inbound::Application;
+use super::AXUM;
 
 const AUTH_CRATES: [&str; 10] = [
     "axum_jwt_auth",
@@ -155,7 +159,7 @@ fn may_authenticate(
     let selected = &project.workspace.selected_packages;
     let is_scanned = packages
         .iter()
-        .all(|name| selected.iter().any(|other| other == name) || !members[name].depends_on_axum);
+        .all(|name| selected.iter().any(|other| other == name) || !members[name].depends_on(AXUM));
     !is_scanned
         || served.iter().any(|route| !route.auth_markers.is_empty())
         || project
@@ -165,10 +169,10 @@ fn may_authenticate(
             .filter(|file| {
                 !matches!(file.target, SourceTarget::Binary(_)) || file.target == application.target
             })
-            .any(|file| has_authentication(file, context.config))
+            .any(|file| has_authentication(file, &project.handlers, context.config))
 }
 
-fn has_authentication(file: &SourceFile, config: &DoctorConfig) -> bool {
+fn has_authentication(file: &SourceFile, handlers: &Handlers, config: &DoctorConfig) -> bool {
     let imports_auth_crate = file
         .uses
         .iter()
@@ -189,9 +193,8 @@ fn has_authentication(file: &SourceFile, config: &DoctorConfig) -> bool {
             .chain(&config.detect.auth_middleware)
             .map(String::as_str)
             .collect(),
-        handlers: file
-            .production_functions()
-            .filter(|function| function.is_handler)
+        handlers: handlers
+            .in_file(file)
             .map(|function| function.range.start)
             .collect(),
         found: false,
@@ -416,4 +419,28 @@ fn names_credential(expr: &Expr) -> bool {
         ]
         .iter()
         .any(|credential| name.contains(credential))
+}
+
+fn last_name(path: &syn::Path) -> String {
+    path.segments
+        .last()
+        .map(|part| part.ident.unraw().to_string())
+        .unwrap_or_default()
+}
+
+fn words(name: &str) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let mut after_lowercase = false;
+    for c in name.chars() {
+        if c == '_' || (c.is_ascii_uppercase() && after_lowercase) {
+            words.push(String::new());
+        }
+        if c != '_' {
+            if let Some(word) = words.last_mut() {
+                word.push(c.to_ascii_lowercase());
+            }
+        }
+        after_lowercase = c.is_ascii_lowercase();
+    }
+    words
 }

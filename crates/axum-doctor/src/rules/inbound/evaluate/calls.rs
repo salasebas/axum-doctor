@@ -5,16 +5,17 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{Expr, ExprCall, ExprMethodCall, Token};
+use web_doctor_core::SourceSpan;
+use web_doctor_engine::functions::CallTarget;
+use web_doctor_engine::resolution::{last_segment, segments};
+use web_doctor_engine::source_index::call_span;
 
-use crate::model::SourceSpan;
 use crate::route_index::{join_paths, route_path_literal};
-use crate::source_index::call_span;
 
 use super::super::body::{Method, Policy};
 use super::super::early_response::{closure_order, function_order};
-use super::super::functions::CallTarget;
 use super::super::known_calls::{
-    describe, keeps_receiver, known_call, last_segment, registers_method, segments, KnownCall,
+    describe, keeps_receiver, known_call, registers_method, KnownCall,
 };
 use super::super::order::{may_set_cors, MethodFallback, Order, Placement, TIMEOUT};
 use super::super::served::ServeCall;

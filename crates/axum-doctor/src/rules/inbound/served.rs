@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::model::{SourceSpan, SourceTarget, WorkspaceInfo};
+use web_doctor_core::SourceSpan;
+use web_doctor_engine::functions::FunctionIndex;
+use web_doctor_engine::model::{SourceTarget, WorkspaceInfo};
 
-use super::functions::FunctionIndex;
 use super::outside_binaries::outside_binaries;
 use super::value::{join_routes, Join, Service};
 

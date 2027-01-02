@@ -4,14 +4,13 @@ use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{BinOp, Block, Expr, FnArg, Ident, Lit, Pat, Stmt};
-
-use crate::identifiers::identifiers;
-use crate::model::SourceSpan;
+use web_doctor_core::SourceSpan;
+use web_doctor_engine::functions::{production_arms, Function, FunctionIndex};
+use web_doctor_engine::identifiers::identifiers;
+use web_doctor_engine::resolution::last_segment;
+use web_doctor_engine::visit_production_code;
 
 use super::body::{extractor, is_multipart};
-use super::functions::{Function, FunctionIndex};
-use super::known_calls::last_segment;
-use super::production_code::{production_arms, visit_production_code};
 use super::upload_sizes::size_limits;
 
 const DEFAULT_BODY_LIMIT: u64 = 2 * 1024 * 1024;

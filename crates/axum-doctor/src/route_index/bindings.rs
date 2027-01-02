@@ -4,10 +4,8 @@ use std::ops::Range;
 use proc_macro2::{Ident, LineColumn};
 use syn::visit::Visit;
 use syn::{Block, Expr, ExprMethodCall, ExprPath, Item, Stmt};
-
 use web_doctor_core::rust_rules::TestCode;
-
-use crate::identifiers::identifiers;
+use web_doctor_engine::identifiers::identifiers;
 
 use super::extract::method_chain;
 use super::paths::expr_path_ident;

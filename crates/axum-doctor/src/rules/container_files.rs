@@ -2,8 +2,7 @@ use std::fs;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use ignore::WalkBuilder;
-
-use crate::source_index::with_forward_slashes;
+use web_doctor_engine::source_index::with_forward_slashes;
 
 const MAX_DEPTH: usize = 8;
 const MAX_FILE_BYTES: u64 = 512 * 1024;

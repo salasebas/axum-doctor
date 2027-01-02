@@ -1,17 +1,16 @@
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 use proc_macro2::LineColumn;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, ExprCall, ExprMethodCall, Item, Local, Pat, Stmt};
 use web_doctor_core::rust_rules::{is_test_only, is_test_only_expr, visit_macro_arguments};
-
-use crate::source_index::{call_span, production_args};
+use web_doctor_engine::resolution::pattern_names;
+use web_doctor_engine::source_index::production_args;
 
 use super::bindings::{bindings_used_by, BindingFlow};
 use super::extract::{method_chain, ok_argument, FunctionRouteAnalyzer};
-use super::model::{BlockScope, RouterSummary};
+use super::model::RouterSummary;
 use super::paths::expr_path_ident;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,7 +46,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
             role,
             routers: BTreeMap::new(),
             value: None,
-            scope_depth: self.scope.blocks.len(),
+            scope_depth: self.scope.depth(),
             end,
         });
         for statement in &block.stmts {
@@ -77,9 +76,9 @@ impl FunctionRouteAnalyzer<'_, '_> {
         if self.file.test_code.contains(start) || !self.analyzed_blocks.insert(start.start()) {
             return None;
         }
-        self.scope.add_bindings(self.file, block);
+        self.scope.enter_block(self.file, block);
         let value = self.analyze_block(block, role);
-        self.scope.blocks.pop();
+        self.scope.leave();
         value
     }
 
@@ -126,21 +125,19 @@ impl FunctionRouteAnalyzer<'_, '_> {
         let depth = self.blocks[..blocks]
             .iter()
             .rposition(|block| block.routers.contains_key(name))?;
-        let hidden = self.scope.blocks[self.blocks[depth].scope_depth..]
-            .iter()
-            .any(|scope| scope.binds_value(name));
+        let hidden = self
+            .scope
+            .binds_value_from(self.blocks[depth].scope_depth, name);
         (!hidden).then_some(depth)
     }
 
     pub(super) fn bind_pattern(&mut self, pat: &Pat, visible_from: LineColumn) {
-        let mut names = BlockScope::default();
-        names.visit_pat(pat);
         let current = self.blocks.len() - 1;
-        let in_block_scope = self.scope.blocks.len() == self.blocks[current].scope_depth;
+        let in_block_scope = self.scope.depth() == self.blocks[current].scope_depth;
         let outer_blocks = if in_block_scope { current } else { current + 1 };
-        for name in names.variables.keys() {
-            if let Some(depth) = self.router_block(name, outer_blocks) {
-                if let Some(router) = self.blocks[depth].routers.get_mut(name) {
+        for name in pattern_names(pat) {
+            if let Some(depth) = self.router_block(&name, outer_blocks) {
+                if let Some(router) = self.blocks[depth].routers.get_mut(&name) {
                     router.flow.hide(pat.span().start()..pat.span().end());
                     router.flow.hide(visible_from..self.scope_end);
                 }
@@ -187,9 +184,9 @@ impl FunctionRouteAnalyzer<'_, '_> {
 
     fn in_scope(&mut self, end: LineColumn, visit: impl FnOnce(&mut Self)) {
         let outer_end = std::mem::replace(&mut self.scope_end, end);
-        self.scope.blocks.push(Rc::new(BlockScope::default()));
+        self.scope.enter();
         visit(self);
-        self.scope.blocks.pop();
+        self.scope.leave();
         self.scope_end = outer_end;
     }
 
@@ -275,13 +272,7 @@ impl<'ast> Visit<'ast> for FunctionRouteAnalyzer<'_, '_> {
     }
 
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
-        let start = call_span(call).start();
-        if self
-            .file
-            .serve_calls
-            .iter()
-            .any(|serve| serve.start() == start)
-        {
+        if self.is_serve_call(call) {
             if let Some(router) = production_args(&call.args, &self.file.test_code).nth(1) {
                 self.follow_served_router(router);
             }

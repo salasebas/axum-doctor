@@ -916,12 +916,11 @@ fn ast_route_extraction_resolves_handlers_and_ignores_text(
         .source_index
         .files
         .iter()
-        .flat_map(|file| &file.functions)
+        .flat_map(|file| snapshot.handlers.in_file(file))
         .filter(|function| function.name == "shared")
-        .map(|function| (function.module_path.join("::"), function.is_handler))
+        .map(|function| function.module_path.join("::"))
         .collect::<Vec<_>>();
-    assert!(shared_handlers.contains(&(String::from("duplicate_a"), false)));
-    assert!(shared_handlers.contains(&(String::from("duplicate_b"), true)));
+    assert_eq!(shared_handlers, ["duplicate_b"]);
 
     let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
         .arg("inspect")
@@ -1023,16 +1022,15 @@ fn module_index_resolves_imports_reexports_and_duplicate_handlers(
                 .eq(["crate", "api", "list_users"])
     }));
 
-    let handler_flags = snapshot
+    let list_handlers = snapshot
         .source_index
         .files
         .iter()
-        .flat_map(|file| &file.functions)
+        .flat_map(|file| snapshot.handlers.in_file(file))
         .filter(|function| function.name == "list")
-        .map(|function| (function.module_path.join("::"), function.is_handler))
+        .map(|function| function.module_path.join("::"))
         .collect::<Vec<_>>();
-    assert!(handler_flags.contains(&(String::from("api::users"), true)));
-    assert!(handler_flags.contains(&(String::from("direct"), false)));
+    assert_eq!(list_handlers, ["api::users"]);
 
     let modules_output = std::process::Command::cargo_bin("cargo-axum-doctor")?
         .arg("inspect")
@@ -1919,7 +1917,7 @@ fn package_axum_version(
         .iter()
         .find(|package| package.name == package_name)
         .ok_or_else(|| std::io::Error::other(format!("package `{package_name}` is missing")))?;
-    Ok(package.axum_version.as_ref().map(ToString::to_string))
+    Ok(package.framework_version("axum").map(ToString::to_string))
 }
 
 #[cfg(feature = "unstable-api")]

@@ -471,6 +471,39 @@ fn inspect_partial_utoipa_routes() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[cfg(feature = "unstable-api")]
+#[test]
+fn inspect_routes_separates_targets_whose_handlers_differ_in_authentication(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    fs::create_dir(temp.path().join("src"))?;
+    for (path, text) in [
+        (
+            "Cargo.toml",
+            "[package]\nname = 'app'\nversion = '0.1.0'\nedition = '2021'\n\
+             [dependencies]\naxum = '0.8'\n[workspace]\n",
+        ),
+        (
+            "src/routes.rs",
+            "use axum::{routing::get, Router};\n\
+             pub fn app() -> Router { Router::new().route(\"/h\", get(crate::h)) }\n",
+        ),
+        ("src/lib.rs", "mod routes;\nasync fn h(user: AuthUser) {}\n"),
+        (
+            "src/main.rs",
+            "mod routes;\nasync fn h() {}\nfn main() {}\n",
+        ),
+    ] {
+        fs::write(temp.path().join(path), text)?;
+    }
+    lock_dependencies(temp.path())?;
+
+    let stdout = inspect_routes(temp.path())?;
+    let routes = stdout.lines().filter(|line| line.contains("/h")).count();
+    assert_eq!(routes, 2, "{stdout}");
+    Ok(())
+}
+
 fn inspect_routes(dir: &Path) -> Result<String, Box<dyn std::error::Error>> {
     let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
         .current_dir(dir)

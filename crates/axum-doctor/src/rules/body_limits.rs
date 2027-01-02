@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 
-use crate::model::{Category, Confidence, Diagnostic, Severity, SourceSpan};
+use web_doctor_core::{Category, Confidence, Diagnostic, DiagnosticBuilder, Severity, SourceSpan};
+
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
-use super::helpers::{base, package, source_file_scan_rule, RuleSpec};
+use super::helpers::{axum_version, base, source_file_scan_rule, RuleSpec};
 use super::inbound::{rebuilt_forms, RebuiltForm, Service};
+use super::AXUM;
 
 pub(super) fn rules<'p>() -> Vec<RuleDefinition<'p>> {
     vec![
@@ -42,7 +44,11 @@ fn axum_services<'a, 'p>(
     context: &'a RuleContext<'a, 'p>,
 ) -> impl Iterator<Item = &'a Service> + use<'a, 'p> {
     context.project.services().iter().filter(|service| {
-        package(context.project, &service.package).is_some_and(|package| package.depends_on_axum)
+        context
+            .project
+            .workspace
+            .package(&service.package)
+            .is_some_and(|package| package.depends_on(AXUM))
     })
 }
 
@@ -74,7 +80,7 @@ fn check_upload_limit(context: &RuleContext<'_, '_>, metadata: &RuleMetadata) ->
             }
         }
     }
-    for form in rebuilt_forms(context.project.functions()) {
+    for form in rebuilt_forms(context.project.analysis.functions()) {
         let RebuiltForm {
             package,
             span,
@@ -100,7 +106,7 @@ fn upload_diagnostic(
     span: &SourceSpan,
     message: String,
     limit: u64,
-) -> crate::model::DiagnosticBuilder {
+) -> DiagnosticBuilder {
     base(metadata)
         .package(package.to_owned())
         .span(span.clone())
@@ -109,8 +115,7 @@ fn upload_diagnostic(
 }
 
 fn has_default_limit(context: &RuleContext<'_, '_>, name: &str) -> bool {
-    package(context.project, name)
-        .and_then(|package| package.axum_version.as_ref())
+    axum_version(context.project, name)
         .is_some_and(|version| version.major == 0 && matches!(version.minor, 7 | 8))
 }
 

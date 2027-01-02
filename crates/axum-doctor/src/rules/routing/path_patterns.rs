@@ -1,7 +1,6 @@
-use crate::model::{PathRegistration, RegistrationTarget};
+use crate::routes::{PathRegistration, RegistrationTarget};
 use crate::rule::RuleContext;
-
-use crate::rules::helpers::{package, source_contains};
+use crate::rules::helpers::{axum_version, source_contains};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CaptureSyntax {
@@ -11,9 +10,7 @@ pub(super) enum CaptureSyntax {
 
 impl CaptureSyntax {
     pub(super) fn of(context: &RuleContext<'_, '_>, package_name: &str) -> Option<Self> {
-        let version = package(context.project, package_name)?
-            .axum_version
-            .as_ref()?;
+        let version = axum_version(context.project, package_name)?;
         match (version.major, version.minor) {
             (0, 6 | 7) if !converts_braces(context, package_name) => Some(Self::Colon),
             (0, 8) => Some(Self::Braces),

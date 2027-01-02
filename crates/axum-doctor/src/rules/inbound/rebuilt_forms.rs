@@ -5,14 +5,13 @@ use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::Expr;
-
-use crate::identifiers::identifiers;
-use crate::model::SourceSpan;
-use crate::source_index::LocalValues;
+use web_doctor_core::SourceSpan;
+use web_doctor_engine::functions::{Function, FunctionIndex};
+use web_doctor_engine::identifiers::identifiers;
+use web_doctor_engine::source_index::LocalValues;
+use web_doctor_engine::visit_production_code;
 
 use super::body::is_multipart;
-use super::functions::{Function, FunctionIndex};
-use super::production_code::visit_production_code;
 use super::upload::{Source, Upload};
 
 /// A multipart form read from a request the code built itself, which drops the configured limit.

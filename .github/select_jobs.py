@@ -17,7 +17,7 @@ JOBS = [
     "test-windows",
     "package",
 ]
-WINDOWS_CRATES = {"web-doctor", "axum-doctor", "web-doctor-core"}
+WINDOWS_CRATES = {"web-doctor", "axum-doctor", "web-doctor-core", "web-doctor-engine"}
 
 # The first matching pattern wins. `*` also matches `/`.
 # Root files that match no pattern run every job.
