@@ -24,38 +24,22 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       skip: ${{ steps.select.outputs.skip }}
+      test: ${{ steps.select.outputs.test }}
+      windows: ${{ steps.select.outputs.windows }}
     steps:
-      - if: github.event_name == 'pull_request'
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - if: github.event_name == 'pull_request'
-        id: select
-        shell: bash
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      - id: select
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          git diff --no-renames --name-only -z "$BASE...$HEAD" > "$RUNNER_TEMP/paths"
-          while IFS= read -r -d '' file; do
-            case "$file" in
-              docs/*.md|plans/*.md|LICENSE|.worktreeinclude|lefthook.yml|\
-              .github/dependabot.yml|.github/labeler.yml|\
-              benchmarks/paths.toml|benchmarks/projects.json|benchmarks/run.py) ;;
-              crates/axum-doctor/docs/*.md|crates/axum-doctor/fixtures/README.md|\
-              crates/web-doctor/README.md|crates/web-doctor-core/README.md)
-                [[ -e "$file" ]] || exit 0 ;;
-              */*) exit 0 ;;
-              *.md) ;;
-              *) exit 0 ;;
-            esac
-          done < "$RUNNER_TEMP/paths"
-          echo "skip=fmt,clippy,feature-check,msrv,test,test-windows" >> "$GITHUB_OUTPUT"
+        run: python3 .github/select_jobs.py
 
   fmt:
     needs: changes
-    if: ${{ !contains(needs.changes.outputs.skip, 'fmt') }}
+    if: ${{ !contains(fromJSON(needs.changes.outputs.skip), 'fmt') }}
     name: Format
     runs-on: ubuntu-latest
     steps:
@@ -70,7 +54,7 @@ jobs:
 
   clippy:
     needs: changes
-    if: ${{ !contains(needs.changes.outputs.skip, 'clippy') }}
+    if: ${{ !contains(fromJSON(needs.changes.outputs.skip), 'clippy') }}
     name: Clippy
     runs-on: ubuntu-latest
     steps:
@@ -88,7 +72,7 @@ jobs:
 
   feature-check:
     needs: changes
-    if: ${{ !contains(needs.changes.outputs.skip, 'feature-check') }}
+    if: ${{ !contains(fromJSON(needs.changes.outputs.skip), 'feature-check') }}
     name: Feature check
     runs-on: ubuntu-latest
     steps:
@@ -103,11 +87,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --workspace --no-default-features --locked
       - run: cargo test -p web-doctor-core --no-default-features --locked
-      - run: cargo package --workspace --no-verify --locked
 
   msrv:
     needs: changes
-    if: ${{ !contains(needs.changes.outputs.skip, 'msrv') }}
+    if: ${{ !contains(fromJSON(needs.changes.outputs.skip), 'msrv') }}
     name: MSRV 1.91
     runs-on: ubuntu-latest
     env:
@@ -127,22 +110,15 @@ jobs:
 
   test:
     needs: changes
-    if: ${{ !contains(needs.changes.outputs.skip, 'test') }}
+    if: ${{ !contains(fromJSON(needs.changes.outputs.skip), 'test') }}
     name: Test ${{ matrix.package }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: true
       matrix:
-        package:
-          - web-doctor
-          - axum-doctor
-          - web-doctor-core
-          - actix-doctor
-          - rocket-doctor
-          - warp-doctor
-          - salvo-doctor
-          - laravel-rust-doctor
-          - laravel-doctor
+        package: ${{ fromJSON(needs.changes.outputs.test) }}
+    env:
+      PACKAGE: ${{ matrix.package }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -156,17 +132,19 @@ jobs:
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: nextest
-      - run: cargo nextest run -p ${{ matrix.package }} --all-features --locked
+      - run: cargo nextest run -p "$PACKAGE" --all-features --locked
       - if: matrix.package != 'web-doctor'
-        run: cargo test -p ${{ matrix.package }} --doc --all-features --locked
-      - run: cargo test -p ${{ matrix.package }} --examples --all-features --locked
-      - run: cargo doc -p ${{ matrix.package }} --all-features --no-deps --locked
+        run: cargo test -p "$PACKAGE" --doc --all-features --locked
+      - run: cargo test -p "$PACKAGE" --examples --all-features --locked
+      - run: cargo doc -p "$PACKAGE" --all-features --no-deps --locked
 
   test-windows:
     needs: changes
-    if: ${{ !contains(needs.changes.outputs.skip, 'test-windows') }}
+    if: ${{ !contains(fromJSON(needs.changes.outputs.skip), 'test-windows') }}
     name: Test Windows
     runs-on: windows-latest
+    env:
+      PACKAGES: ${{ needs.changes.outputs.windows }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -178,7 +156,19 @@ jobs:
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: nextest
-      - run: cargo nextest run -p web-doctor -p axum-doctor -p web-doctor-core --all-features --locked
+      - shell: bash
+        run: cargo nextest run $PACKAGES --all-features --locked
+
+  package:
+    needs: changes
+    if: ${{ !contains(fromJSON(needs.changes.outputs.skip), 'package') }}
+    name: Package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - run: cargo package --workspace --no-verify --locked
 
   ci:
     name: CI
@@ -191,6 +181,7 @@ jobs:
       - msrv
       - test
       - test-windows
+      - package
     if: always()
     steps:
       - name: Check required jobs
