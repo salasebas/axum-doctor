@@ -11,6 +11,7 @@ mod identifiers;
 mod model;
 mod output;
 mod report_schema;
+mod resolution;
 mod route_index;
 mod rule;
 mod rules;

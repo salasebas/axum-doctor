@@ -1,20 +1,32 @@
-use proc_macro2::Span;
+use proc_macro2::LineColumn;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, ExprCall, Item, ItemMod, Local, Stmt};
 use web_doctor_core::rust_rules::{is_test_only_expr, visit_macro_arguments, TestCode};
 
-use super::{call_span, imports_of, ungrouped_expression, LocalValues};
-use crate::model::{SourceSpan, UseImport};
+use crate::model::{SourceFile, SourceSpan, UseImport};
+use crate::source_index::{call_span, imports_of, ungrouped_expression, LocalValues};
 
-/// Finds the production calls of `axum::serve`.
-pub(super) fn serve_calls(
+/// Finds where the production calls of `axum::serve` start.
+pub(crate) fn serve_calls(file: &SourceFile) -> Vec<LineColumn> {
+    file.parsed().map_or_else(Vec::new, |syntax| {
+        find(
+            syntax,
+            &file.text,
+            &file.module_path,
+            &file.uses,
+            &file.test_code,
+        )
+    })
+}
+
+fn find(
     syntax: &syn::File,
     text: &str,
     module_path: &[String],
     imports: &[UseImport],
     tests: &TestCode,
-) -> Vec<Span> {
+) -> Vec<LineColumn> {
     if !names_serve(text) {
         return Vec::new();
     }
@@ -45,7 +57,7 @@ struct ServeCalls<'a> {
     module_path: Vec<String>,
     local_imports: Vec<Vec<UseImport>>,
     bindings: LocalValues<()>,
-    calls: Vec<Span>,
+    calls: Vec<LineColumn>,
 }
 
 impl ServeCalls<'_> {
@@ -77,7 +89,7 @@ impl<'ast> Visit<'ast> for ServeCalls<'_> {
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
         visit::visit_expr_call(self, call);
         if is_serve_call(call, |name| self.imported(name)) {
-            self.calls.push(call_span(call));
+            self.calls.push(call_span(call).start());
         }
     }
 
@@ -163,7 +175,7 @@ mod tests {
 
     use crate::model::SourceSpan;
 
-    use super::{imports_of, names_serve, serve_calls};
+    use super::{find, imports_of, names_serve};
 
     fn serve_lines(source: &str) -> syn::Result<Vec<usize>> {
         let syntax = syn::parse_str::<syn::File>(source)?;
@@ -176,8 +188,8 @@ mod tests {
             })
             .flatten()
             .collect::<Vec<_>>();
-        let calls = serve_calls(&syntax, source, &[], &imports, &TestCode::find(&syntax));
-        Ok(calls.iter().map(|span| span.start().line).collect())
+        let calls = find(&syntax, source, &[], &imports, &TestCode::find(&syntax));
+        Ok(calls.iter().map(|start| start.line).collect())
     }
 
     #[test]

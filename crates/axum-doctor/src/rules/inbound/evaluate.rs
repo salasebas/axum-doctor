@@ -11,8 +11,10 @@ use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 use syn::{Block, Expr, FnArg, Local, Macro, Pat, Stmt, Token};
 
+use crate::resolution::last_segment;
+
 use super::functions::{Function, FunctionIndex};
-use super::known_calls::{describe, last_segment};
+use super::known_calls::describe;
 use super::production_code::{production_arms, production_statements, visit_production_code};
 use super::served::ServeCall;
 use super::value::{handed_over, Route, Service, Task, Value};

@@ -36,11 +36,7 @@ pub(crate) fn call_span(call: &syn::ExprCall) -> Span {
     start.join(call.paren_token.span.close()).unwrap_or(start)
 }
 
-pub(super) fn source_views(
-    package: &PackageInfo,
-    sources: &Sources,
-    collect_identifiers: bool,
-) -> Vec<SourceFile> {
+pub(super) fn source_views(package: &PackageInfo, sources: &Sources) -> Vec<SourceFile> {
     let mut walk = ModuleWalk::default();
     for target in &package.targets {
         walk.visit_target(package, target, sources);
@@ -58,7 +54,7 @@ pub(super) fn source_views(
             }
         });
         for (view, (target, module)) in views.into_iter().enumerate() {
-            files.push(source.view(package, path, target, module, view, collect_identifiers));
+            files.push(source.view(package, path, target, module, view));
         }
     }
     files

@@ -9,14 +9,13 @@ use syn::{Block, Expr, ImplItem, Item, ItemFn, Path, Signature, TraitItem, Type}
 use web_doctor_core::rust_rules::is_test_only;
 
 use crate::model::{ProjectSnapshot, SourceFile, SourceTarget, UseImport};
-use crate::route_index::{
-    candidate_paths, rooted_segments, rooted_target, Caller, FunctionSymbolIndex,
-    FunctionSymbolKey, ABSOLUTE,
+use crate::resolution::{
+    candidate_paths, rooted_segments, rooted_target, segments, Caller, FunctionSymbolIndex,
+    FunctionSymbolKey, Handlers, ABSOLUTE,
 };
 use crate::source_index::{function_start, imports_of};
 
 use super::exports::{module_imports, qualified, Exports};
-use super::known_calls::segments;
 use super::production_code::visit_production_code;
 
 pub(super) struct Function<'p> {
@@ -25,7 +24,6 @@ pub(super) struct Function<'p> {
     pub(super) owner: Option<String>,
     pub(super) is_trait_default: bool,
     pub(super) exported: bool,
-    is_route_handler: bool,
     pub(super) signature: &'p Signature,
     pub(super) block: &'p Block,
     pub(super) range: Range<LineColumn>,
@@ -87,7 +85,7 @@ impl<'p> FunctionIndex<'p> {
     pub(in crate::rules) fn new(project: &'p ProjectSnapshot) -> Self {
         let mut index = Self {
             functions: Vec::new(),
-            symbols: FunctionSymbolIndex::new(&project.source_index, &project.workspace, &[]),
+            symbols: FunctionSymbolIndex::new(&project.source_index, &project.workspace),
             free: BTreeMap::new(),
             methods: BTreeMap::new(),
             receivers: BTreeMap::new(),
@@ -108,21 +106,17 @@ impl<'p> FunctionIndex<'p> {
             if let Some(syntax) = file.parsed() {
                 index.add_items(&exports, file, &syntax.items, &mut file.module_path.clone());
             }
-            for function in file.production_functions().filter(|info| info.is_handler) {
-                let key = FunctionSymbolKey::new(file, function.range.start);
-                if let Some(id) = index.free.get(&key) {
-                    index.functions[*id].is_route_handler = true;
-                }
-            }
         }
         index
     }
 
-    pub(super) fn route_handlers(&self) -> impl Iterator<Item = usize> + '_ {
-        let functions = self.functions.iter().enumerate();
-        functions
-            .filter(|(_, function)| function.is_route_handler)
-            .map(|(id, _)| id)
+    pub(super) fn handlers<'a>(
+        &'a self,
+        handlers: &'a Handlers,
+    ) -> impl Iterator<Item = usize> + 'a {
+        handlers
+            .keys()
+            .filter_map(|key| self.free.get(key).copied())
     }
 
     fn add_items(
@@ -282,7 +276,6 @@ impl<'p> FunctionIndex<'p> {
             owner,
             is_trait_default: false,
             exported: false,
-            is_route_handler: false,
             signature,
             block,
             range: span.start()..span.end(),

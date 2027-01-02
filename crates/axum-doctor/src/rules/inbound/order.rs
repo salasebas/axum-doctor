@@ -1,8 +1,7 @@
 use syn::Expr;
 
 use crate::model::SourceSpan;
-
-use super::known_calls::last_segment;
+use crate::resolution::last_segment;
 
 /// Stands for the status of a deadline when the source does not show it.
 pub(super) const TIMEOUT: &str = "timeout";

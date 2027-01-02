@@ -7,11 +7,12 @@ use syn::visit::{self, Visit};
 use syn::{Block, Expr, ExprCall, ExprMethodCall, Item, Local, Pat, Stmt};
 use web_doctor_core::rust_rules::{is_test_only, is_test_only_expr, visit_macro_arguments};
 
-use crate::source_index::{call_span, production_args};
+use crate::resolution::BlockScope;
+use crate::source_index::production_args;
 
 use super::bindings::{bindings_used_by, BindingFlow};
 use super::extract::{method_chain, ok_argument, FunctionRouteAnalyzer};
-use super::model::{BlockScope, RouterSummary};
+use super::model::RouterSummary;
 use super::paths::expr_path_ident;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -275,13 +276,7 @@ impl<'ast> Visit<'ast> for FunctionRouteAnalyzer<'_, '_> {
     }
 
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
-        let start = call_span(call).start();
-        if self
-            .file
-            .serve_calls
-            .iter()
-            .any(|serve| serve.start() == start)
-        {
+        if self.is_serve_call(call) {
             if let Some(router) = production_args(&call.args, &self.file.test_code).nth(1) {
                 self.follow_served_router(router);
             }

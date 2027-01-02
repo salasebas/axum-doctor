@@ -6,10 +6,10 @@ use syn::{Expr, ExprAwait, ExprCall, ExprMethodCall, Item, ItemFn, ItemUse};
 use web_doctor_core::rust_rules::is_test_only;
 
 use crate::model::{PackageInfo, SourceSpan, UseImport, WorkspaceInfo};
+use crate::resolution::{last_segment, segments};
 use crate::source_index::imports_of;
 
 use super::functions::FunctionIndex;
-use super::known_calls::{last_segment, segments};
 use super::production_code::visit_production_code;
 
 pub(super) struct OutsideBinary<'a> {

@@ -1,7 +1,8 @@
 use syn::parse::{Parse, ParseStream};
 use syn::{Expr, Ident, Macro, Pat, Token};
 
-use super::super::known_calls::last_segment;
+use crate::resolution::last_segment;
+
 use super::super::value::Value;
 use super::{Branch, BranchBody, Evaluator, Scope};
 

@@ -9,6 +9,8 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use web_doctor_core::rust_rules::TestCode;
 
+use crate::resolution::Handlers;
+
 pub use web_doctor_core::{
     Baseline, BaselineItem, Category, Confidence, Diagnostic, DiagnosticBuilder, Evidence, FailOn,
     OutputFormat, Profile, RunStats, Severity, SourcePosition, SourceRange, SourceSpan, Summary,
@@ -190,7 +192,6 @@ pub struct SourceFile {
     pub(crate) macro_rules: Vec<(Vec<String>, String)>,
     pub(crate) real_module_path: Vec<String>,
     pub(crate) diagnostic_scopes: OnceCell<Vec<DiagnosticScope>>,
-    pub(crate) serve_calls: Vec<proc_macro2::Span>,
     pub overlay_version: Option<String>,
     pub content_hash: String,
 }
@@ -331,8 +332,6 @@ pub struct FunctionInfo {
     pub module_path: Vec<String>,
     pub is_async: bool,
     pub range: Range<LineColumn>,
-    pub is_handler: bool,
-    pub(crate) identifiers: BTreeSet<String>,
     pub(crate) visibility: Visibility,
     pub(crate) test_only: bool,
 }
@@ -652,5 +651,6 @@ pub struct ProjectSnapshot {
     pub dependencies: DependencyIndex,
     pub source_index: SourceIndex,
     pub route_index: RouteIndex,
+    pub handlers: Handlers,
     pub cache_key: ScanCacheKey,
 }

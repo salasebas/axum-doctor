@@ -1,7 +1,7 @@
 use proc_macro2::Span;
 use syn::{Expr, ExprMethodCall, Pat};
 
-use crate::route_index::path_segments;
+use crate::resolution::path_segments;
 use crate::source_index::ungrouped_expression;
 
 const VERBS: [&str; 6] = ["get", "post", "put", "patch", "delete", "head"];

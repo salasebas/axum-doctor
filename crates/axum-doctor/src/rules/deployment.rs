@@ -7,6 +7,7 @@ use crate::model::{
     Category, Confidence, Diagnostic, ProjectSnapshot, Severity, SourceSpan, SourceTarget,
     WorkspaceInfo,
 };
+use crate::route_index::serve_calls;
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
 use super::helpers::{base, package, workspace_rule, RuleSpec};
@@ -67,7 +68,7 @@ fn ships_axum_server(project: &ProjectSnapshot) -> bool {
     project
         .source_index
         .production_files()
-        .filter(|file| !file.serve_calls.is_empty())
+        .filter(|file| !serve_calls(file).is_empty())
         .any(|file| match &file.target {
             SourceTarget::Binary(root) => package(project, &file.package).is_some_and(|package| {
                 package

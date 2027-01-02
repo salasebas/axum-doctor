@@ -5,8 +5,8 @@ use camino::Utf8Path;
 
 use crate::model::{Confidence, UseImport, Visibility};
 
-use super::model::{BlockScope, LocalType};
 use super::paths::ABSOLUTE;
+use super::scope::{BlockScope, LocalType};
 use super::symbols::{FunctionSymbol, FunctionSymbolIndex, Module};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

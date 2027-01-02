@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::{
     BuildPanic, BuildPanicCause, Confidence, FallbackInfo, MergeEdge, NestedRouterEdge,
@@ -7,17 +7,21 @@ use crate::model::{
     UnresolvedRouteReferenceKind,
 };
 
+use crate::resolution::{
+    FunctionReference, FunctionResolution, FunctionSymbolIndex, FunctionSymbolKey,
+};
+
+use super::auth_extractors::AuthExtractors;
 use super::model::{
-    FileId, FunctionSymbolKey, HandlerReference, MaterializedRoute, RouteCall, RouterCall,
-    RouterOperation, RouterSummary, ServiceCall,
+    FileId, MaterializedRoute, RouteCall, RouterCall, RouterOperation, RouterSummary, ServiceCall,
 };
 use super::paths::{
     canonicalize_route, join_paths, min_confidence, push_unique_string, push_unique_strings,
 };
-use super::symbols::{FunctionSymbolIndex, HandlerResolution};
 
 pub(super) struct TopologyMaterializer<'a> {
     pub(super) symbols: &'a FunctionSymbolIndex,
+    pub(super) auth_extractors: &'a AuthExtractors,
     pub(super) files: &'a [&'a SourceFile],
     pub(super) routes: Vec<(FileId, RouteInfo)>,
     pub(super) routers: Vec<RouterTopology>,
@@ -374,7 +378,7 @@ impl TopologyMaterializer<'_> {
         for method_call in &route.methods {
             let resolution = self.resolve_handler(method_call.handler.as_ref());
             let mut auth_markers = method_call.auth_markers.clone();
-            push_unique_strings(&mut auth_markers, &resolution.auth_markers);
+            push_unique_strings(&mut auth_markers, &self.auth_extractors.of(&resolution));
 
             let route_id = format!(
                 "{}:{}:{}:{}",
@@ -407,11 +411,9 @@ impl TopologyMaterializer<'_> {
         }
     }
 
-    fn resolve_handler(&mut self, handler: Option<&HandlerReference>) -> HandlerResolution {
-        let mut resolution = self.symbols.resolve(handler);
-        if let Some(key) = resolution.key.take() {
-            self.handler_keys.insert(key);
-        }
+    fn resolve_handler(&mut self, handler: Option<&FunctionReference>) -> FunctionResolution {
+        let resolution = self.symbols.resolve(handler);
+        self.handler_keys.extend(resolution.key().cloned());
         resolution
     }
 
@@ -432,4 +434,38 @@ impl TopologyMaterializer<'_> {
             confidence: Confidence::Low,
         }
     }
+}
+
+pub(super) fn merge_file_views(
+    files: &[&SourceFile],
+    routes: Vec<(FileId, RouteInfo)>,
+) -> Vec<RouteInfo> {
+    let mut merged = Vec::<RouteInfo>::with_capacity(routes.len());
+    let mut by_position = BTreeMap::<_, Vec<(FileId, usize)>>::new();
+    for (file, route) in routes {
+        let SourceFile {
+            package,
+            scanned_path,
+            ..
+        } = files[file.0];
+        let listed = by_position
+            .entry((package, scanned_path, route.span.line, route.span.column))
+            .or_default();
+        let repeated = listed.iter().any(|(other_file, index)| {
+            let other = &merged[*index];
+            *other_file != file
+                && route.method == other.method
+                && route.path == other.path
+                && route.handler_qualified_path == other.handler_qualified_path
+                && route.auth_markers == other.auth_markers
+                && route.confidence == other.confidence
+                && route.layers == other.layers
+                && route.state == other.state
+        });
+        if !repeated {
+            listed.push((file, merged.len()));
+            merged.push(route);
+        }
+    }
+    merged
 }

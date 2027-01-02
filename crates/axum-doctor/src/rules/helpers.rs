@@ -111,9 +111,10 @@ pub(super) fn handler_body_diagnostics(
         let Some((source, syntax)) = file.parsed_source() else {
             continue;
         };
-        let handlers = file
-            .production_functions()
-            .filter(|function| function.is_handler)
+        let handlers = context
+            .project
+            .handlers
+            .in_file(file)
             .map(|function| function.range.clone())
             .collect::<Vec<_>>();
         if !handlers.is_empty() {

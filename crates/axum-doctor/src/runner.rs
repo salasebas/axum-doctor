@@ -446,9 +446,9 @@ fn scan_sources(
     include_base: IncludeBase,
     overlays: &[FileOverlay],
 ) -> DoctorResult<ProjectSnapshot> {
-    let mut source_index =
+    let source_index =
         build_source_index_with_overlays(&workspace, config, include_base, overlays)?;
-    let route_index = build_route_index(&mut source_index, &workspace, config);
+    let (route_index, handlers) = build_route_index(&source_index, &workspace, config);
     let cache_key = build_cache_key(&source_index, config, &workspace, &dependencies)?;
     Ok(ProjectSnapshot {
         workspace,
@@ -456,6 +456,7 @@ fn scan_sources(
         dependencies,
         source_index,
         route_index,
+        handlers,
         cache_key,
     })
 }

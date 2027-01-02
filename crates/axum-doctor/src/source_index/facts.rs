@@ -1,5 +1,4 @@
 use std::borrow::Cow;
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::MAIN_SEPARATOR;
 use std::rc::Rc;
@@ -10,9 +9,7 @@ use syn::visit::Visit;
 use syn::{AttrStyle, Attribute, ItemFn, UseTree};
 use web_doctor_core::rust_rules::{is_test_only, TestCode};
 
-use super::serve_calls::serve_calls;
 use crate::cache::stable_hash;
-use crate::identifiers::production_identifiers;
 use crate::model::{
     FileOverlay, FunctionInfo, ItemDeclaration, ModuleDeclaration, ModuleKind, PackageInfo,
     SourceFile, SourceSpan, SourceTarget, UseImport, Visibility,
@@ -89,25 +86,15 @@ impl ParsedSource {
         target: SourceTarget,
         module_path: Vec<String>,
         view: usize,
-        collect_identifiers: bool,
     ) -> SourceFile {
         let mut collector = SourceCollector {
-            collect_identifiers,
             test_code: &self.test_code,
             relative_path: self.relative_path.clone(),
             module_path: module_path.clone(),
             facts: SourceFacts::default(),
         };
-        let mut calls = Vec::new();
         if let Ok(file) = self.syntax.as_ref() {
             collector.visit_file(file);
-            calls = serve_calls(
-                file,
-                &self.text,
-                &module_path,
-                &collector.facts.uses,
-                &self.test_code,
-            );
         }
         let facts = collector.facts;
         SourceFile {
@@ -132,7 +119,6 @@ impl ParsedSource {
             macro_rules: facts.macro_rules,
             real_module_path: self.real_module_path.clone(),
             diagnostic_scopes: Default::default(),
-            serve_calls: calls,
             overlay_version: self.overlay_version.clone(),
             content_hash: self.content_hash.clone(),
         }
@@ -150,7 +136,6 @@ struct SourceFacts {
 }
 
 struct SourceCollector<'a> {
-    collect_identifiers: bool,
     test_code: &'a TestCode,
     relative_path: Utf8PathBuf,
     module_path: Vec<String>,
@@ -207,22 +192,11 @@ impl<'ast> Visit<'ast> for SourceCollector<'_> {
 
     fn visit_item_fn(&mut self, function: &'ast ItemFn) {
         let start = function_start(function);
-        let mut identifiers = BTreeSet::new();
-        if self.collect_identifiers {
-            identifiers = production_identifiers(&function.sig, self.test_code);
-            identifiers.extend(production_identifiers(&function.block, self.test_code));
-            for attribute in &function.attrs {
-                identifiers.extend(production_identifiers(attribute.path(), self.test_code));
-            }
-        }
-
         self.facts.functions.push(FunctionInfo {
             name: function.sig.ident.to_string(),
             module_path: self.module_path.clone(),
             is_async: function.sig.asyncness.is_some(),
             range: start.start()..function.block.brace_token.span.close().end(),
-            identifiers,
-            is_handler: false,
             visibility: Visibility::new(&function.vis, &self.module_path),
             test_only: self.test_code.contains(start),
         });

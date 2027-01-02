@@ -47,7 +47,7 @@ pub(super) fn inbound(
         .iter()
         .flat_map(|service| &service.routes)
         .filter_map(|route| route.handler)
-        .chain(index.route_handlers())
+        .chain(index.handlers(&project.handlers))
         .collect();
     let applications = served::applications(
         &project.workspace,

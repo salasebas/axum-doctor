@@ -4,7 +4,7 @@ use syn::{Item, Path, Visibility};
 use web_doctor_core::rust_rules::is_test_only;
 
 use crate::model::{SourceFile, UseImport};
-use crate::route_index::{candidate_paths, rooted_segments, rooted_target, ABSOLUTE};
+use crate::resolution::{candidate_paths, rooted_segments, rooted_target, ABSOLUTE};
 
 type Name = Vec<String>;
 

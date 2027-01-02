@@ -94,9 +94,6 @@ pub(super) fn scan_package(
             parsed.insert(path, Rc::clone(&source));
         }
     }
-    let collect_identifiers = cfg!(feature = "unstable-api") || config.rule_enabled("AXD9001");
-    index
-        .files
-        .extend(source_views(package, &parsed, collect_identifiers));
+    index.files.extend(source_views(package, &parsed));
     Ok(())
 }

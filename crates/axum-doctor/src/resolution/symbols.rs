@@ -8,17 +8,25 @@ use crate::model::{
     UseImport, Visibility, WorkspaceInfo,
 };
 
-use super::model::{FunctionSymbolKey, HandlerReference, Scope};
 use super::names::{Binding, Item, NameResolver};
 use super::paths::{candidate_paths, rooted_target, ABSOLUTE};
+use super::scope::{FunctionReference, FunctionSymbolKey, Scope};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct HandlerResolution {
-    pub(super) key: Option<FunctionSymbolKey>,
-    pub(super) name: Option<String>,
-    pub(super) qualified_path: Option<String>,
-    pub(super) confidence: Confidence,
-    pub(super) auth_markers: Vec<String>,
+pub(crate) struct FunctionResolution {
+    pub(crate) candidates: Vec<FunctionSymbolKey>,
+    pub(crate) name: Option<String>,
+    pub(crate) qualified_path: Option<String>,
+    pub(crate) confidence: Confidence,
+}
+
+impl FunctionResolution {
+    pub(crate) fn key(&self) -> Option<&FunctionSymbolKey> {
+        match self.candidates.as_slice() {
+            [key] => Some(key),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -58,11 +66,7 @@ pub(crate) struct FunctionSymbolIndex {
 }
 
 impl FunctionSymbolIndex {
-    pub(crate) fn new(
-        source_index: &SourceIndex,
-        workspace: &WorkspaceInfo,
-        auth_extractors: &[String],
-    ) -> Self {
+    pub(crate) fn new(source_index: &SourceIndex, workspace: &WorkspaceInfo) -> Self {
         let mut index = Self::default();
         for file in source_index.production_files() {
             let target = &file.target;
@@ -88,11 +92,6 @@ impl FunctionSymbolIndex {
                     .or_default()
                     .push(FunctionSymbol {
                         key: FunctionSymbolKey::new(file, function.range.start),
-                        auth_markers: auth_extractors
-                            .iter()
-                            .filter(|marker| function.identifiers.contains(*marker))
-                            .cloned()
-                            .collect(),
                         qualified_path,
                         visibility: function.visibility.clone(),
                     });
@@ -330,16 +329,16 @@ impl FunctionSymbolIndex {
         }
     }
 
-    fn handler_matches<'a>(
+    fn reference_matches<'a>(
         &'a self,
-        handler: &'a HandlerReference,
+        function: &'a FunctionReference,
     ) -> Vec<ResolvedFunctionSymbol<'a>> {
-        let Some(mut matches) = self.scoped_matches(&handler.scope, &handler.segments) else {
+        let Some(mut matches) = self.scoped_matches(&function.scope, &function.segments) else {
             return Vec::new();
         };
-        let caller = handler.scope.caller();
-        if matches.is_empty() && handler.is_bare() {
-            if let [symbol] = self.functions_named(caller.target, &handler.display_name) {
+        let caller = function.scope.caller();
+        if matches.is_empty() && function.is_bare() {
+            if let [symbol] = self.functions_named(caller.target, &function.display_name) {
                 matches.push(ResolvedFunctionSymbol {
                     symbol,
                     confidence: Confidence::Medium,
@@ -349,40 +348,29 @@ impl FunctionSymbolIndex {
         matches
     }
 
-    pub(super) fn resolve(&self, handler: Option<&HandlerReference>) -> HandlerResolution {
-        let matches = handler
-            .map(|handler| self.handler_matches(handler))
+    pub(crate) fn resolve(&self, function: Option<&FunctionReference>) -> FunctionResolution {
+        let matches = function
+            .map(|function| self.reference_matches(function))
             .unwrap_or_default();
-        let name = handler.map(|handler| handler.display_name.clone());
-        match matches.as_slice() {
-            [resolved] => HandlerResolution {
-                name,
-                key: Some(resolved.symbol.key.clone()),
-                qualified_path: Some(resolved.symbol.qualified_name()),
-                confidence: resolved.confidence,
-                auth_markers: resolved.symbol.auth_markers.clone(),
-            },
-            _ => HandlerResolution {
-                name,
-                key: None,
-                qualified_path: handler.map(|handler| handler.source_path.clone()),
-                confidence: Confidence::Low,
-                auth_markers: if matches
-                    .iter()
-                    .all(|candidate| !candidate.symbol.auth_markers.is_empty())
-                {
-                    matches
-                        .iter()
-                        .flat_map(|candidate| candidate.symbol.auth_markers.iter().cloned())
-                        .collect()
-                } else {
-                    Vec::new()
-                },
-            },
+        let (qualified_path, confidence) = match matches.as_slice() {
+            [resolved] => (Some(resolved.symbol.qualified_name()), resolved.confidence),
+            _ => (
+                function.map(|function| function.source_path.clone()),
+                Confidence::Low,
+            ),
+        };
+        FunctionResolution {
+            candidates: matches
+                .iter()
+                .map(|resolved| resolved.symbol.key.clone())
+                .collect(),
+            name: function.map(|function| function.display_name.clone()),
+            qualified_path,
+            confidence,
         }
     }
 
-    pub(super) fn resolve_factory(
+    pub(crate) fn resolve_in_scope(
         &self,
         scope: &Scope,
         segments: &[String],
@@ -520,7 +508,6 @@ struct ResolvedFunctionSymbol<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FunctionSymbol {
     pub(super) key: FunctionSymbolKey,
-    auth_markers: Vec<String>,
     qualified_path: Vec<String>,
     pub(super) visibility: Visibility,
 }

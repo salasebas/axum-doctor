@@ -29,7 +29,7 @@ pub(super) fn check_body_in_empty_response(
             let Some(syntax) = file.parsed() else {
                 continue;
             };
-            let handlers = file.production_functions().filter(|info| info.is_handler);
+            let handlers = context.project.handlers.in_file(file);
             let mut responses = Responses {
                 handler_ends: handlers.map(|info| info.range.end).collect(),
                 returns: Returns::default(),

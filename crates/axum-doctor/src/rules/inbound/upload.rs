@@ -7,10 +7,10 @@ use syn::{BinOp, Block, Expr, FnArg, Ident, Lit, Pat, Stmt};
 
 use crate::identifiers::identifiers;
 use crate::model::SourceSpan;
+use crate::resolution::last_segment;
 
 use super::body::{extractor, is_multipart};
 use super::functions::{Function, FunctionIndex};
-use super::known_calls::last_segment;
 use super::production_code::{production_arms, visit_production_code};
 use super::upload_sizes::size_limits;
 

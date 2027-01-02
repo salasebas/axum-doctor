@@ -4,9 +4,9 @@ use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{BinOp, Expr, ExprBinary, ExprCall, ExprMethodCall, Pat, Stmt, Token};
 
-use super::known_calls::segments;
 use super::production_code::{production_arms, visit_production_code};
 use super::upload::Source;
+use crate::resolution::segments;
 use crate::rules::exits::{ends_process, macro_diverges};
 
 /// Returns the operands that the code compares with the size of uploaded fields.

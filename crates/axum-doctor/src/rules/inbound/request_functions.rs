@@ -9,11 +9,11 @@ use syn::{
 use web_doctor_core::rust_rules::{is_test_only, is_test_only_expr, visit_macro_arguments};
 
 use crate::model::SourceFile;
+use crate::resolution::last_segment;
 use crate::rules::RuleProject;
 use crate::source_index::LocalValues;
 
 use super::functions::{Function, FunctionIndex};
-use super::known_calls::last_segment;
 use super::production_code::is_test_statement;
 
 pub(in crate::rules) struct RequestFunction<'p> {

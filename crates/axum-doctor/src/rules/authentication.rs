@@ -13,6 +13,7 @@ use web_doctor_core::rust_rules::visit_macro_arguments;
 use crate::config::DoctorConfig;
 use crate::identifiers::{identifiers, last_name, production_identifiers, words};
 use crate::model::{Diagnostic, PackageInfo, RouteInfo, SourceFile, SourceTarget};
+use crate::resolution::Handlers;
 use crate::rule::{RuleContext, RuleMetadata};
 use crate::source_index::{function_start, ungrouped_expression};
 
@@ -165,10 +166,10 @@ fn may_authenticate(
             .filter(|file| {
                 !matches!(file.target, SourceTarget::Binary(_)) || file.target == application.target
             })
-            .any(|file| has_authentication(file, context.config))
+            .any(|file| has_authentication(file, &project.handlers, context.config))
 }
 
-fn has_authentication(file: &SourceFile, config: &DoctorConfig) -> bool {
+fn has_authentication(file: &SourceFile, handlers: &Handlers, config: &DoctorConfig) -> bool {
     let imports_auth_crate = file
         .uses
         .iter()
@@ -189,9 +190,8 @@ fn has_authentication(file: &SourceFile, config: &DoctorConfig) -> bool {
             .chain(&config.detect.auth_middleware)
             .map(String::as_str)
             .collect(),
-        handlers: file
-            .production_functions()
-            .filter(|function| function.is_handler)
+        handlers: handlers
+            .in_file(file)
             .map(|function| function.range.start)
             .collect(),
         found: false,

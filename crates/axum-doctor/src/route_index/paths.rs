@@ -1,14 +1,16 @@
 use proc_macro2::Span;
 use syn::spanned::Spanned;
-use syn::{Expr, ExprCall, ExprMethodCall, Lit, Pat, Path};
+use syn::{Expr, ExprCall, ExprMethodCall, Lit, Pat};
 
 use crate::config::DoctorConfig;
 use crate::identifiers::production_identifiers;
-use crate::model::{Confidence, HttpMethod, SourceFile, SourceSpan, UseImport};
+use crate::model::{Confidence, HttpMethod, SourceFile, SourceSpan};
+use crate::resolution::{
+    path_segments, FunctionReference, FunctionSymbolIndex, Scope, TypeName, ABSOLUTE,
+};
 use crate::source_index::production_args;
 
-use super::model::{HandlerReference, MethodRouterCall, Scope};
-use super::symbols::FunctionSymbolIndex;
+use super::model::MethodRouterCall;
 
 pub(super) fn router_binding(pat: &Pat, value: &Expr) -> Option<String> {
     match pat {
@@ -71,7 +73,21 @@ pub(super) fn is_router_constructor(
     {
         return router == "Router";
     }
-    scope.is_axum_router(&router.to_string(), file, symbols)
+    let name = router.to_string();
+    match scope.type_name(&name, file, symbols) {
+        TypeName::Alias(target) => is_axum_router_path(target),
+        TypeName::Imported(target) => name == "Router" || is_axum_router_path(target),
+        TypeName::Declared => false,
+        TypeName::Unknown => name == "Router",
+    }
+}
+
+fn is_axum_router_path(path: &[String]) -> bool {
+    let path = match path {
+        [root, rest @ ..] if root == ABSOLUTE => rest,
+        _ => path,
+    };
+    path == ["axum", "Router"] || path == ["axum", "routing", "Router"]
 }
 
 pub(super) fn registers_routes_macro(call: &ExprMethodCall, file: &SourceFile) -> bool {
@@ -166,7 +182,7 @@ fn method_router_call(
 ) -> MethodRouterCall {
     MethodRouterCall {
         method,
-        handler: handler.and_then(|expr| HandlerReference::from_expr(expr, scope)),
+        handler: handler.and_then(|expr| FunctionReference::from_expr(expr, scope)),
         auth_markers: handler
             .map(|expr| auth_markers(expr, config, file))
             .unwrap_or_default(),
@@ -185,82 +201,6 @@ fn http_method(name: &str) -> Option<HttpMethod> {
         "trace" => Some(HttpMethod::Trace),
         "any" => Some(HttpMethod::Any),
         _ => None,
-    }
-}
-
-pub(crate) fn path_segments(path: &Path) -> Option<Vec<String>> {
-    let segments = path
-        .segments
-        .iter()
-        .map(|segment| segment.ident.to_string())
-        .collect::<Vec<_>>();
-    (!segments.is_empty()).then_some(segments)
-}
-
-pub(crate) const ABSOLUTE: &str = "";
-
-pub(crate) fn rooted_segments(path: &Path) -> Vec<String> {
-    let segments = path_segments(path).unwrap_or_default();
-    rooted(path.leading_colon.is_some(), segments)
-}
-
-pub(crate) fn rooted_target(import: &UseImport) -> Vec<String> {
-    rooted(import.is_absolute, import.target.clone())
-}
-
-fn rooted(is_absolute: bool, mut path: Vec<String>) -> Vec<String> {
-    if is_absolute {
-        path.insert(0, ABSOLUTE.to_owned());
-    }
-    path
-}
-
-pub(crate) fn candidate_paths(current_module: &[String], segments: &[String]) -> Vec<Vec<String>> {
-    let Some(first) = segments.first() else {
-        return Vec::new();
-    };
-
-    let mut candidates = Vec::new();
-    match first.as_str() {
-        "crate" => push_non_empty_path(&mut candidates, &segments[1..]),
-        "self" => {
-            let mut path = current_module.to_vec();
-            path.extend_from_slice(&segments[1..]);
-            push_non_empty_path(&mut candidates, &path);
-        }
-        "super" => {
-            let mut path = current_module.to_vec();
-            let mut index = 0;
-            while segments
-                .get(index)
-                .is_some_and(|segment| segment == "super")
-            {
-                path.pop();
-                index += 1;
-            }
-            path.extend_from_slice(&segments[index..]);
-            push_non_empty_path(&mut candidates, &path);
-        }
-        _ if segments.len() == 1 => {
-            let mut path = current_module.to_vec();
-            path.extend_from_slice(segments);
-            push_non_empty_path(&mut candidates, &path);
-        }
-        _ => {
-            let mut local_path = current_module.to_vec();
-            local_path.extend_from_slice(segments);
-            push_non_empty_path(&mut candidates, &local_path);
-            push_non_empty_path(&mut candidates, segments);
-        }
-    }
-
-    candidates.dedup();
-    candidates
-}
-
-fn push_non_empty_path(paths: &mut Vec<Vec<String>>, path: &[String]) {
-    if !path.is_empty() {
-        paths.push(path.to_vec());
     }
 }
 
