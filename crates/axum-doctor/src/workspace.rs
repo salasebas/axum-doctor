@@ -90,11 +90,11 @@ impl Discovery {
                 offline: true,
                 ..self.options.clone()
             };
-            if let Ok(metadata) = cargo_metadata(&cached) {
-                return Ok(self.read_graph(&metadata)?.0);
-            }
-            if !cargo_accepts_lock(&self.options) {
-                return Ok(self.resolved()?.0);
+            match cargo_metadata(&cached) {
+                Ok(metadata) => return Ok(self.read_graph(&metadata)?.0),
+                Err(_) if cargo_accepts_lock(&self.options) => {}
+                Err(error) if self.options.offline => return Err(error),
+                Err(_) => return Ok(self.resolved()?.0),
             }
         }
         self.workspace_info(axum_versions)
