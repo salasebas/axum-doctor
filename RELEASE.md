@@ -9,8 +9,9 @@ Run the [contributor checks](CONTRIBUTING.md#checks), including both Rust 1.91
 checks. Update the checklist whenever [CI](.github/workflows/ci.yml) changes a
 release requirement.
 
-CI packages each crate without building it. Before a release, build the
-packages too:
+CI packages each crate without building it. After each merge to `main`, the
+release workflow builds every package and publishes only if that succeeds. To
+find failures before the merge, build the packages locally:
 
 ```bash
 cargo publish --workspace --dry-run --locked
