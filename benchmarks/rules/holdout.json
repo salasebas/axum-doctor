@@ -1,0 +1,174 @@
+{
+  "ai_assisted": [
+    {
+      "name": "coral",
+      "url": "https://github.com/nicogonzalezb/coral.git",
+      "sha": "4c63df5805658404cab72cfbb94e90af5c2cf632",
+      "manifest": "backend/Cargo.toml",
+      "license": "AGPL-3.0"
+    },
+    {
+      "name": "cabaret",
+      "url": "https://github.com/bokken12/cabaret.git",
+      "sha": "2faec7d04cb48be4fbb7c2f597ce0bf67288d228",
+      "manifest": "Cargo.toml",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "amazon-apigateway-self-hosted",
+      "url": "https://github.com/smoketurner/amazon-apigateway-self-hosted.git",
+      "sha": "811eb763c23ff1925ba305474b472ea48af91503",
+      "manifest": "Cargo.toml",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "velvet",
+      "url": "https://github.com/getvelvet/velvet.git",
+      "sha": "4181a785c551cf90bc20dd33f86fd5a3976c8319",
+      "manifest": "Cargo.toml",
+      "license": "AGPL-3.0"
+    },
+    {
+      "name": "diverge-grok-bot-unofficial",
+      "url": "https://github.com/WiggidyW/diverge-grok-bot-unofficial.git",
+      "sha": "dde42e136cd3348164243a07713c20953fbf7c14",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "shoephone",
+      "url": "https://github.com/curtisgalloway/shoephone.git",
+      "sha": "7cd22fab874e6cf2b693d5a488826bf0321620b8",
+      "manifest": "Cargo.toml",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "oceanmail-server",
+      "url": "https://github.com/OceanMail/oceanmail-server.git",
+      "sha": "8f4133ca4c4ecea183db2e9c0033d2ba133ff736",
+      "manifest": "Cargo.toml",
+      "license": "AGPL-3.0"
+    },
+    {
+      "name": "ikenga",
+      "url": "https://github.com/ikenga-hq/ikenga.git",
+      "sha": "660f85cef1e8b516d90e5f6c50ffb06c1aaca024",
+      "manifest": "src-tauri/Cargo.toml",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "MyPulse",
+      "url": "https://github.com/CylenLC/MyPulse.git",
+      "sha": "7a5b2dab92ab82a880c073d1196f0865c27c3d6e",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "SimuLancer",
+      "url": "https://github.com/castle-suite/SimuLancer.git",
+      "sha": "fad696a04500b372505cd874e9aebaca3c9388cd",
+      "manifest": "Cargo.toml",
+      "license": "MIT OR Apache-2.0"
+    },
+    {
+      "name": "shelf",
+      "url": "https://github.com/Lmottet/shelf.git",
+      "sha": "14299dfa0099a551e129e0e079900063e9d33ae7",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "ai-chatrooms",
+      "url": "https://github.com/adam-hanna/ai-chatrooms.git",
+      "sha": "b0fa9cb96b6070177a1caeddf497bc585a39886c",
+      "manifest": "src-tauri/Cargo.toml",
+      "license": "MIT"
+    }
+  ],
+  "popular": [
+    {
+      "name": "contratopublico",
+      "url": "https://github.com/chicoferreira/contratopublico.git",
+      "sha": "5be808880ee7c2fe875552e892d1ef66ce607aae",
+      "manifest": "backend/Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "Mypay-qr-payment-checker",
+      "url": "https://github.com/NamHuynh208/Mypay-qr-payment-checker.git",
+      "sha": "6ae0dbfb2eaf2b9b8852198e177efb0fa91577fe",
+      "manifest": "Cargo.toml",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "ironPad",
+      "url": "https://github.com/OlaProeis/ironPad.git",
+      "sha": "73f2768640a24f815e47014679450e4514f3b759",
+      "manifest": "backend/Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "UNIT3D-Announce",
+      "url": "https://github.com/Roardom/UNIT3D-Announce.git",
+      "sha": "e4f43a11b5e006cd83d72fb96017e0783da10896",
+      "manifest": "Cargo.toml",
+      "license": "AGPL-3.0"
+    },
+    {
+      "name": "axum-admin",
+      "url": "https://github.com/feihua/axum-admin.git",
+      "sha": "c44bfa1f594fe8c944a38b81ec9d52b2eda0bc67",
+      "manifest": "Cargo.toml",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "clipboardwire",
+      "url": "https://github.com/davefx/clipboardwire.git",
+      "sha": "cec4cefecc3363530b1fb80797612e31491ec2af",
+      "manifest": "Cargo.toml",
+      "license": "GPL-3.0"
+    },
+    {
+      "name": "cdsctf",
+      "url": "https://github.com/ElaBosak233/cdsctf.git",
+      "sha": "bfff68c612930f4dc31b268be77a6967fffb3036",
+      "manifest": "Cargo.toml",
+      "license": "AGPL-3.0"
+    },
+    {
+      "name": "daemon",
+      "url": "https://github.com/moadim-io/daemon.git",
+      "sha": "e37e680ebb3f3d269e847cb60147ae3b0baef9de",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "http-clock",
+      "url": "https://github.com/yanorei32/http-clock.git",
+      "sha": "4bf4e67674bea7d31b721d5da5d35a12382d3318",
+      "manifest": "Cargo.toml",
+      "license": "BSD-2-Clause"
+    },
+    {
+      "name": "midas",
+      "url": "https://github.com/jerryshell/midas.git",
+      "sha": "4968eec63431eb1b245d8567ed692c2a48ec0126",
+      "manifest": "Cargo.toml",
+      "license": "AGPL-3.0"
+    },
+    {
+      "name": "Stratum",
+      "url": "https://github.com/YEDASAVG/Stratum.git",
+      "sha": "03456a64c3e662d8066024a2032ad4285f63a5db",
+      "manifest": "Cargo.toml",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "LastWaveLyricsAPI",
+      "url": "https://github.com/Clash-Projects/LastWaveLyricsAPI.git",
+      "sha": "a613ef92352fbbc8b021f78239edb6442bd8a4b3",
+      "manifest": "Cargo.toml",
+      "license": "GPL-3.0"
+    }
+  ]
+}
