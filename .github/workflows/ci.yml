@@ -29,15 +29,12 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 2
       - if: github.event_name == 'pull_request'
         id: select
         shell: bash
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          git diff --no-renames --name-only -z "$BASE...$HEAD" > "$RUNNER_TEMP/paths"
+          git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/paths"
           while IFS= read -r -d '' file; do
             case "$file" in
               docs/*.md|plans/*.md|LICENSE|.worktreeinclude|lefthook.yml|\
@@ -51,58 +48,28 @@ jobs:
               *) exit 0 ;;
             esac
           done < "$RUNNER_TEMP/paths"
-          echo "skip=fmt,clippy,feature-check,msrv,test,test-windows" >> "$GITHUB_OUTPUT"
+          echo "skip=lint,msrv,test,test-windows" >> "$GITHUB_OUTPUT"
 
-  fmt:
+  lint:
     needs: changes
-    if: ${{ !contains(needs.changes.outputs.skip, 'fmt') }}
-    name: Format
+    if: ${{ !contains(needs.changes.outputs.skip, 'lint') }}
+    name: Lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
-          components: rustfmt
       - run: cargo fmt --all --check
-
-  clippy:
-    needs: changes
-    if: ${{ !contains(needs.changes.outputs.skip, 'clippy') }}
-    name: Clippy
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
-          components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-
-  feature-check:
-    needs: changes
-    if: ${{ !contains(needs.changes.outputs.skip, 'feature-check') }}
-    name: Feature check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --workspace --no-default-features --locked
-      - run: cargo test -p web-doctor-core --no-default-features --locked
+      - name: Test without the rust-rules feature
+        run: cargo test --workspace --exclude axum-doctor --exclude web-doctor --no-default-features --locked
+      - run: cargo doc --workspace --all-features --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
       - run: cargo package --workspace --no-verify --locked
 
   msrv:
@@ -116,9 +83,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -128,39 +93,20 @@ jobs:
   test:
     needs: changes
     if: ${{ !contains(needs.changes.outputs.skip, 'test') }}
-    name: Test ${{ matrix.package }}
+    name: Test
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: true
-      matrix:
-        package:
-          - web-doctor
-          - axum-doctor
-          - web-doctor-core
-          - actix-doctor
-          - rocket-doctor
-          - warp-doctor
-          - salvo-doctor
-          - laravel-rust-doctor
-          - laravel-doctor
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.package == 'axum-doctor' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: nextest
-      - run: cargo nextest run -p ${{ matrix.package }} --all-features --locked
-      - if: matrix.package != 'web-doctor'
-        run: cargo test -p ${{ matrix.package }} --doc --all-features --locked
-      - run: cargo test -p ${{ matrix.package }} --examples --all-features --locked
-      - run: cargo doc -p ${{ matrix.package }} --all-features --no-deps --locked
+      - run: cargo nextest run --workspace --all-features --locked
+      - run: cargo test --workspace --doc --all-features --locked
 
   test-windows:
     needs: changes
@@ -185,9 +131,7 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - changes
-      - fmt
-      - clippy
-      - feature-check
+      - lint
       - msrv
       - test
       - test-windows

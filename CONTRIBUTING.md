@@ -22,11 +22,10 @@ Without Nextest, replace `cargo ci-test` with `cargo test-all`.
 cargo ci-fmt
 cargo ci-clippy
 cargo ci-feature-check
-cargo test -p web-doctor-core --no-default-features --locked
+cargo ci-feature-test
 cargo ci-test
 cargo ci-doctest
-cargo ci-examples
-cargo ci-doc
+RUSTDOCFLAGS="-D warnings" cargo ci-doc
 cargo ci-package
 ```
 
