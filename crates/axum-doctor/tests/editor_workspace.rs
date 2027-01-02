@@ -1,3 +1,5 @@
+mod private_cargo_home;
+
 use std::fs;
 
 use axum_doctor::{
@@ -12,6 +14,10 @@ const DEBUG_MACRO: &str = "AXD4004";
 const LEGACY_ROUTE: &str = "AXD2009";
 const MISSING_LOCKFILE: &str = "AXD0003";
 const DOCKER_DEBUG_BUILD: &str = "AXD11003";
+
+const LOCKED_APP: &str = "version = 4\n\n\
+    [[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"axum\",\n]\n\n\
+    [[package]]\nname = \"axum\"\n";
 
 const CLEAN: &str = "fn main() {}\n";
 const DEBUG: &str = "fn main() { dbg!(1); }\n";
@@ -29,22 +35,28 @@ impl Project {
         let dir = tempfile::tempdir()?;
         let root = Utf8PathBuf::try_from(dir.path().canonicalize()?)?;
         let project = Self { _dir: dir, root };
-        project.write_axum("0.8.0")?;
-        project.write("axum/src/lib.rs", "")?;
-        project.write(
-            "Cargo.toml",
-            "[package]\nname = 'app'\nversion = '0.1.0'\nedition = '2021'\n\
-             [dependencies]\naxum = { path = 'axum' }\n\
-             [workspace]\nresolver = '2'\nexclude = ['axum']\n",
-        )?;
+        project.write("Cargo.toml", &manifest("axum = '>=0.7'"))?;
         project.write("src/main.rs", CLEAN)?;
-        project.write(
-            "Cargo.lock",
-            "version = 4\n\n\
-             [[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"axum\",\n]\n\n\
-             [[package]]\nname = \"axum\"\nversion = \"0.8.0\"\n",
-        )?;
+        project.lock_axum("0.8.0")?;
         Ok(project)
+    }
+
+    fn lock_axum(&self, version: &str) -> TestResult {
+        self.write(
+            "Cargo.lock",
+            &format!(
+                "{LOCKED_APP}version = \"{version}\"\n\
+                 source = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+            ),
+        )
+    }
+
+    /// Replaces axum with a local package, which Cargo can resolve without a registry.
+    fn use_local_axum(&self) -> TestResult {
+        self.write_local_axum("0.8.0")?;
+        self.write("axum/src/lib.rs", "")?;
+        self.write("Cargo.toml", &manifest("axum = { path = 'axum' }"))?;
+        self.write("Cargo.lock", &format!("{LOCKED_APP}version = \"0.8.0\"\n"))
     }
 
     fn write(&self, path: &str, text: &str) -> TestResult {
@@ -53,7 +65,7 @@ impl Project {
         Ok(fs::write(path, text)?)
     }
 
-    fn write_axum(&self, version: &str) -> TestResult {
+    fn write_local_axum(&self, version: &str) -> TestResult {
         self.write(
             "axum/Cargo.toml",
             &format!("[package]\nname = 'axum'\nversion = '{version}'\nedition = '2021'\n"),
@@ -71,6 +83,14 @@ impl Project {
             ..ScanOptions::default()
         }
     }
+}
+
+fn manifest(dependencies: &str) -> String {
+    format!(
+        "[package]\nname = 'app'\nversion = '0.1.0'\nedition = '2021'\n\
+         [dependencies]\n{dependencies}\n\
+         [workspace]\nresolver = '2'\nexclude = ['axum']\n"
+    )
 }
 
 fn main_overlay(text: &str) -> Vec<FileOverlay> {
@@ -112,10 +132,7 @@ fn each_check_sees_current_overlays_and_files() -> TestResult {
         "axum-doctor.toml",
         &format!("[rules]\n{DOCKER_DEBUG_BUILD}.enabled = true\n"),
     )?;
-    let options = ScanOptions {
-        locked: true,
-        ..project.options()
-    };
+    let options = project.options();
     let workspace = EditorWorkspace::load(&options)?;
     let check = |overlays: &[FileOverlay], expected: &[&str], case: &str| {
         assert_current(&workspace, &options, overlays, expected, case)
@@ -238,7 +255,7 @@ fn configuration_and_cargo_changes_need_a_new_workspace() -> TestResult {
     assert_unchanged("changed configuration")?;
     assert_reloaded(&[LEGACY_ROUTE], "changed configuration")?;
 
-    project.write_axum("0.7.0")?;
+    project.lock_axum("0.7.0")?;
     assert_unchanged("changed dependency")?;
     assert_reloaded(&[], "changed dependency")?;
 
@@ -251,49 +268,62 @@ fn configuration_and_cargo_changes_need_a_new_workspace() -> TestResult {
 
 #[test]
 fn new_targets_and_lockfiles_need_a_new_workspace() -> TestResult {
-    let project = Project::new()?;
-    let options = project.options();
-    fs::remove_file(project.root.join("src/main.rs"))?;
-    project.write("src/lib.rs", "")?;
-    fs::remove_file(project.root.join("Cargo.lock"))?;
-    let workspace = EditorWorkspace::load(&options)?;
-    fs::remove_file(project.root.join("Cargo.lock"))?;
+    private_cargo_home::run("new_targets_and_lockfiles_need_a_new_workspace", || {
+        let project = Project::new()?;
+        let options = project.options();
+        project.use_local_axum()?;
+        fs::remove_file(project.root.join("src/main.rs"))?;
+        project.write("src/lib.rs", "")?;
+        fs::remove_file(project.root.join("Cargo.lock"))?;
+        let workspace = EditorWorkspace::load(&options)?;
+        fs::remove_file(project.root.join("Cargo.lock"))?;
 
-    project.write("src/bin/admin.rs", CLEAN)?;
-    assert_eq!(ids(&workspace.check(Vec::new())?), [""; 0]);
-    let reloaded = EditorWorkspace::load(&options)?;
-    assert_eq!(ids(&reloaded.check(Vec::new())?), [MISSING_LOCKFILE]);
+        project.write("src/bin/admin.rs", CLEAN)?;
+        assert_eq!(ids(&workspace.check(Vec::new())?), [""; 0]);
+        let reloaded = EditorWorkspace::load(&options)?;
+        assert_eq!(ids(&reloaded.check(Vec::new())?), [MISSING_LOCKFILE]);
 
-    assert!(project.root.join("Cargo.lock").exists());
-    let reloaded = EditorWorkspace::load(&options)?;
-    assert_eq!(ids(&reloaded.check(Vec::new())?), [""; 0]);
-    Ok(())
+        assert!(project.root.join("Cargo.lock").exists());
+        let reloaded = EditorWorkspace::load(&options)?;
+        assert_eq!(ids(&reloaded.check(Vec::new())?), [""; 0]);
+        Ok(())
+    })
 }
 
 #[test]
 fn loading_verifies_a_locked_workspace_once() -> TestResult {
-    let project = Project::new()?;
-    let options = ScanOptions {
-        locked: true,
-        ..project.options()
-    };
-    let workspace = EditorWorkspace::load(&options)?;
+    private_cargo_home::run("loading_verifies_a_locked_workspace_once", || {
+        let project = Project::new()?;
+        project.use_local_axum()?;
+        let options = ScanOptions {
+            locked: true,
+            ..project.options()
+        };
+        let workspace = EditorWorkspace::load(&options)?;
+        assert_current(
+            &workspace,
+            &options,
+            &main_overlay(DEBUG),
+            &[DEBUG_MACRO],
+            "current lock",
+        )?;
 
-    project.write_axum("0.8.1")?;
-    assert_eq!(
-        ids(&workspace.check(main_overlay(DEBUG))?),
-        [DEBUG_MACRO],
-        "a stale lock does not stop a loaded workspace"
-    );
-    let one_shot = run_editor_check(&options, Vec::new()).err();
-    for error in [
-        load_error(&options)?,
-        one_shot.ok_or("the check should fail")?,
-    ] {
-        assert_eq!(error.exit_code(), 3, "{error}");
-        assert!(error.to_string().contains("--locked"), "{error}");
-    }
-    Ok(())
+        project.write_local_axum("0.8.1")?;
+        assert_eq!(
+            ids(&workspace.check(main_overlay(DEBUG))?),
+            [DEBUG_MACRO],
+            "a stale lock does not stop a loaded workspace"
+        );
+        let one_shot = run_editor_check(&options, Vec::new()).err();
+        for error in [
+            load_error(&options)?,
+            one_shot.ok_or("the check should fail")?,
+        ] {
+            assert_eq!(error.exit_code(), 3, "{error}");
+            assert!(error.to_string().contains("--locked"), "{error}");
+        }
+        Ok(())
+    })
 }
 
 #[test]

@@ -58,34 +58,37 @@ fn cargo_removes_an_unused_patch_from_the_lock() -> TestResult {
 
 #[test]
 fn cargo_rejects_unresolvable_optional_dependencies_enabled_by_patch_features() -> TestResult {
-    for (default, activation) in [
+    let cases = [
         ("'network'", "dep:tokio"),
         ("'network'", "tokio"),
         ("'network'", "tokio/rt"),
         ("", "dep:tokio"),
         ("", "tokio/rt"),
-    ] {
-        let project = Project::new()?;
-        project.patch_transitive_helper()?;
-        if default.is_empty() {
-            project.replace(
-                "vendor/axum-0.7.9/Cargo.toml",
-                "version = '1', optional",
-                "version = '1', features = ['remote'], optional",
+    ];
+    check_cases(
+        &cases,
+        |(default, activation)| format!("default = [{default}], remote = ['{activation}']"),
+        |(default, activation), name| {
+            let project = Project::new()?;
+            project.patch_transitive_helper()?;
+            if default.is_empty() {
+                project.replace(
+                    "vendor/axum-0.7.9/Cargo.toml",
+                    "version = '1', optional",
+                    "version = '1', features = ['remote'], optional",
+                )?;
+            }
+            project.append(
+                "fork/Cargo.toml",
+                &format!(
+                    "[dependencies]\ntokio = {{ version = '=987.0.1', optional = true }}\n\
+                     [features]\ndefault = [{default}]\nnetwork = ['remote']\nremote = ['{activation}']\n"
+                ),
             )?;
-        }
-        project.append(
-            "fork/Cargo.toml",
-            &format!(
-                "[dependencies]\ntokio = {{ version = '=987.0.1', optional = true }}\n\
-                 [features]\ndefault = [{default}]\nnetwork = ['remote']\nremote = ['{activation}']\n"
-            ),
-        )?;
-        let flags = ["--offline"];
-        let case = format!("default = [{default}], remote = ['{activation}']");
-        assert_cargo_error(&project, &project.check(&flags)?, &flags, &case)?;
-    }
-    Ok(())
+            let flags = ["--offline"];
+            assert_cargo_error(&project, &project.check(&flags)?, &flags, name)
+        },
+    )
 }
 
 #[test]
@@ -177,23 +180,33 @@ fn cargo_resolves_unsupported_transitive_patches() -> TestResult {
 
 #[test]
 fn cargo_rejects_invalid_dependency_feature_references() -> TestResult {
-    for (optional, features) in [
+    let fork = Project::new()?;
+    fork.patch_transitive_helper()?;
+    fork.append("fork/Cargo.toml", "[dependencies]\ntokio = '1'\n")?;
+    fork.lock()?;
+    let lock = fork.lockfile()?;
+    let cases = [
         (true, "default = ['tokio']\nother = ['dep:tokio']"),
         (false, "other = ['dep:tokio']"),
         (false, "other = ['tokio']"),
         (false, "other = ['tokio?/rt']"),
-    ] {
-        let project = Project::new()?;
-        project.patch_transitive_helper()?;
-        project.append("fork/Cargo.toml", "[dependencies]\ntokio = '1'\n")?;
-        project.lock()?;
-        project.replace(
-            "fork/Cargo.toml",
-            "tokio = '1'",
-            &format!("tokio = {{ version = '1', optional = {optional} }}\n[features]\n{features}"),
-        )?;
-        let flags = ["--offline"];
-        assert_cargo_error(&project, &project.check(&flags)?, &flags, features)?;
-    }
-    Ok(())
+    ];
+    check_cases(
+        &cases,
+        |(_, features)| features.to_string(),
+        |(optional, features), name| {
+            let project = Project::new()?;
+            project.patch_transitive_helper()?;
+            project.write("ws/Cargo.lock", &lock)?;
+            project.append(
+                "fork/Cargo.toml",
+                &format!(
+                    "[dependencies]\n\
+                     tokio = {{ version = '1', optional = {optional} }}\n[features]\n{features}\n"
+                ),
+            )?;
+            let flags = ["--offline"];
+            assert_cargo_error(&project, &project.check(&flags)?, &flags, name)
+        },
+    )
 }

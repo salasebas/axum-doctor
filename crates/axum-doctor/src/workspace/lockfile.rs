@@ -418,75 +418,91 @@ mod tests {
     type Versions = BTreeMap<String, Version>;
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-    /// Writes members `app` and `web` with a lock that pins axum 0.7.9 and 0.8.1.
+    /// Vendored crates and a target directory that every workspace in a test shares.
     ///
-    /// The registry also has 0.8.9, and `helper` depends on axum 0.8.
-    fn workspace(app: &str, web: &str) -> TestResult<TempDir> {
-        let dir = tempfile::tempdir()?;
-        let write = |path: &str, text: &str| -> TestResult {
-            let path = dir.path().join(path);
-            fs::create_dir_all(path.parent().ok_or("file without a parent")?)?;
-            Ok(fs::write(path, text)?)
-        };
-        let write_package = |root: &str, name: &str, version: &str, rest: &str| -> TestResult {
-            write(&format!("{root}/src/lib.rs"), "")?;
-            write(
-                &format!("{root}/Cargo.toml"),
-                &format!(
-                    "[package]\nname = '{name}'\nversion = '{version}'\nedition = '2021'\n{rest}"
+    /// Cargo keeps its `rustc` probes in the target directory.
+    struct Registry {
+        dir: TempDir,
+    }
+
+    impl Registry {
+        /// Provides axum 0.7.9, 0.8.1 and 0.8.9, and a `helper` that depends on axum 0.8.
+        fn new() -> TestResult<Self> {
+            let dir = tempfile::tempdir()?;
+            let root = dir.path();
+            for (name, version, rest) in [
+                ("axum", "0.7.9", ""),
+                ("axum", "0.8.1", ""),
+                ("axum", "0.8.9", ""),
+                ("helper", "1.0.0", "[dependencies]\naxum = '0.8'\n"),
+            ] {
+                let package = root.join(format!("vendor/{name}-{version}"));
+                write_package(&package, name, version, rest)?;
+                fs::write(
+                    package.join(".cargo-checksum.json"),
+                    format!(r#"{{"files":{{}},"package":"{}"}}"#, "0".repeat(64)),
+                )?;
+            }
+            fs::create_dir(root.join("target"))?;
+            fs::create_dir(root.join("home"))?;
+            fs::write(
+                root.join("home/config.toml"),
+                format!(
+                    "[source.crates-io]\nreplace-with = 'vendored'\n\
+                     [source.vendored]\ndirectory = {:?}\n",
+                    root.join("vendor")
                 ),
-            )
-        };
-        write(
-            "Cargo.toml",
-            "[workspace]\nresolver = '2'\nmembers = ['app', 'web']\n",
-        )?;
-        write_package("app", "app", "0.1.0", app)?;
-        write_package("web", "web", "0.1.0", web)?;
-        for (name, version, rest) in [
-            ("axum", "0.7.9", ""),
-            ("axum", "0.8.1", ""),
-            ("axum", "0.8.9", ""),
-            ("helper", "1.0.0", "[dependencies]\naxum = '0.8'\n"),
-        ] {
-            let root = format!("vendor/{name}-{version}");
-            write_package(&root, name, version, rest)?;
-            write(
-                &format!("{root}/.cargo-checksum.json"),
-                &format!(r#"{{"files":{{}},"package":"{}"}}"#, "0".repeat(64)),
             )?;
+            Ok(Self { dir })
         }
-        write(
-            "home/config.toml",
-            &format!(
-                "[source.crates-io]\nreplace-with = 'vendored'\n\
-                 [source.vendored]\ndirectory = {:?}\n",
-                dir.path().join("vendor")
-            ),
-        )?;
-        metadata(&dir, &["--offline"])?;
-        let lock = fs::read_to_string(dir.path().join("Cargo.lock"))?;
-        write("Cargo.lock", &lock.replace("0.8.9", "0.8.1"))?;
-        Ok(dir)
+
+        /// Writes members `app` and `web` with a lock that pins axum 0.7.9 and 0.8.1.
+        fn workspace(&self, app: &str, web: &str) -> TestResult<TempDir> {
+            let workspace = tempfile::tempdir_in(&self.dir)?;
+            let root = workspace.path();
+            fs::write(
+                root.join("Cargo.toml"),
+                "[workspace]\nresolver = '2'\nmembers = ['app', 'web']\n",
+            )?;
+            write_package(&root.join("app"), "app", "0.1.0", app)?;
+            write_package(&root.join("web"), "web", "0.1.0", web)?;
+            self.metadata(&workspace, &["--offline"])?;
+            let lock = fs::read_to_string(root.join("Cargo.lock"))?;
+            fs::write(root.join("Cargo.lock"), lock.replace("0.8.9", "0.8.1"))?;
+            Ok(workspace)
+        }
+
+        fn metadata(&self, workspace: &TempDir, flags: &[&str]) -> TestResult<Metadata> {
+            let flags = flags.iter().map(ToString::to_string).collect::<Vec<_>>();
+            Ok(MetadataCommand::new()
+                .current_dir(workspace.path())
+                .env("CARGO_HOME", self.dir.path().join("home"))
+                .env("CARGO_TARGET_DIR", self.dir.path().join("target"))
+                .env_remove("CARGO_RESOLVER_LOCKFILE_PATH")
+                .other_options(flags)
+                .exec()?)
+        }
+
+        /// Returns the versions from the lock and from Cargo's resolved graph.
+        fn versions(
+            &self,
+            workspace: &TempDir,
+            flags: &[&str],
+        ) -> TestResult<(Option<Versions>, Versions)> {
+            let lock = read_toml(&workspace.path().join("Cargo.lock")).ok_or("unreadable lock")?;
+            let members = self.metadata(workspace, &["--no-deps"])?;
+            let locked = locked_axum_versions(&members, &lock);
+            let resolved = resolved_axum_versions(&self.metadata(workspace, flags)?);
+            Ok((locked, resolved))
+        }
     }
 
-    fn metadata(workspace: &TempDir, flags: &[&str]) -> TestResult<Metadata> {
-        let flags = flags.iter().map(ToString::to_string).collect::<Vec<_>>();
-        Ok(MetadataCommand::new()
-            .current_dir(workspace.path())
-            .env("CARGO_HOME", workspace.path().join("home"))
-            .env_remove("CARGO_RESOLVER_LOCKFILE_PATH")
-            .other_options(flags)
-            .exec()?)
-    }
-
-    /// Returns the versions from the lock and from Cargo's resolved graph.
-    fn versions(workspace: &TempDir, flags: &[&str]) -> TestResult<(Option<Versions>, Versions)> {
-        let lock = read_toml(&workspace.path().join("Cargo.lock")).ok_or("unreadable lock")?;
-        let members = metadata(workspace, &["--no-deps"])?;
-        let locked = locked_axum_versions(&members, &lock);
-        let resolved = resolved_axum_versions(&metadata(workspace, flags)?);
-        Ok((locked, resolved))
+    fn write_package(root: &Path, name: &str, version: &str, rest: &str) -> TestResult {
+        fs::create_dir_all(root.join("src"))?;
+        fs::write(root.join("src/lib.rs"), "")?;
+        let package =
+            format!("[package]\nname = '{name}'\nversion = '{version}'\nedition = '2021'\n{rest}");
+        Ok(fs::write(root.join("Cargo.toml"), package)?)
     }
 
     const AXUM_08: &str = "[dependencies]\naxum = '0.8'\n";
@@ -495,6 +511,7 @@ mod tests {
 
     #[test]
     fn locked_versions_equal_the_resolved_graph() -> TestResult {
+        let registry = Registry::new()?;
         for (app, web, expected) in [
             (AXUM_08, "", &[("app", "0.8.1")][..]),
             (
@@ -543,8 +560,8 @@ mod tests {
                 &[("web", "0.8.1")],
             ),
         ] {
-            let workspace = workspace(app, web)?;
-            let (locked, resolved) = versions(&workspace, &["--offline", "--locked"])?;
+            let workspace = registry.workspace(app, web)?;
+            let (locked, resolved) = registry.versions(&workspace, &["--offline", "--locked"])?;
             let expected = expected
                 .iter()
                 .map(|(name, version)| Ok((name.to_string(), version.parse()?)))
@@ -557,6 +574,7 @@ mod tests {
 
     #[test]
     fn optional_axum_is_left_to_cargo_unless_a_member_requires_it() -> TestResult {
+        let registry = Registry::new()?;
         for (app, resolved_axum) in [
             ("[dependencies]\nweb = { path = '../web' }\n", None),
             (
@@ -569,8 +587,8 @@ mod tests {
                 Some("0.8.1"),
             ),
         ] {
-            let workspace = workspace(app, OPTIONAL_AXUM)?;
-            let (locked, resolved) = versions(&workspace, &["--offline", "--locked"])?;
+            let workspace = registry.workspace(app, OPTIONAL_AXUM)?;
+            let (locked, resolved) = registry.versions(&workspace, &["--offline", "--locked"])?;
             assert_eq!(locked, None, "{app}");
             let resolved = resolved.get("web").map(ToString::to_string);
             assert_eq!(resolved.as_deref(), resolved_axum, "{app}");
@@ -580,14 +598,15 @@ mod tests {
 
     #[test]
     fn requirement_with_two_locked_candidates_is_left_to_cargo() -> TestResult {
+        let registry = Registry::new()?;
         let manifest = |dev: &str| {
             format!("[dependencies]\naxum = '0.7'\n[dev-dependencies]\naxum = '{dev}'\n")
         };
-        let workspace = workspace(&manifest("0.8"), "")?;
+        let workspace = registry.workspace(&manifest("0.8"), "")?;
         let path = workspace.path().join("app/Cargo.toml");
         let changed = fs::read_to_string(&path)?.replace(&manifest("0.8"), &manifest(">=0.7"));
         fs::write(path, changed)?;
-        let (locked, resolved) = versions(&workspace, &["--offline"])?;
+        let (locked, resolved) = registry.versions(&workspace, &["--offline"])?;
         assert_eq!(resolved.get("app"), Some(&Version::new(0, 7, 9)));
         assert_eq!(locked, None);
         Ok(())

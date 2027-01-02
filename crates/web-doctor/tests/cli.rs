@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::{env, fs};
 
 use assert_cmd::cargo::{cargo_bin, cargo_bin_cmd};
@@ -12,7 +13,6 @@ fn axum_project() -> TestResult<TempDir> {
     let project = tempfile::tempdir()?;
     let root = project.path();
     fs::create_dir(root.join("src"))?;
-    fs::create_dir_all(root.join("axum/src"))?;
     fs::write(
         root.join("Cargo.toml"),
         r#"[package]
@@ -21,20 +21,28 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-axum = { path = "axum" }
+axum = "0.8"
 
 [workspace]
 "#,
     )?;
     fs::write(
-        root.join("axum/Cargo.toml"),
-        r#"[package]
+        root.join("Cargo.lock"),
+        r#"version = 4
+
+[[package]]
 name = "axum"
 version = "0.8.0"
-edition = "2021"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "sample-app"
+version = "0.1.0"
+dependencies = [
+ "axum",
+]
 "#,
     )?;
-    fs::write(root.join("axum/src/lib.rs"), "")?;
     fs::write(
         root.join("src/lib.rs"),
         r#"use axum::{routing::get, Router};
@@ -49,6 +57,22 @@ async fn user() {}
 "#,
     )?;
     Ok(project)
+}
+
+/// Replaces axum with an unlocked local package, which Cargo can resolve without a registry.
+fn use_local_axum(root: &Path) -> TestResult {
+    let manifest = fs::read_to_string(root.join("Cargo.toml"))?;
+    fs::write(
+        root.join("Cargo.toml"),
+        manifest.replace(r#"axum = "0.8""#, r#"axum = { path = "axum" }"#),
+    )?;
+    fs::create_dir_all(root.join("axum/src"))?;
+    fs::write(
+        root.join("axum/Cargo.toml"),
+        "[package]\nname = 'axum'\nversion = '0.8.0'\nedition = '2021'\n",
+    )?;
+    fs::write(root.join("axum/src/lib.rs"), "")?;
+    Ok(fs::remove_file(root.join("Cargo.lock"))?)
 }
 
 #[test]
@@ -251,8 +275,11 @@ fn cargo_runs_axum_checks_by_default_and_preserves_diff_metadata() -> TestResult
 #[test]
 fn ci_reports_an_inspected_route_in_sarif() -> TestResult {
     let project = axum_project()?;
+    use_local_axum(project.path())?;
+    let cargo_home = project.path().join(".cargo");
     let routes = cargo_bin_cmd!("cargo-web-doctor")
         .current_dir(project.path())
+        .env("CARGO_HOME", &cargo_home)
         .args(["inspect", "routes", "--offline"])
         .assert()
         .success();
@@ -260,6 +287,7 @@ fn ci_reports_an_inspected_route_in_sarif() -> TestResult {
 
     let ci = cargo_bin_cmd!("cargo-web-doctor")
         .current_dir(project.path())
+        .env("CARGO_HOME", &cargo_home)
         .env_remove("WEB_DOCTOR_FAIL_ON")
         .env_remove("AXUM_DOCTOR_FAIL_ON")
         .args(["ci", "--offline", "--format", "sarif"])
@@ -365,6 +393,7 @@ fn stale_baseline_hint_uses_web_doctor() -> TestResult {
 #[test]
 fn init_generates_web_doctor_config_and_workflow() -> TestResult {
     let project = axum_project()?;
+    fs::remove_file(project.path().join("Cargo.lock"))?;
     cargo_bin_cmd!("cargo-web-doctor")
         .current_dir(project.path())
         .env("CARGO_NET_OFFLINE", "true")
