@@ -19,6 +19,8 @@ web-doctor-core = { workspace = true, features = ["rust-rules"] }
 web-doctor-engine.workspace = true
 
 [dev-dependencies]
+actix-router.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

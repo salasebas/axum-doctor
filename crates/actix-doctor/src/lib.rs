@@ -6,6 +6,8 @@ mod framework;
 mod route_index;
 #[allow(dead_code, reason = "the rules of the next step of #154 read the rest")]
 mod routing;
+#[cfg(test)]
+mod soundness;
 
 pub use framework::ActixWeb;
 

@@ -166,6 +166,29 @@ on who answers. `Cors` adds its headers to an error from a handler or from a mid
 inside it. The headers are lost when a middleware outside it answers, fails, or replaces
 that error.
 
+## Soundness
+
+[`soundness/`](soundness/) checks that the route tree of `actix-doctor` agrees with real Actix
+Web. It writes random functions that build an `App` with branches, loops, early returns,
+imports, macros and helpers. It compiles them once, sends 54 requests to each one under every
+combination of its three settings, and compares the answers with the tree that the analyzer
+builds from the same source. It takes under a minute, and needs the crates in Cargo's cache.
+
+```sh
+uv run benchmarks/actix/soundness/soundness.py --seed 1 --reduce 20
+```
+
+A program fails when a handler answers that the tree does not have, or when the tree leaves no
+way for the answer that Actix gave. Where the tree has an unresolved entry, every answer is
+allowed. The report groups the failures by the shapes in the program, and `--reduce` makes the
+programs small first. `--without "cfg import"` skips a shape whose failure is already known,
+and `--with` keeps only the programs that have one.
+
+The comparison is the ignored test in
+[`soundness.rs`](../../crates/actix-doctor/src/soundness.rs), because it reads the private route
+tree. **CI does not run it.** The programs have no `Files`, handlers in closures
+or custom regular expressions.
+
 ## Limits
 
 - The search favors projects that explain the mistake in the commit message. The counts show
