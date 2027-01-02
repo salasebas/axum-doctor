@@ -27,7 +27,7 @@ cargo ci-test
 cargo ci-doctest
 cargo ci-examples
 cargo ci-doc
-cargo ci-publish-dry-run
+cargo ci-package
 ```
 
 Clippy treats warnings as errors, including `unwrap_used`, `expect_used`, and

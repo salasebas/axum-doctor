@@ -9,6 +9,13 @@ Run the [contributor checks](CONTRIBUTING.md#checks), including both Rust 1.91
 checks. Update the checklist whenever [CI](.github/workflows/ci.yml) changes a
 release requirement.
 
+CI packages each crate without building it. Before a release, build the
+packages too:
+
+```bash
+cargo publish --workspace --dry-run --locked
+```
+
 If you edit `web-doctor-core` without changing its version, repeat the dry run
 with a fresh `--target-dir`. Cargo can reuse an older build from its temporary
 registry.

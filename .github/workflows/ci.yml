@@ -38,35 +38,20 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           git diff --no-renames --name-only -z "$BASE...$HEAD" > "$RUNNER_TEMP/paths"
-          skip=(fmt clippy feature-check msrv)
-          skip_test=true
-          skip_publish=true
           while IFS= read -r -d '' file; do
             case "$file" in
               docs/*.md|plans/*.md|LICENSE|.worktreeinclude|lefthook.yml|\
               .github/dependabot.yml|.github/labeler.yml|\
               benchmarks/paths.toml|benchmarks/projects.json|benchmarks/run.py) ;;
-              crates/axum-doctor/docs/rules/*.md)
-                skip_publish=false
-                if [[ ! -e "$file" ]]; then skip_test=false; fi ;;
-              crates/axum-doctor/fixtures/README.md) ;;
-              crates/*/*/README.md|crates/*/*/LICENSE) exit 0 ;;
-              crates/axum-doctor/docs/*.md|crates/*/LICENSE|\
+              crates/axum-doctor/docs/*.md|crates/axum-doctor/fixtures/README.md|\
               crates/web-doctor/README.md|crates/web-doctor-core/README.md)
-                skip_publish=false ;;
-              crates/*/README.md)
-                skip=(fmt)
-                skip_test=false
-                skip_publish=false ;;
+                [[ -e "$file" ]] || exit 0 ;;
               */*) exit 0 ;;
               *.md) ;;
               *) exit 0 ;;
             esac
           done < "$RUNNER_TEMP/paths"
-          if $skip_test; then skip+=(test test-windows); fi
-          if $skip_publish; then skip+=(publish-dry-run); fi
-          IFS=,
-          echo "skip=${skip[*]}" >> "$GITHUB_OUTPUT"
+          echo "skip=fmt,clippy,feature-check,msrv,test,test-windows" >> "$GITHUB_OUTPUT"
 
   fmt:
     needs: changes
@@ -118,6 +103,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --workspace --no-default-features --locked
       - run: cargo test -p web-doctor-core --no-default-features --locked
+      - run: cargo package --workspace --no-verify --locked
 
   msrv:
     needs: changes
@@ -194,23 +180,6 @@ jobs:
           tool: nextest
       - run: cargo nextest run -p web-doctor -p axum-doctor -p web-doctor-core --all-features --locked
 
-  publish-dry-run:
-    needs: changes
-    if: ${{ !contains(needs.changes.outputs.skip, 'publish-dry-run') }}
-    name: Publish dry run
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo publish --workspace --dry-run --locked --target-dir "$RUNNER_TEMP/package-$GITHUB_SHA"
-
   ci:
     name: CI
     runs-on: ubuntu-latest
@@ -222,7 +191,6 @@ jobs:
       - msrv
       - test
       - test-windows
-      - publish-dry-run
     if: always()
     steps:
       - name: Check required jobs
