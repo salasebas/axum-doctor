@@ -1,14 +1,14 @@
 use std::panic::RefUnwindSafe;
 
-use web_doctor_core::{Diagnostic, RuleSettings};
+use web_doctor_core::Diagnostic;
 
 use crate::catalog::RuleMetadata;
-use crate::config::DoctorConfig;
-use crate::model::Project;
+use crate::context::AnalysisContext;
 
 /// A web framework that an [`Analyzer`](crate::Analyzer) checks.
 ///
-/// Each framework finds its own routes and handlers in the shared [`Project`].
+/// Each framework finds its own routes and handlers in the
+/// [`Project`](crate::model::Project) they share.
 /// Checks that do not depend on a framework run once for the workspace.
 pub trait Framework: Sync + RefUnwindSafe {
     /// The display name, such as `Axum`.
@@ -20,21 +20,11 @@ pub trait Framework: Sync + RefUnwindSafe {
     /// The rules that [`analyze`](Self::analyze) can report. Their IDs share one prefix.
     fn rules(&self) -> &[RuleMetadata];
 
-    /// Runs the rules that `settings` enables.
-    fn analyze(
-        &self,
-        project: &Project,
-        config: &DoctorConfig,
-        settings: &RuleSettings<'_>,
-    ) -> Analysis;
+    /// Runs the rules that the settings of `context` enable.
+    fn analyze(&self, context: AnalysisContext<'_>) -> Analysis;
 
     /// Lists the routes for `inspect routes`, one per line.
-    fn describe_routes(
-        &self,
-        project: &Project,
-        config: &DoctorConfig,
-        settings: &RuleSettings<'_>,
-    ) -> String;
+    fn describe_routes(&self, context: AnalysisContext<'_>) -> String;
 
     /// The title that fingerprints use for a rule whose title has changed.
     fn fingerprint_title(&self, _rule_id: &str) -> Option<&'static str> {

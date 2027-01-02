@@ -5,7 +5,7 @@
 //! non-default `unstable-api` feature is enabled.
 
 use web_doctor_engine::model::{DependencyIndex, SourceIndex, WorkspaceInfo};
-use web_doctor_engine::resolution::Handlers;
+use web_doctor_engine::resolution::{FunctionSymbolIndex, Handlers};
 
 use crate::api::analyzer;
 use crate::route_index::build_route_index;
@@ -30,8 +30,13 @@ pub fn build_project_snapshot(
     options: &ScanOptions,
 ) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
     let (project, dependencies, config) = analyzer().load_project_with_dependencies(options)?;
-    let (route_index, handlers) =
-        build_route_index(&project, &config.detect, &config.detect.auth_extractors);
+    let symbols = FunctionSymbolIndex::new(&project.source_index, &project.workspace);
+    let (route_index, handlers) = build_route_index(
+        &project,
+        &symbols,
+        &config.detect,
+        &config.detect.auth_extractors,
+    );
     let snapshot = ProjectSnapshot {
         workspace: project.workspace,
         dependencies,

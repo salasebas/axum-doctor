@@ -15,6 +15,7 @@ use crate::baseline::read_baseline;
 use crate::cache::{stable_hash, ROUTE_MODULE_GRAPH_VERSION};
 use crate::catalog::Catalog;
 use crate::config::{DoctorConfig, IncludeBase};
+use crate::context::{AnalysisContext, Indexes};
 use crate::diagnostic_pipeline::{apply_introduced_only, process_diagnostics};
 use crate::framework::Framework;
 use crate::model::{
@@ -208,11 +209,24 @@ impl Analyzer {
         &self.frameworks
     }
 
-    /// The frameworks that the workspace depends on, or all of them when it depends on none.
-    pub(crate) fn active_frameworks(
+    /// Calls `run` for each active framework with one context for the whole run.
+    pub(crate) fn run_frameworks<R>(
         &self,
-        workspace: &WorkspaceInfo,
-    ) -> Vec<&'static dyn Framework> {
+        project: &Project,
+        config: &DoctorConfig,
+        settings: &RuleSettings<'_>,
+        run: impl Fn(&'static dyn Framework, AnalysisContext<'_>) -> R,
+    ) -> Vec<R> {
+        let indexes = Indexes::default();
+        let context = AnalysisContext::new(project, config, settings, &indexes);
+        self.active_frameworks(&project.workspace)
+            .into_iter()
+            .map(|framework| run(framework, context))
+            .collect()
+    }
+
+    /// The frameworks that the workspace depends on, or all of them when it depends on none.
+    fn active_frameworks(&self, workspace: &WorkspaceInfo) -> Vec<&'static dyn Framework> {
         let is_used = |framework: &&'static dyn Framework| {
             workspace
                 .packages
@@ -353,8 +367,7 @@ impl Analyzer {
             ));
         }
         let mut routes = 0;
-        for framework in self.active_frameworks(&project.workspace) {
-            let analysis = framework.analyze(project, config, settings);
+        for analysis in self.run_frameworks(project, config, settings, Framework::analyze) {
             diagnostics.extend(analysis.diagnostics);
             routes += analysis.routes;
         }

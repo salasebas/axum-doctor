@@ -66,16 +66,19 @@ pub(super) fn rules<'p>() -> Vec<RuleDefinition<'p>> {
 
 fn check_blocking_work(context: &RuleContext<'_, '_>, metadata: &RuleMetadata) -> Vec<Diagnostic> {
     let project = context.project;
-    blocking_work::check(metadata, project, "tokio::task::spawn_blocking", || {
-        project.requests()
-    })
+    blocking_work::check(
+        metadata,
+        project.analysis,
+        "tokio::task::spawn_blocking",
+        || project.request_handlers(),
+    )
 }
 
 fn check_remote_call_in_transaction(
     context: &RuleContext<'_, '_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    checks::handlers::check_transactions(metadata, context.project, context.project.functions())
+    checks::handlers::check_transactions(metadata, context.project.analysis)
 }
 
 fn check_reqwest_client_inside_handler(
@@ -85,9 +88,9 @@ fn check_reqwest_client_inside_handler(
     let project = context.project;
     checks::handlers::check_http_clients(
         metadata,
-        project,
+        project.analysis,
         "Build the client at startup and share it through Axum's `State` extractor.",
-        || project.requests(),
+        || project.request_handlers(),
     )
 }
 

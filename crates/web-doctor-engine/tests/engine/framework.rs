@@ -2,13 +2,11 @@ use std::sync::LazyLock;
 
 use syn::{Item, ItemFn, Meta};
 use web_doctor_core::rust_rules::HandlerRule;
-use web_doctor_core::RuleSettings;
 use web_doctor_engine::checks::handlers;
-use web_doctor_engine::config::DoctorConfig;
-use web_doctor_engine::model::{Project, SourceFile};
+use web_doctor_engine::model::SourceFile;
 use web_doctor_engine::resolution::{FunctionSymbolKey, Handlers};
 use web_doctor_engine::source_index::function_start;
-use web_doctor_engine::{Analysis, Framework, RuleExecutionMode, RuleMetadata};
+use web_doctor_engine::{Analysis, AnalysisContext, Framework, RuleExecutionMode, RuleMetadata};
 
 /// Serves functions marked with `#[route("/path")]` and rejects `todo!` in them.
 pub struct AttributeFramework {
@@ -78,12 +76,8 @@ impl Framework for AttributeFramework {
         &*self.rules
     }
 
-    fn analyze(
-        &self,
-        project: &Project,
-        _config: &DoctorConfig,
-        settings: &RuleSettings<'_>,
-    ) -> Analysis {
+    fn analyze(&self, context: AnalysisContext<'_>) -> Analysis {
+        let project = context.project();
         let keys = project
             .source_index
             .production_files()
@@ -98,7 +92,7 @@ impl Framework for AttributeFramework {
         let diagnostics = self
             .rules
             .iter()
-            .filter(|rule| settings.is_enabled(rule.id))
+            .filter(|rule| context.settings().is_enabled(rule.id))
             .flat_map(|rule| {
                 handlers::check(
                     rule,
@@ -116,13 +110,9 @@ impl Framework for AttributeFramework {
         }
     }
 
-    fn describe_routes(
-        &self,
-        project: &Project,
-        _config: &DoctorConfig,
-        _settings: &RuleSettings<'_>,
-    ) -> String {
-        project
+    fn describe_routes(&self, context: AnalysisContext<'_>) -> String {
+        context
+            .project()
             .source_index
             .production_files()
             .flat_map(|file| self.routes(file))

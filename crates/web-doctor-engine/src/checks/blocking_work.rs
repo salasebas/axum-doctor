@@ -1,10 +1,12 @@
 //! Blocking calls that hold an async worker while a handler runs.
 
+use std::collections::BTreeSet;
+
 use web_doctor_core::{Category, Confidence, Diagnostic, RuleMetadataSpec, Severity};
 
 use crate::catalog::RuleMetadata;
-use crate::functions::{blocking_calls, BlockingWork, RequestCode};
-use crate::model::Project;
+use crate::context::AnalysisContext;
+use crate::functions::{blocking_calls, BlockingWork};
 use crate::source_index::source_range;
 
 #[must_use]
@@ -23,16 +25,17 @@ pub const fn spec(id: &'static str, remediation: &'static str) -> RuleMetadataSp
 
 /// Reports the blocking calls that handlers reach.
 ///
-/// `offload` names the function that runs blocking work on another thread. `requests` is
-/// called only when the source can hold such a call.
+/// `offload` names the function that runs blocking work on another thread. `handlers` returns
+/// positions in [`AnalysisContext::functions`]. It is called only when the source can hold such
+/// a call.
 #[must_use]
-pub fn check<'a, 'p: 'a>(
+pub fn check<'a>(
     metadata: &RuleMetadata,
-    project: &Project,
+    context: AnalysisContext<'_>,
     offload: &str,
-    requests: impl FnOnce() -> RequestCode<'a, 'p>,
+    handlers: impl FnOnce() -> &'a BTreeSet<usize>,
 ) -> Vec<Diagnostic> {
-    blocking_calls(project, requests)
+    blocking_calls(context, handlers)
         .into_iter()
         .map(|call| {
             metadata

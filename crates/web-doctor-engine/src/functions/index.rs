@@ -73,7 +73,7 @@ struct TypeAlias<'p> {
 
 pub struct FunctionIndex<'p> {
     pub functions: Vec<Function<'p>>,
-    symbols: FunctionSymbolIndex,
+    symbols: &'p FunctionSymbolIndex,
     free: BTreeMap<FunctionSymbolKey, usize>,
     methods: BTreeMap<(&'p SourceTarget, String, String), Vec<usize>>,
     receivers: BTreeMap<String, Vec<usize>>,
@@ -82,10 +82,10 @@ pub struct FunctionIndex<'p> {
 }
 
 impl<'p> FunctionIndex<'p> {
-    pub fn new(project: &'p Project) -> Self {
+    pub(crate) fn new(project: &'p Project, symbols: &'p FunctionSymbolIndex) -> Self {
         let mut index = Self {
             functions: Vec::new(),
-            symbols: FunctionSymbolIndex::new(&project.source_index, &project.workspace),
+            symbols,
             free: BTreeMap::new(),
             methods: BTreeMap::new(),
             receivers: BTreeMap::new(),

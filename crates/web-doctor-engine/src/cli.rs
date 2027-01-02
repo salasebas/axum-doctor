@@ -701,8 +701,8 @@ fn inspect_routes(analyzer: &Analyzer, args: ScanArgs) -> DoctorResult<ExitCode>
     let (project, config) = analyzer.load_project(&options)?;
     warn_about_unparsed_files(&project)?;
     let settings = analyzer.catalog().settings(&config);
-    for framework in analyzer.active_frameworks(&project.workspace) {
-        let routes = framework.describe_routes(&project, &config, &settings);
+    for routes in analyzer.run_frameworks(&project, &config, &settings, Framework::describe_routes)
+    {
         write_stdout(format_args!("{routes}"))?;
     }
     Ok(ExitCode::SUCCESS)

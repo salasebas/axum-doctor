@@ -80,7 +80,7 @@ fn check_upload_limit(context: &RuleContext<'_, '_>, metadata: &RuleMetadata) ->
             }
         }
     }
-    for form in rebuilt_forms(context.project.functions()) {
+    for form in rebuilt_forms(context.project.analysis.functions()) {
         let RebuiltForm {
             package,
             span,

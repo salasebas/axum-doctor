@@ -14,10 +14,11 @@ mod routing;
 mod server;
 
 use std::cell::OnceCell;
+use std::collections::BTreeSet;
 
-use web_doctor_engine::functions::{FunctionIndex, RequestCode};
 use web_doctor_engine::model::Project;
 use web_doctor_engine::resolution::Handlers;
+use web_doctor_engine::AnalysisContext;
 
 use crate::routes::RouteIndex;
 
@@ -30,52 +31,39 @@ pub(crate) use routing::MISSING_AUTHENTICATION;
 pub(crate) const AXUM: &str = "axum";
 
 pub(crate) struct RuleProject<'p> {
-    project: &'p Project,
+    analysis: AnalysisContext<'p>,
     route_index: RouteIndex,
     handlers: Handlers,
-    internal_listeners: &'p [String],
-    functions: OnceCell<FunctionIndex<'p>>,
     inbound: OnceCell<Inbound>,
 }
 
 impl<'p> RuleProject<'p> {
     pub(crate) const fn new(
-        project: &'p Project,
+        analysis: AnalysisContext<'p>,
         route_index: RouteIndex,
         handlers: Handlers,
-        internal_listeners: &'p [String],
     ) -> Self {
         Self {
-            project,
+            analysis,
             route_index,
             handlers,
-            internal_listeners,
-            functions: OnceCell::new(),
             inbound: OnceCell::new(),
         }
-    }
-
-    fn functions(&self) -> &FunctionIndex<'p> {
-        self.functions
-            .get_or_init(|| FunctionIndex::new(self.project))
     }
 
     fn inbound(&self) -> &Inbound {
         self.inbound.get_or_init(|| {
             inbound::inbound(
-                &self.project.workspace,
-                self.functions(),
+                &self.workspace,
+                self.analysis.functions(),
                 &self.handlers,
-                self.internal_listeners,
+                &self.analysis.config().detect.internal_listeners,
             )
         })
     }
 
-    fn requests(&self) -> RequestCode<'_, 'p> {
-        RequestCode {
-            index: self.functions(),
-            handlers: &self.inbound().request_handlers,
-        }
+    fn request_handlers(&self) -> &BTreeSet<usize> {
+        &self.inbound().request_handlers
     }
 
     fn services(&self) -> &[inbound::Service] {
@@ -91,7 +79,7 @@ impl std::ops::Deref for RuleProject<'_> {
     type Target = Project;
 
     fn deref(&self) -> &Self::Target {
-        self.project
+        self.analysis.project()
     }
 }
 

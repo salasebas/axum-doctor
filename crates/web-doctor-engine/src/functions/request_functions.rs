@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use proc_macro2::LineColumn;
@@ -14,7 +15,6 @@ use crate::source_index::LocalValues;
 
 use super::index::{Function, FunctionIndex};
 use super::production_code::is_test_statement;
-use super::RequestCode;
 
 pub(crate) struct RequestFunction<'p> {
     pub(crate) file: &'p SourceFile,
@@ -22,8 +22,11 @@ pub(crate) struct RequestFunction<'p> {
     pub(crate) is_handler: bool,
 }
 
-pub(crate) fn request_functions<'p>(requests: RequestCode<'_, 'p>) -> Vec<RequestFunction<'p>> {
-    let RequestCode { index, handlers } = requests;
+/// The handlers and the functions they reach.
+pub(crate) fn request_functions<'p>(
+    index: &FunctionIndex<'p>,
+    handlers: &BTreeSet<usize>,
+) -> Vec<RequestFunction<'p>> {
     let mut reached = handlers.clone();
     let mut pending = handlers.iter().copied().collect::<Vec<_>>();
     while let Some(id) = pending.pop() {

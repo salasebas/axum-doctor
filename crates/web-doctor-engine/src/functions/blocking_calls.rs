@@ -7,12 +7,12 @@ use syn::visit::{self, Visit};
 use syn::{Block, Expr, ExprCall, ExprMethodCall, FnArg, Item, Local, Path, Type};
 use web_doctor_core::rust_rules::visit_macro_arguments;
 
-use crate::model::{Project, SourceFile};
+use crate::context::AnalysisContext;
+use crate::model::SourceFile;
 use crate::source_index::{call_span, ungrouped_expression, LocalValues};
 use crate::visit_production_code;
 
 use super::index::{Function, FunctionIndex};
-use super::RequestCode;
 
 const SOURCE_MARKERS: [&str; 8] = [
     "argon2",
@@ -118,21 +118,25 @@ impl Receiver {
     }
 }
 
-pub(crate) fn blocking_calls<'a, 'p: 'a>(
-    project: &Project,
-    requests: impl FnOnce() -> RequestCode<'a, 'p>,
+pub(crate) fn blocking_calls<'a, 'p>(
+    context: AnalysisContext<'p>,
+    handlers: impl FnOnce() -> &'a BTreeSet<usize>,
 ) -> Vec<BlockingCall<'p>> {
-    let may_block = project.source_index.production_files().any(|file| {
-        SOURCE_MARKERS
-            .iter()
-            .any(|marker| file.text.contains(marker))
-    });
+    let may_block = context
+        .project()
+        .source_index
+        .production_files()
+        .any(|file| {
+            SOURCE_MARKERS
+                .iter()
+                .any(|marker| file.text.contains(marker))
+        });
     if !may_block {
         return Vec::new();
     }
-    let RequestCode { index, handlers } = requests();
+    let index = context.functions();
     let mut code = BTreeMap::new();
-    let mut pending = handlers
+    let mut pending = handlers()
         .iter()
         .rev()
         .map(|id| (*id, *id))

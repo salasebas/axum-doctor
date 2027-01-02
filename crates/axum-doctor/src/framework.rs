@@ -1,9 +1,8 @@
 use std::fmt;
 
-use web_doctor_core::RuleSettings;
-use web_doctor_engine::config::DoctorConfig;
-use web_doctor_engine::model::{Project, WorkspaceInfo};
-use web_doctor_engine::{Analysis, Framework, RuleMetadata};
+use web_doctor_engine::model::WorkspaceInfo;
+use web_doctor_engine::resolution::Handlers;
+use web_doctor_engine::{Analysis, AnalysisContext, Framework, RuleMetadata};
 
 use crate::route_index::build_route_index;
 use crate::routes::RouteIndex;
@@ -29,41 +28,24 @@ impl Framework for Axum {
         built_in_rules().rules()
     }
 
-    fn analyze(
-        &self,
-        project: &Project,
-        config: &DoctorConfig,
-        settings: &RuleSettings<'_>,
-    ) -> Analysis {
-        let (route_index, handlers) =
-            build_route_index(project, &config.detect, auth_extractors(config, settings));
+    fn analyze(&self, context: AnalysisContext<'_>) -> Analysis {
+        let (route_index, handlers) = route_index(context);
         let routes = route_index.routes.len();
-        let project = RuleProject::new(
-            project,
-            route_index,
-            handlers,
-            &config.detect.internal_listeners,
-        );
-        let context = RuleContext {
+        let project = RuleProject::new(context, route_index, handlers);
+        let rules = RuleContext {
             project: &project,
-            config,
+            config: context.config(),
         };
         Analysis {
-            diagnostics: build_registry().run(&context, settings),
+            diagnostics: build_registry().run(&rules, context.settings()),
             routes,
         }
     }
 
-    fn describe_routes(
-        &self,
-        project: &Project,
-        config: &DoctorConfig,
-        settings: &RuleSettings<'_>,
-    ) -> String {
-        let (routes, _) =
-            build_route_index(project, &config.detect, auth_extractors(config, settings));
+    fn describe_routes(&self, context: AnalysisContext<'_>) -> String {
+        let (routes, _) = route_index(context);
         RouteList {
-            workspace: &project.workspace,
+            workspace: &context.project().workspace,
             routes: &routes,
         }
         .to_string()
@@ -78,12 +60,21 @@ impl Framework for Axum {
     }
 }
 
-fn auth_extractors<'a>(config: &'a DoctorConfig, settings: &RuleSettings<'_>) -> &'a [String] {
-    if cfg!(feature = "unstable-api") || settings.is_enabled(MISSING_AUTHENTICATION) {
-        &config.detect.auth_extractors
+fn route_index(context: AnalysisContext<'_>) -> (RouteIndex, Handlers) {
+    let detect = &context.config().detect;
+    let uses_auth_extractors =
+        cfg!(feature = "unstable-api") || context.settings().is_enabled(MISSING_AUTHENTICATION);
+    let auth_extractors = if uses_auth_extractors {
+        detect.auth_extractors.as_slice()
     } else {
         &[]
-    }
+    };
+    build_route_index(
+        context.project(),
+        context.symbols(),
+        detect,
+        auth_extractors,
+    )
 }
 
 struct RouteList<'a> {

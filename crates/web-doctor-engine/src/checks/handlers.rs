@@ -1,10 +1,13 @@
 //! Calls that a request handler should not make.
 
+use std::collections::BTreeSet;
+
 use web_doctor_core::rust_rules::{remote_call_in_transaction, HandlerRule};
 use web_doctor_core::Diagnostic;
 
 use crate::catalog::RuleMetadata;
-use crate::functions::{request_functions, FunctionIndex, RemoteCalls, RequestCode};
+use crate::context::AnalysisContext;
+use crate::functions::{request_functions, RemoteCalls};
 use crate::model::{Project, SourceFile};
 use crate::resolution::Handlers;
 
@@ -36,22 +39,24 @@ pub fn check(
 
 /// Reports HTTP clients that handlers and the functions they call create.
 ///
-/// `requests` is called only when the source names `reqwest`.
+/// `handlers` returns positions in [`AnalysisContext::functions`]. It is called only when the
+/// source names `reqwest`.
 #[must_use]
-pub fn check_http_clients<'a, 'p: 'a>(
+pub fn check_http_clients<'a>(
     metadata: &RuleMetadata,
-    project: &Project,
+    context: AnalysisContext<'_>,
     help: &str,
-    requests: impl FnOnce() -> RequestCode<'a, 'p>,
+    handlers: impl FnOnce() -> &'a BTreeSet<usize>,
 ) -> Vec<Diagnostic> {
-    let uses_reqwest = project
+    let uses_reqwest = context
+        .project()
         .source_index
         .production_files()
         .any(|file| file.text.contains("reqwest"));
     if !uses_reqwest {
         return Vec::new();
     }
-    let mut functions = request_functions(requests());
+    let mut functions = request_functions(context.functions(), handlers());
     functions
         .sort_by_key(|function| (&function.file.path, function.file.view, function.is_handler));
     functions
@@ -80,11 +85,11 @@ pub fn check_http_clients<'a, 'p: 'a>(
 #[must_use]
 pub fn check_transactions(
     metadata: &RuleMetadata,
-    project: &Project,
-    index: &FunctionIndex<'_>,
+    context: AnalysisContext<'_>,
 ) -> Vec<Diagnostic> {
-    let remote_calls = RemoteCalls::find(index);
-    project
+    let remote_calls = RemoteCalls::find(context.functions());
+    context
+        .project()
         .source_index
         .production_files()
         .filter_map(SourceFile::parsed_source)

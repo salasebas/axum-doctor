@@ -25,13 +25,13 @@ pub(crate) use self::serve_calls::serve_calls;
 /// Handlers carry the `auth_extractors` that they name.
 pub(crate) fn build_route_index(
     project: &Project,
+    symbols: &FunctionSymbolIndex,
     detect: &DetectConfig,
     auth_extractors: &[String],
 ) -> (RouteIndex, Handlers) {
-    let symbols = FunctionSymbolIndex::new(&project.source_index, &project.workspace);
     let files = project.source_index.production_files().collect::<Vec<_>>();
     let auth_extractors = AuthExtractors::find(&files, auth_extractors);
-    let topology = extract_topology(&files, detect, &symbols, &auth_extractors);
+    let topology = extract_topology(&files, detect, symbols, &auth_extractors);
     let routes = RouteIndex {
         routes: topology.routes,
         routers: topology.routers,
