@@ -4,6 +4,7 @@
 """Compares the Actix route analyzer with the answers of generated apps."""
 
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -15,6 +16,7 @@ from collections import defaultdict
 from itertools import islice
 from pathlib import Path
 from random import Random
+from typing import TextIO
 
 from programs import HANDLERS, Program, program
 
@@ -22,6 +24,17 @@ HERE = Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 KINDS = ["another route is certain", "a route is missing", "the app is missing"]
 ERROR = re.compile(r"^src/cases\.rs:(\d+):\d+: error", re.MULTILINE)
+
+
+def lock(directory: Path) -> TextIO:
+    """Keeps other runs out of the directory until the returned file closes."""
+    directory.mkdir(parents=True, exist_ok=True)
+    file = (directory / "lock").open("w")
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(f"Another run uses {directory}. Wait for it, or pass a different --directory.")
+    return file
 
 
 def write_cases(project: Path, programs: list[Program]) -> list[int]:
@@ -129,7 +142,13 @@ def main() -> None:
     parser.add_argument("--directory", type=Path, default=REPOSITORY / "target/actix-soundness")
     options = parser.parse_args()
 
-    project = options.directory.resolve() / "project"
+    directory = options.directory.resolve()
+    with lock(directory):
+        check(directory, options)
+
+
+def check(directory: Path, options: argparse.Namespace) -> None:
+    project = directory / "project"
     shutil.copytree(HERE / "project", project, dirs_exist_ok=True)
     handler = 'pub async fn h{0}() -> &\'static str {{ concat!(module_path!(), "::h{0}") }}\n'
     (project / "src/handlers.rs").write_text("".join(map(handler.format, range(HANDLERS))))

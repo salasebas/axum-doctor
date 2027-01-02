@@ -182,8 +182,9 @@ uv run benchmarks/actix/soundness/soundness.py --seed 1 --reduce 20
 A program fails when a handler answers that the tree does not have, or when the tree leaves no
 way for the answer that Actix gave. Where the tree has an unresolved entry, every answer is
 allowed. The report groups the failures by the shapes in the program, and `--reduce` makes the
-programs small first. `--without "cfg import"` skips a shape whose failure is already known,
-and `--with` keeps only the programs that have one.
+programs small first. Runs at the same time need a different `--directory` each, and a second
+run in a directory that is in use stops with an error. `--without "cfg import"` skips a shape
+whose failure is already known, and `--with` keeps only the programs that have one.
 
 The comparison is the ignored test in
 [`soundness.rs`](../../crates/actix-doctor/src/soundness.rs), because it reads the private route
