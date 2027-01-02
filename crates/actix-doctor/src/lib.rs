@@ -2,11 +2,12 @@
 
 use web_doctor_core::{Category, Confidence, Diagnostic, Severity};
 
-#[allow(
-    dead_code,
-    reason = "the route index that turns Rust syntax into this model is the next step of #154"
-)]
+mod framework;
+mod route_index;
+#[allow(dead_code, reason = "the rules of the next step of #154 read the rest")]
 mod routing;
+
+pub use framework::ActixWeb;
 
 const RULE_ID: &str = "ACT2001";
 
