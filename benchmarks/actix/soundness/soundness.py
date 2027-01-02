@@ -20,7 +20,7 @@ from programs import HANDLERS, Program, program
 
 HERE = Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
-FALSE_CLAIM = "an unreachable route answered"
+KINDS = ["another route is certain", "a route is missing", "the app is missing"]
 ERROR = re.compile(r"^src/cases\.rs:(\d+):\d+: error", re.MULTILINE)
 
 
@@ -140,10 +140,11 @@ def main() -> None:
     chosen = (case for case in generated if wanted <= case.shapes() and not unwanted & case.shapes())
     programs, result = compare(project, list(islice(chosen, options.cases)))
     print(result["summary"])
-    worst_last = sorted(result["failures"], key=lambda failure: failure["kind"] == FALSE_CLAIM)
+    rank = lambda failure: KINDS.index(failure["kind"])
+    worst_last = sorted(result["failures"], key=rank, reverse=True)
     worst_of_case = {failure["case"]: failure for failure in worst_last}
     failures = [(programs[index], failure) for index, failure in worst_of_case.items()]
-    failures.sort(key=lambda failure: (failure[1]["kind"] != FALSE_CLAIM, len(failure[0].source())))
+    failures.sort(key=lambda failure: (rank(failure[1]), len(failure[0].source())))
     if options.reduce:
         print(f"Reduced the {min(options.reduce, len(failures))} worst of {len(failures)} failing programs.")
         failures = reduce(project, failures[:options.reduce], random)

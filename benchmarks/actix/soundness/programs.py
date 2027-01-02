@@ -10,6 +10,9 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from random import Random
 
+from tree import Many, Node, Part, Place, node, shapes, text, without_one
+from unusual import UnusualShapes
+
 PRELUDE = (
     "use crate::Entry;\n"
     "use actix_web::{get, guard, http::Method, post, route, routes, scope, services, web, App, "
@@ -18,75 +21,6 @@ PRELUDE = (
 LITERALS = ["", "/", "/a", "/b", "/{x}", "/a/b", "/a/{x}", "/{x}/b", "/{t}*"]
 PREFIXES = ["", "/a", "/b", "/{x}", "/a/b"]
 HANDLERS = 80
-WRAPPERS = {
-    "&& and ||", "async block", "break", "labelled break", "cfg statement", "condition that registers",
-    "early return", "if", "labelled block", "let else", "loop", "match",
-}
-
-
-@dataclass(frozen=True)
-class Many:
-    children: tuple[Node, ...]
-
-
-@dataclass(frozen=True)
-class Node:
-    parts: tuple[str | Node | Many, ...]
-    shape: str = ""
-
-
-type Part = str | Node | Many
-
-
-def node(*parts: Part, shape: str = "") -> Node:
-    return Node(parts, shape)
-
-
-def text(part: Part) -> str:
-    match part:
-        case str():
-            return part
-        case Many(children) | Node(children):
-            return "".join(map(text, children))
-
-
-def shapes(part: Part) -> Iterator[str]:
-    match part:
-        case Many(children):
-            for child in children:
-                yield from shapes(child)
-        case Node(parts, shape):
-            if shape:
-                yield shape
-            for child in parts:
-                yield from shapes(child)
-
-
-def bodies(part: Part) -> Iterator[Many]:
-    match part:
-        case Many():
-            yield part
-        case Node(parts):
-            for child in parts:
-                yield from bodies(child)
-
-
-def without_one(part: Part) -> Iterator[Part]:
-    """The same tree with one child of one `Many` removed, or replaced by its body."""
-    match part:
-        case Many(children):
-            for index, child in enumerate(children):
-                before, after = children[:index], children[index + 1 :]
-                yield Many(before + after)
-                if isinstance(child, Node) and child.shape in WRAPPERS:
-                    yield from (Many(before + body.children + after) for body in bodies(child) if body.children)
-                for smaller in without_one(child):
-                    yield Many((*before, smaller, *after))
-        case Node(parts, shape):
-            for index, child in enumerate(parts):
-                for smaller in without_one(child):
-                    yield Node((*parts[:index], smaller, *parts[index + 1 :]), shape)
-
 
 @dataclass(frozen=True)
 class Program:
@@ -103,7 +37,8 @@ class Program:
                 if name in self.items and name not in found:
                     found[name] = self.items[name]
                     waiting.append(self.items[name])
-        return [found[name] for name in sorted(found)]
+        is_macro = lambda name: text(found[name]).startswith("macro_rules!")
+        return [found[name] for name in sorted(found, key=lambda name: (not is_macro(name), name))]
 
     def source(self) -> str:
         body = "\n".join(text(item) for item in [*self.used(), self.main])
@@ -124,30 +59,14 @@ class Program:
                     yield replace(self, items={**self.items, name: smaller})
 
 
-@dataclass(frozen=True)
-class Place:
-    """Where a statement stands, which decides what it can do."""
-
-    kind: str
-    var: str
-    flags: tuple[str, ...] = ()
-    leave: str | None = None
-    is_app_function: bool = False
-    is_async: bool = False
-    loops: tuple[str, ...] = ()
-    depth: int = 0
-
-    def deeper(self, **changes) -> Place:
-        return replace(self, depth=self.depth + 1, **changes)
-
-
 @dataclass
-class Writer:
+class Writer(UnusualShapes):
     random: Random
     fuel: int
     items: dict[str, Node] = field(default_factory=dict)
     numbers: int = 0
     handlers: int = 0
+    unusual_left: int = 0
 
     def name(self, stem: str) -> str:
         self.numbers += 1
@@ -419,6 +338,8 @@ class Writer:
             ]
         if place.leave:
             options += [(3, lambda: self.early_return(place)), (1, lambda: self.let_else(place))]
+        if self.unusual_left:
+            options += [(weight * 4, lambda make=make: self.one_less(make)) for weight, make in self.unusual(place)]
         if place.is_app_function:
             options.append((2, lambda: self.other_app(place)))
         if place.is_async:
@@ -652,7 +573,7 @@ SIGNATURE = "a: bool, b: bool, c: bool"
 
 
 def program(random: Random) -> Program:
-    writer = Writer(random, fuel=random.randint(2, 12))
+    writer = Writer(random, fuel=random.randint(2, 12), unusual_left=random.choice([0, 1, 1, 1, 2, 2]))
     is_async = random.random() < 0.25
     place = Place("App", "app", ("a", "b", "c"), "return app;", True, is_async)
     body = node("let mut app = App::new()", writer.calls(place, 0, 2), ";\n", writer.statements(place, 4), "app\n}\n")

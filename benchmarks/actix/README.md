@@ -170,7 +170,8 @@ that error.
 
 [`soundness/`](soundness/) checks that the route tree of `actix-doctor` agrees with real Actix
 Web. It writes random functions that build an `App` with branches, loops, early returns,
-imports, macros and helpers. It compiles them once, sends 54 requests to each one under every
+imports, macros and helpers. Most of them also have one or two unusual shapes from
+[`unusual.py`](soundness/unusual.py), which the analyzer may not be able to read. It compiles them once, sends 54 requests to each one under every
 combination of its three settings, and compares the answers with the tree that the analyzer
 builds from the same source. It takes under a minute, and needs the crates in Cargo's cache.
 
