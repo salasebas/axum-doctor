@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use proc_macro2::{LineColumn, Span};
 use syn::spanned::Spanned;
+use syn::visit::Visit;
 use syn::{Block, Expr, ExprCall, ExprMethodCall, ExprPath, Item, ItemFn, Path, Stmt};
 
 use crate::config::DoctorConfig;
@@ -13,6 +14,7 @@ use crate::model::{
 use crate::source_index::{function_start, production_args};
 
 use super::bindings::{binding_uses, BindingFlow, UnfollowedCode};
+use super::blocks::{BlockRole, RouterBinding, RouterBlock};
 use super::materialize::TopologyMaterializer;
 use super::model::{
     CloneSource, ExtractedTopology, FallbackCall, FileId, FunctionSymbolKey, HandlerReference,
@@ -24,7 +26,6 @@ use super::paths::{
     method_span, path_segments, registers_routes_macro, rooted_segments, route_path_literal,
     router_binding, router_id, span_start,
 };
-use super::served::served_routers;
 use super::symbols::FunctionSymbolIndex;
 
 pub(super) fn extract_topology(
@@ -149,8 +150,12 @@ impl<'a> RouteCollector<'a> {
             config: self.config,
             scope: Scope::new(file, module_path, function),
             collector: self,
-            env: BTreeMap::new(),
-            flows: BTreeMap::new(),
+            scope_end: function.block.span().end(),
+            blocks: Vec::new(),
+            uses: binding_uses(&function.block, &file.test_code),
+            analyzed_blocks: BTreeSet::new(),
+            returns_from_function: true,
+            pending_binding: None,
             unfollowed_returns: Vec::new(),
             served: Vec::new(),
             candidate_roots: Vec::new(),
@@ -250,14 +255,23 @@ fn merge_file_views(files: &[&SourceFile], routes: Vec<(FileId, RouteInfo)>) -> 
     merged
 }
 
-struct FunctionRouteAnalyzer<'a, 'file> {
-    file: &'file SourceFile,
+enum PendingBinding {
+    New(String, RouterBinding),
+    Extended(String, BindingFlow, Vec<RouterCall>),
+}
+
+pub(super) struct FunctionRouteAnalyzer<'a, 'file> {
+    pub(super) file: &'file SourceFile,
     file_id: FileId,
     config: &'file DoctorConfig,
-    scope: Scope,
+    pub(super) scope: Scope,
+    pub(super) scope_end: LineColumn,
     collector: &'a mut RouteCollector<'file>,
-    env: BTreeMap<String, RouterSummary>,
-    flows: BTreeMap<String, BindingFlow>,
+    pub(super) blocks: Vec<RouterBlock>,
+    pub(super) uses: BTreeMap<String, Vec<LineColumn>>,
+    pub(super) analyzed_blocks: BTreeSet<LineColumn>,
+    pub(super) returns_from_function: bool,
+    pending_binding: Option<PendingBinding>,
     unfollowed_returns: Vec<RouterCall>,
     served: Vec<(RouterSummary, Range<LineColumn>)>,
     candidate_roots: Vec<RouterSummary>,
@@ -266,65 +280,38 @@ struct FunctionRouteAnalyzer<'a, 'file> {
 
 impl FunctionRouteAnalyzer<'_, '_> {
     fn analyze_body(&mut self, body: &Block) {
-        for statement in &body.stmts {
-            if self.file.test_code.contains(statement.span()) {
-                continue;
-            }
-            self.follow_served_routers(statement);
-            let followed = match statement {
-                Stmt::Local(local) => self.analyze_local(local),
-                Stmt::Expr(expr, semicolon) => {
-                    self.analyze_expression_statement(expr, semicolon.is_none())
-                }
-                Stmt::Item(_) => true,
-                Stmt::Macro(_) => false,
-            };
-            if !followed {
-                self.record_unfollowed_code(statement);
-            }
-            if let Stmt::Local(local) = statement {
-                self.scope.bind_pattern(&local.pat);
-            }
-        }
-
-        let uses = binding_uses(body, &self.file.test_code);
-        let positions = |name: &str| uses.get(name).map(Vec::as_slice).unwrap_or_default();
-        let mut routers = std::mem::take(&mut self.env);
-        while let Some((name, source)) = routers.iter().find_map(|(name, summary)| {
-            let source = summary.plain_clone_of.clone()?;
-            self.flows[name]
-                .is_unused(positions(name))
-                .then(|| (name.clone(), source))
-        }) {
-            routers.remove(&name);
-            if let Some(flow) = self.flows.get_mut(&source.binding) {
-                flow.discard_clone(source.cloned_at);
-            }
-        }
-        for (name, summary) in routers {
-            if !self.flows[&name].only_forwarded(positions(&name)) {
-                self.push_candidate_root(summary);
-            }
-        }
+        self.analyze_block(body, BlockRole::FunctionBody);
         for (summary, router) in std::mem::take(&mut self.served) {
             self.push_served_root(summary, router.start);
         }
     }
 
-    fn follow_served_routers(&mut self, statement: &Stmt) {
-        for served in served_routers(statement, self.file, &self.scope) {
-            let nested = &served.scope.blocks[self.scope.blocks.len()..];
-            let mut env = self.env.clone();
-            env.retain(|name, _| !nested.iter().any(|block| block.binds_value(name)));
-            let outer_env = std::mem::replace(&mut self.env, env);
-            let outer_scope = std::mem::replace(&mut self.scope, served.scope);
-            let summary = self.router_from_expr(&served.router);
-            self.scope = outer_scope;
-            self.env = outer_env;
-            if let Some(summary) = summary {
-                let span = served.router.span();
-                self.served.push((summary, span.start()..span.end()));
+    pub(super) fn analyze_statement(&mut self, statement: &Stmt) {
+        let followed = match statement {
+            Stmt::Local(local) => self.analyze_local(local),
+            Stmt::Expr(expr, semicolon) => {
+                self.analyze_expression_statement(expr, semicolon.is_none())
             }
+            Stmt::Item(_) => true,
+            Stmt::Macro(_) => false,
+        };
+        let binding = self.pending_binding.take();
+        self.visit_stmt(statement);
+        if let Some(binding) = binding {
+            self.install_binding(binding);
+        }
+        if !followed {
+            self.record_unfollowed_code(statement);
+        }
+        if let Stmt::Local(local) = statement {
+            self.bind_pattern(&local.pat, local.span().end());
+        }
+    }
+
+    pub(super) fn follow_served_router(&mut self, router: &Expr) {
+        if let Some(summary) = self.router_from_expr(router) {
+            let span = router.span();
+            self.served.push((summary, span.start()..span.end()));
         }
     }
 
@@ -353,12 +340,23 @@ impl FunctionRouteAnalyzer<'_, '_> {
             {
                 continue;
             }
-            if self.env.contains_key(&name) && !self.file.test_code.contains(call.span()) {
-                let unresolved = self.unfollowed_registration(call);
-                if let Some(router) = self.env.get_mut(&name) {
-                    router.operations.extend(unresolved);
-                }
+            let Some(depth) = self.visible_router(&name) else {
+                continue;
+            };
+            if self.blocks[depth].routers[&name]
+                .flow
+                .is_hidden_at(position)
+                || self.file.test_code.contains(call.span())
+            {
+                continue;
             }
+            let unresolved = self.unfollowed_registration(call);
+            if let Some(router) = self.blocks[depth].routers.get_mut(&name) {
+                router.summary.operations.extend(unresolved);
+            }
+        }
+        if !self.returns_from_function {
+            return;
         }
         for returned in code.returns {
             if !self.file.test_code.contains(returned.span()) && !is_err(returned) {
@@ -396,6 +394,9 @@ impl FunctionRouteAnalyzer<'_, '_> {
             }
         };
         let router = production_args(&call.args, &self.file.test_code).last()?;
+        if self.uses_only_nested_routers(router) {
+            self.router_from_expr(router);
+        }
         Some(self.unfollowed_call(
             kind,
             compact_reference(router, self.file),
@@ -430,38 +431,66 @@ impl FunctionRouteAnalyzer<'_, '_> {
         self.bind_router(name, &init.expr)
     }
 
-    fn bind_router(&mut self, name: String, value: &Expr) -> bool {
-        let (receiver, calls) = method_chain(value);
-        if self.env.contains_key(&name) && expr_path_ident(receiver).as_ref() == Some(&name) {
-            let operations = self.router_operations(calls);
-            self.mark_assigned(&name, value);
-            if let Some(summary) = self.env.get_mut(&name) {
-                summary.plain_clone_of = None;
-                summary.operations.extend(operations);
+    fn install_binding(&mut self, binding: PendingBinding) {
+        let depth = self.blocks.len() - 1;
+        let routers = &mut self.blocks[depth].routers;
+        match binding {
+            PendingBinding::New(name, router) => {
+                routers.insert(name, router);
             }
+            PendingBinding::Extended(name, flow, operations) => {
+                if let Some(router) = routers.get_mut(&name) {
+                    router.flow = flow;
+                    router.summary.plain_clone_of = None;
+                    router.summary.operations.extend(operations);
+                }
+            }
+        }
+    }
+
+    fn bind_router(&mut self, name: String, value: &Expr) -> bool {
+        let depth = self.blocks.len() - 1;
+        let flow = BindingFlow::assigned_at(value.span().end());
+        let (receiver, calls) = method_chain(value);
+        if self.blocks[depth].routers.contains_key(&name)
+            && expr_path_ident(receiver).as_ref() == Some(&name)
+        {
+            let operations = self.router_operations(calls);
+            self.pending_binding = Some(PendingBinding::Extended(name, flow, operations));
             return true;
         }
 
         let Some(mut summary) = self.router_from_expr(value) else {
             return false;
         };
+        let continues_outer_router = self.blocks[..depth]
+            .iter()
+            .flat_map(|block| block.routers.values())
+            .any(|router| router.summary.id == summary.id);
+        if continues_outer_router {
+            let start = span_start(value.span());
+            summary.span = self.file.span_at(start.line, start.column + 1);
+            summary.id = router_id(self.file, &summary.span);
+        }
         summary.label = Some(name.clone());
-        self.mark_assigned(&name, value);
-        self.env.insert(name, summary);
+        self.pending_binding = Some(PendingBinding::New(name, RouterBinding { summary, flow }));
         true
     }
 
-    fn mark_assigned(&mut self, name: &str, value: &Expr) {
-        let flow = BindingFlow::assigned_at(value.span().end());
-        self.flows.insert(name.to_owned(), flow);
-    }
-
     fn analyze_expression_statement(&mut self, expr: &Expr, is_tail_expression: bool) -> bool {
+        let depth = self.blocks.len() - 1;
+        let role = self.blocks[depth].role;
         if let Expr::Assign(assign) = expr {
             let Some(name) = expr_path_ident(&assign.left) else {
                 return false;
             };
-            return self.bind_router(name, &assign.right);
+            let binds_here = role == BlockRole::FunctionBody
+                || self
+                    .scope
+                    .blocks
+                    .last()
+                    .is_some_and(|scope| scope.binds_value(&name));
+            return binds_here && self.bind_router(name, &assign.right);
         }
 
         let returned = match expr {
@@ -472,6 +501,19 @@ impl FunctionRouteAnalyzer<'_, '_> {
         let Some(returned) = returned else {
             return false;
         };
+        let is_return = matches!(expr, Expr::Return(_));
+        match role {
+            BlockRole::RouterValue if !is_return => {
+                let value = self.router_from_expr(returned);
+                let followed = value.is_some();
+                self.blocks[depth].value = value;
+                return followed;
+            }
+            BlockRole::RouterValue | BlockRole::Nested | BlockRole::MountedRouter => {
+                return self.follow_escaping_router(returned) && !is_return;
+            }
+            BlockRole::FunctionBody => {}
+        }
         let inner = ok_argument(returned, self.file);
         let Some(mut summary) = self.router_from_expr(inner.unwrap_or(returned)) else {
             return false;
@@ -484,7 +526,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
         true
     }
 
-    fn push_candidate_root(&mut self, summary: RouterSummary) {
+    pub(super) fn push_candidate_root(&mut self, summary: RouterSummary) {
         if let Some(existing) = self
             .candidate_roots
             .iter_mut()
@@ -500,7 +542,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
         }
     }
 
-    fn router_from_expr(&mut self, expr: &Expr) -> Option<RouterSummary> {
+    pub(super) fn router_from_expr(&mut self, expr: &Expr) -> Option<RouterSummary> {
         match expr {
             Expr::Call(call)
                 if is_router_constructor(call, self.file, &self.scope, self.collector.symbols) =>
@@ -519,10 +561,15 @@ impl FunctionRouteAnalyzer<'_, '_> {
                 let clone = calls
                     .last()
                     .filter(|call| call.method == "clone" && call.args.is_empty())
-                    .zip(expr_path_ident(receiver));
+                    .zip(expr_path_ident(receiver))
+                    .and_then(|(call, source)| {
+                        let block = self.visible_router(&source)?;
+                        Some((call, block, source))
+                    });
                 summary.plain_clone_of = None;
-                if let Some((call, source)) = clone {
+                if let Some((call, block, source)) = clone {
                     summary.plain_clone_of = (calls.len() == 1).then(|| CloneSource {
+                        block,
                         binding: source,
                         cloned_at: call.method.span().start(),
                     });
@@ -536,32 +583,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
             Expr::Path(path) => self.router_from_path(path),
             Expr::Group(group) => self.router_from_expr(&group.expr),
             Expr::Paren(paren) => self.router_from_expr(&paren.expr),
-            Expr::Block(block) => {
-                let Stmt::Expr(tail, None) = block
-                    .block
-                    .stmts
-                    .iter()
-                    .rfind(|statement| !self.file.test_code.contains(statement.span()))?
-                else {
-                    return None;
-                };
-                let outer = self.scope.clone();
-                self.scope.add_bindings(self.file, &block.block);
-                for statement in &block.block.stmts {
-                    if let Stmt::Local(local) = statement {
-                        if !self.file.test_code.contains(local.span()) {
-                            self.scope.bind_pattern(&local.pat);
-                        }
-                    }
-                }
-                let (_, preceding) = block.block.stmts.split_last()?;
-                for statement in preceding {
-                    self.record_unfollowed_code(statement);
-                }
-                let summary = self.router_from_expr(tail);
-                self.scope = outer;
-                summary
-            }
+            Expr::Block(block) => self.analyze_nested_block(&block.block, BlockRole::RouterValue),
             _ => None,
         }
     }
@@ -570,11 +592,10 @@ impl FunctionRouteAnalyzer<'_, '_> {
         let segments = path_segments(&path.path)?;
         if segments.len() == 1 {
             let name = segments.first()?;
-            let summary = self.env.get(name).cloned()?;
-            if let Some(flow) = self.flows.get_mut(name) {
-                flow.forward();
-            }
-            return Some(summary);
+            let depth = self.visible_router(name)?;
+            let router = self.blocks[depth].routers.get_mut(name)?;
+            router.flow.forward();
+            return Some(router.summary.clone());
         }
 
         self.collector.resolve_router(&self.scope, &path.path)
@@ -896,7 +917,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
     }
 }
 
-fn ok_argument<'a>(expr: &'a Expr, file: &'a SourceFile) -> Option<&'a Expr> {
+pub(super) fn ok_argument<'a>(expr: &'a Expr, file: &'a SourceFile) -> Option<&'a Expr> {
     let Expr::Call(call) = expr else {
         return None;
     };

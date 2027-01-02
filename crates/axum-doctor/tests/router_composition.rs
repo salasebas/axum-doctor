@@ -5,7 +5,7 @@ mod support;
 use std::error::Error;
 use std::fs;
 
-use axum_doctor::unstable::{build_project_snapshot, ProjectSnapshot};
+use axum_doctor::unstable::{build_project_snapshot, ProjectSnapshot, RouteInfo};
 use axum_doctor::{run_check, Profile, ScanOptions};
 use camino::Utf8PathBuf;
 
@@ -313,6 +313,157 @@ fn served_routers_keep_the_routes_and_layers_written_inline() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn routers_bound_in_nested_blocks_match_the_function_level() -> TestResult {
+    let secured = r#"let app = Router::new().nest("/items", items()).layer(auth());"#;
+    let served = format!("{secured} axum::serve(listener, app).await.unwrap();");
+    let protected = &["/items/new [auth()]"][..];
+    let cases = [
+        (format!("tokio::spawn(async move {{ {served} }}).await;"), protected),
+        (format!("if tls {{ {served} }}"), protected),
+        (format!("match mode {{ Mode::Http => {{ {served} }} _ => {{}} }}"), protected),
+        (format!("loop {{ {{ {served} }} }}"), protected),
+        (format!("tokio::select! {{ _ = async {{ {served} }} => {{}} }}"), protected),
+        (format!("tokio::spawn(async move {{ {secured} unknown(app).await }});"), protected),
+        (
+            "tokio::spawn(async move { let app = items(); let app = app.layer(auth()); axum::serve(listener, app).await });".into(),
+            &["/new [auth()]"],
+        ),
+        (
+            "tokio::spawn(async move { let mut app = items(); app = app.layer(auth()); axum::serve(listener, app).await });".into(),
+            &["/new [auth()]"],
+        ),
+        (
+            r#"let app = { let api = items(); Router::new().nest("/api", api) }; axum::serve(listener, app.layer(auth())).await"#.into(),
+            &["/api/new [auth()]"],
+        ),
+        (
+            r#"let app = if open { let api = items(); Router::new().nest("/api", api).layer(auth()) } else { other() };"#.into(),
+            &["/api/new [auth()]"],
+        ),
+        (
+            "let app = items(); tokio::spawn(async move { let app = app.layer(auth()); axum::serve(listener, app).await });".into(),
+            &["/new [auth()]"],
+        ),
+        (
+            "let unused = { let inner = items(); inner.clone() };".into(),
+            &["/new []"],
+        ),
+        (
+            r#"unknown({ let _other = items(); Router::new().route("/inline", get(show)) });"#.into(),
+            &["/new []"],
+        ),
+        (
+            r#"let app = items(); { let app = Router::new().with_state({ axum::serve(a, app.layer(auth())).await; }); }"#.into(),
+            &["/new [auth()]"],
+        ),
+        (
+            r#"tokio::join!(async { #[cfg(test)] let app = Router::new().route("/test", get(show)); })"#.into(),
+            &["/new []"],
+        ),
+        (
+            "let app = items(); if let Some(app) = wrap(app.layer(auth())) { unknown(app) }".into(),
+            &["/new []"],
+        ),
+        (
+            "let app = items(); for listener in listeners { let app = app.clone(); tokio::spawn(async move { axum::serve(listener, app).await }); }".into(),
+            &["/new []"],
+        ),
+        (
+            "let app = items(); if open { let app = app.layer(auth()); unknown(app) } else { unknown(app) }".into(),
+            &["/new [auth()]", "/new []"],
+        ),
+        (
+            "let app = items(); if open { let app = app.layer(auth()); unknown(app) } else { let app = app.layer(admin()); unknown(app) }".into(),
+            &["/new [auth()]", "/new [admin()]"],
+        ),
+        (
+            r#"let app = items(); if open { let app = Router::new().route("/inner", get(show)); axum::serve(a, app).await; } axum::serve(b, app.layer(auth())).await"#.into(),
+            &["/inner []", "/new [auth()]"],
+        ),
+        (
+            r#"let app = items(); tokio::join!(async { let app = Router::new().route("/inner", get(show)); axum::serve(a, app).await }, axum::serve(b, app.layer(auth())));"#.into(),
+            &["/inner []", "/new [auth()]"],
+        ),
+        (
+            r#"let app = items(); if open { let app = other(); app.route("/lost", get(show)); } axum::serve(b, app).await"#.into(),
+            &["/new []"],
+        ),
+        (
+            "tokio::spawn(async move { unknown(Router::new().nest(\"/items\", items())).await });".into(),
+            &["/new []"],
+        ),
+    ];
+    let sources = cases
+        .iter()
+        .enumerate()
+        .map(|(index, (body, _))| {
+            (
+                format!("src/case_{index}.rs"),
+                format!(
+                    r#"use axum::{{routing::{{get, post}}, Router}};
+                    fn items() -> Router {{ Router::new().route("/new", post(create)) }}
+                    async fn run() {{ {body} }}"#
+                ),
+            )
+        })
+        .collect::<Vec<_>>();
+    let modules = (0..cases.len())
+        .map(|index| format!("mod case_{index};\n"))
+        .collect::<String>();
+    let mut files = vec![SERVICE, ("src/lib.rs", modules.as_str())];
+    files.extend(
+        sources
+            .iter()
+            .map(|(path, source)| (path.as_str(), source.as_str())),
+    );
+    let snapshot = snapshot_of(&files)?;
+    for ((body, expected), (path, _)) in cases.iter().zip(&sources) {
+        let routes = snapshot
+            .route_index
+            .routes
+            .iter()
+            .filter(|route| route.span.file.as_str() == path)
+            .map(described)
+            .collect::<Vec<_>>();
+        assert_eq!(routes, *expected, "{body}");
+    }
+    assert!(snapshot.route_index.unresolved_references.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_nested_router_added_to_an_outer_one_is_not_listed_on_its_own() -> TestResult {
+    let snapshot = snapshot_of(&[
+        SERVICE,
+        (
+            "src/lib.rs",
+            r#"use axum::{routing::post, Router};
+            pub fn app(debug: bool) -> Router {
+                let layer = Router::new();
+                let mut app = Router::new().route("/known", post(create));
+                if debug {
+                    let extra = Router::new().route("/debug", post(create));
+                    app = app.merge(extra.layer(trace()));
+                }
+                if debug {
+                    app = app.merge({ let more = Router::new().route("/more", post(create)); more });
+                    let braced = Router::new().route("/braced", post(create));
+                    app = app.merge({ braced });
+                    app = app.nest("/mixed", { let mixed = Router::new().route("/mixed", post(create)); mixed.merge(layer) });
+                }
+                app.layer(auth())
+            }"#,
+        ),
+    ])?;
+    assert_eq!(layers(&snapshot), ["/known [auth()]"]);
+    assert_eq!(
+        snapshot.route_index.unresolved_references[0].reference,
+        "extra.layer(trace())"
+    );
+    Ok(())
+}
+
 const WORKSPACE: [(&str, &str); 3] = [
     (
         "Cargo.toml",
@@ -439,10 +590,9 @@ fn snapshot_of(files: &[(&str, &str)]) -> Result<ProjectSnapshot, Box<dyn Error>
 }
 
 fn layers(snapshot: &ProjectSnapshot) -> Vec<String> {
-    snapshot
-        .route_index
-        .routes
-        .iter()
-        .map(|route| format!("{} [{}]", route.path, route.router_layers.join(" ")))
-        .collect()
+    snapshot.route_index.routes.iter().map(described).collect()
+}
+
+fn described(route: &RouteInfo) -> String {
+    format!("{} [{}]", route.path, route.router_layers.join(" "))
 }
