@@ -1,0 +1,258 @@
+{
+  "ai_assisted": [
+    {
+      "name": "kiss-mail",
+      "url": "https://github.com/quinnjr/kiss-mail.git",
+      "sha": "ff87c59d7bf1716d9ce56f58a1dd67db55337733",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "vynil",
+      "url": "https://github.com/vynil-org/vynil.git",
+      "sha": "4a5c585f1d9bc3a9064f562552ed6e84db668013",
+      "manifest": "Cargo.toml",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "n8n-rustful-operator",
+      "url": "https://github.com/jakub-k-slys/n8n-rustful-operator.git",
+      "sha": "5dac1be8619b0cda1943114fb2b062a45101ecd2",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "tugboat",
+      "url": "https://github.com/SiLeader/tugboat.git",
+      "sha": "34c975b3743e900ad04b54381c9cadac4f8d0a1e",
+      "manifest": "Cargo.toml",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "MoosicBox",
+      "url": "https://github.com/MoosicBox/MoosicBox.git",
+      "sha": "ca4d33294f201ca87a07d5ca6a9ad4903d95bede",
+      "manifest": "Cargo.toml",
+      "license": "MPL-2.0"
+    },
+    {
+      "name": "bento",
+      "url": "https://github.com/bento-pm/bento.git",
+      "sha": "93fbcc0a7479158b5fdb27c2c670e3eed6f15a1e",
+      "manifest": "Cargo.toml",
+      "license": "AGPL-3.0"
+    },
+    {
+      "name": "namazu",
+      "url": "https://github.com/nlfiedler/namazu.git",
+      "sha": "4f3dd810b71558a299777962749b9c35c5656557",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "escrow",
+      "url": "https://github.com/SierraSoftworks/escrow.git",
+      "sha": "a3b9e650c95a78715b20dd06070fb120bbb6d678",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "integration-home-assistant",
+      "url": "https://github.com/unfoldedcircle/integration-home-assistant.git",
+      "sha": "445029f1c855d9cae2cf22b041114efee168844d",
+      "manifest": "Cargo.toml",
+      "license": "MPL-2.0"
+    },
+    {
+      "name": "cordelia-node",
+      "url": "https://github.com/seed-drill/cordelia-node.git",
+      "sha": "7ed9b947b26fe3bd4a49261589802c3c94a7a81e",
+      "manifest": "Cargo.toml",
+      "license": "AGPL-3.0"
+    },
+    {
+      "name": "eitaro",
+      "url": "https://github.com/anekos/eitaro.git",
+      "sha": "1f555f8e13179c2423b246a4a4a23aa286671a62",
+      "manifest": "Cargo.toml",
+      "license": "MIT OR Apache-2.0"
+    },
+    {
+      "name": "blocra-backend",
+      "url": "https://github.com/Blocra-HQ/blocra-backend.git",
+      "sha": "640908c03c43a5dc94e89543c079008ff4e84f9f",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "Barbacane",
+      "url": "https://github.com/Titouanlvt/Barbacane.git",
+      "sha": "c4f90ccbfd044c9fce3830b8ce9888290b4969a5",
+      "manifest": "Cargo.toml",
+      "license": "GPL-3.0"
+    },
+    {
+      "name": "passman_ts_rs",
+      "url": "https://github.com/IsaacSteadman/passman_ts_rs.git",
+      "sha": "b285a897da165572ccf2a302d8ea6681ab2fb853",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "Epick-em",
+      "url": "https://github.com/Epitechtek5/Epick-em.git",
+      "sha": "f883067efc4d6d3af9cdd9928ddaf86a71b05b68",
+      "manifest": "backend/Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "mercuryland",
+      "url": "https://github.com/champsing/mercuryland.git",
+      "sha": "2a223453bb52767ff41bde83dcd292d84a97e7f7",
+      "manifest": "Cargo.toml",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "it-tools",
+      "url": "https://github.com/dyrnq/it-tools.git",
+      "sha": "6569405d780ae9da57e378edf14bef0714cddc3e",
+      "manifest": "Cargo.toml",
+      "license": "GPL-3.0"
+    },
+    {
+      "name": "solid-pod-rs",
+      "url": "https://github.com/DreamLab-AI/solid-pod-rs.git",
+      "sha": "3d28c2bbbc8fd9c51ac2bdb40c6258ddb0bb4c79",
+      "manifest": "Cargo.toml",
+      "license": "AGPL-3.0"
+    },
+    {
+      "name": "nanace",
+      "url": "https://github.com/felichita/nanace.git",
+      "sha": "85ee8590e83f194de905d08c9433409383ed52ea",
+      "manifest": "Cargo.toml",
+      "license": "Apache-2.0"
+    }
+  ],
+  "popular": [
+    {
+      "name": "qdrant",
+      "url": "https://github.com/qdrant/qdrant.git",
+      "sha": "59dc45d1027ff33546093a6448b28a53d719544b",
+      "manifest": "Cargo.toml",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "platform",
+      "url": "https://github.com/hcengineering/platform.git",
+      "sha": "a1dd19d4f7699e8b8d9e0dbeb610c7884b6255bc",
+      "manifest": "foundations/hulylake/Cargo.toml",
+      "license": "EPL-2.0"
+    },
+    {
+      "name": "MaaAssistantArknights",
+      "url": "https://github.com/MaaAssistantArknights/MaaAssistantArknights.git",
+      "sha": "ac348a555eda2dc44687ce6bef9b194464e6c369",
+      "manifest": "src/Rust/Cargo.toml",
+      "license": "AGPL-3.0"
+    },
+    {
+      "name": "MemoryBear",
+      "url": "https://github.com/SuanmoSuanyangTechnology/MemoryBear.git",
+      "sha": "a344d84679f64f681e967a3c996b4c7977be81a4",
+      "manifest": "sandbox/Cargo.toml",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "miniserve",
+      "url": "https://github.com/svenstaro/miniserve.git",
+      "sha": "5a3544d0b4c6d69ba0c41254a555517aff96ebbb",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "Telegram-Drive",
+      "url": "https://github.com/caamer20/Telegram-Drive.git",
+      "sha": "d04d20f22967470ae22195cedbb80fcf336b5b15",
+      "manifest": "app/src-tauri/Cargo.toml",
+      "license": "GPL-3.0"
+    },
+    {
+      "name": "book-searcher",
+      "url": "https://github.com/zu1k/book-searcher.git",
+      "sha": "64ac0b2bb73b23ab19e1a78c43c6a8bbd6706133",
+      "manifest": "Cargo.toml",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "iggy",
+      "url": "https://github.com/apache/iggy.git",
+      "sha": "8471cd38afbd405ffb37b003baa194963d775eda",
+      "manifest": "Cargo.toml",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "zksync",
+      "url": "https://github.com/matter-labs/zksync.git",
+      "sha": "1d89d1bcf8913c1623c1c889921c3b9472ad9ffa",
+      "manifest": "Cargo.toml",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "microbin",
+      "url": "https://github.com/szabodanika/microbin.git",
+      "sha": "4f4123e8ad55f48dd9fd69cddb065b67f58d4799",
+      "manifest": "Cargo.toml",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "chunkr",
+      "url": "https://github.com/lumina-ai-inc/chunkr.git",
+      "sha": "f7aafd9a7af5e87f1d847eadcbffccf1e54581e3",
+      "manifest": "core/Cargo.toml",
+      "license": "AGPL-3.0"
+    },
+    {
+      "name": "lmnr",
+      "url": "https://github.com/lmnr-ai/lmnr.git",
+      "sha": "f8abaea510c4f1d92da214a708cabcee873efe16",
+      "manifest": "app-server/Cargo.toml",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "nixpacks",
+      "url": "https://github.com/railwayapp/nixpacks.git",
+      "sha": "144b4f9ab1c3943af4dfe76d3c79d91263f5b465",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "log-lottery",
+      "url": "https://github.com/LOG1997/log-lottery.git",
+      "sha": "d26c364999fe740409956b9b98287d4020714e28",
+      "manifest": "ws_server/Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "headway",
+      "url": "https://github.com/headwaymaps/headway.git",
+      "sha": "9e030acabbdec7e4c1377b28ff7e296dabf17f4b",
+      "manifest": "Cargo.toml",
+      "license": "MIT OR Apache-2.0"
+    },
+    {
+      "name": "rustviz",
+      "url": "https://github.com/rustviz/rustviz.git",
+      "sha": "bb6a82c36f52ae85ffdddf5153ccae6f40d073e1",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "habitat",
+      "url": "https://github.com/habitat-sh/habitat.git",
+      "sha": "8f4d94486bb35eb5d4ccd5d2b45ed7ba1c6d5c99",
+      "manifest": "Cargo.toml",
+      "license": "Apache-2.0"
+    }
+  ]
+}
