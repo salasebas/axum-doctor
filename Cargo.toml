@@ -15,17 +15,17 @@ members = [
 exclude = ["crates/actix-doctor/fixtures/*", "crates/axum-doctor/fixtures/*"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.0.2"
 edition = "2021"
 rust-version = "1.91"
 license = "MIT"
 repository = "https://github.com/salasebas/web-doctor"
 
 [workspace.dependencies]
-axum-doctor = { path = "crates/axum-doctor", version = "0.0.1" }
-laravel-rust-doctor = { path = "crates/laravel-rust-doctor", version = "0.0.1" }
-web-doctor-core = { path = "crates/web-doctor-core", version = "0.0.1" }
-web-doctor-engine = { path = "crates/web-doctor-engine", version = "0.0.1" }
+axum-doctor = { path = "crates/axum-doctor", version = "0.0.2" }
+laravel-rust-doctor = { path = "crates/laravel-rust-doctor", version = "0.0.2" }
+web-doctor-core = { path = "crates/web-doctor-core", version = "0.0.2" }
+web-doctor-engine = { path = "crates/web-doctor-engine", version = "0.0.2" }
 actix-router = "=0.5.10"
 assert_cmd = "2.2.2"
 camino = { version = "1.2.4", features = ["serde1"] }
