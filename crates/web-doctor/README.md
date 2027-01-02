@@ -6,7 +6,7 @@ Run Web Doctor from your Axum project to check routes, middleware, and handlers.
 cargo install web-doctor --locked
 cargo web-doctor check
 cargo web-doctor rules
-cargo web-doctor explain AXD3005
+cargo web-doctor explain AXD3006
 cargo web-doctor check --format json
 cargo web-doctor check --format sarif --output findings.sarif
 ```

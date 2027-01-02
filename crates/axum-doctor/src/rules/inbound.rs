@@ -1,27 +1,63 @@
+mod blocking_calls;
 mod body;
-mod bounded_clients;
-mod covered_handlers;
 mod deadline;
+mod early_response;
 mod evaluate;
 mod exports;
 mod functions;
 mod known_calls;
+mod order;
+mod outside_binaries;
 mod production_code;
+mod rebuilt_forms;
+mod remote_calls;
+mod request_functions;
+mod served;
+mod upload;
+mod upload_sizes;
 mod value;
-mod wait;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::{ProjectSnapshot, SourceSpan};
 
-pub(super) use bounded_clients::classify_clients;
-pub(super) use value::{Coverage, Service};
-pub(super) use wait::Wait;
+pub(super) use blocking_calls::blocking_calls;
+pub(super) use functions::FunctionIndex;
+pub(super) use order::{Placement, Rejection};
+pub(super) use rebuilt_forms::{rebuilt_forms, RebuiltForm};
+pub(super) use remote_calls::RemoteCalls;
+pub(super) use request_functions::request_functions;
+pub(super) use served::Application;
+pub(super) use value::{Route, Service};
 
-pub(super) fn inbound_services(project: &ProjectSnapshot) -> Vec<Service> {
-    let index = functions::FunctionIndex::new(project);
+pub(super) struct Inbound {
+    pub(super) services: Vec<Service>,
+    pub(super) applications: Vec<Application>,
+    request_handlers: BTreeSet<usize>,
+}
+
+pub(super) fn inbound(
+    project: &ProjectSnapshot,
+    index: &FunctionIndex<'_>,
+    internal_listeners: &[String],
+) -> Inbound {
+    let exposed = evaluate::exposed_services(index);
+    let request_handlers = exposed
+        .services
+        .iter()
+        .flat_map(|service| &service.routes)
+        .filter_map(|route| route.handler)
+        .chain(index.route_handlers())
+        .collect();
+    let applications = served::applications(
+        &project.workspace,
+        index,
+        &exposed.calls,
+        &exposed.serve_calls,
+        internal_listeners,
+    );
     let mut services = BTreeMap::<(String, String, usize, usize), Service>::new();
-    for service in evaluate::exposed_services(&index, evaluate::Exposure::Inbound) {
+    for service in exposed.services {
         let SourceSpan { file, line, column } = &service.span;
         let key = (service.package.clone(), file.to_string(), *line, *column);
         if let Some(known) = services.get_mut(&key) {
@@ -30,5 +66,9 @@ pub(super) fn inbound_services(project: &ProjectSnapshot) -> Vec<Service> {
             services.insert(key, service);
         }
     }
-    services.into_values().collect()
+    Inbound {
+        services: services.into_values().collect(),
+        applications,
+        request_handlers,
+    }
 }

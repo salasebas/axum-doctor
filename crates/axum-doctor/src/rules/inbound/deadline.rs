@@ -1,69 +1,52 @@
 use syn::visit::Visit;
-use syn::{Expr, ExprAsync, ExprAwait, ExprCall, ExprClosure, ExprPath, FnArg, Ident, Macro, Pat};
-
-use crate::identifiers::identifiers;
+use syn::{Expr, ExprAsync, ExprAwait, ExprCall, ExprPath, FnArg, Ident, Pat};
 
 use super::functions::{Function, FunctionIndex};
 use super::production_code::visit_production_code;
-use super::value::Coverage;
 
-pub(super) fn function_coverage(index: &FunctionIndex<'_>, id: usize) -> Coverage {
+pub(super) fn function_has_deadline(index: &FunctionIndex<'_>, id: usize) -> bool {
     let function = &index.functions[id];
     let next = match function.signature.inputs.last() {
         Some(FnArg::Typed(input)) => binding(&input.pat),
         _ => None,
     };
-    let mut visitor = DeadlineVisitor::new(
-        index,
-        function,
-        next,
-        format!("`{}`", function.signature.ident),
-    );
-    visitor.visit_block(function.block);
-    visitor.coverage
+    next.is_some_and(|next| {
+        let mut visitor = Deadline::new(index, function, next);
+        visitor.visit_block(function.block);
+        visitor.found
+    })
 }
 
-pub(super) fn closure_coverage(
+pub(super) fn closure_has_deadline(
     index: &FunctionIndex<'_>,
     caller: &Function<'_>,
-    closure: &ExprClosure,
-) -> Coverage {
-    let mut visitor = DeadlineVisitor::new(
-        index,
-        caller,
-        closure.inputs.last().and_then(binding),
-        "a middleware closure".to_owned(),
-    );
-    match closure.body.as_ref() {
-        Expr::Async(body) => visitor.visit_block(&body.block),
-        body => visitor.visit_expr(body),
-    }
-    visitor.coverage
+    closure: &syn::ExprClosure,
+) -> bool {
+    closure.inputs.last().and_then(binding).is_some_and(|next| {
+        let mut visitor = Deadline::new(index, caller, next);
+        visitor.visit_expr(&closure.body);
+        visitor.found
+    })
 }
 
-struct DeadlineVisitor<'p> {
+struct Deadline<'p> {
     index: &'p FunctionIndex<'p>,
     function: &'p Function<'p>,
-    next: Option<&'p Ident>,
-    in_future: bool,
-    name: String,
-    coverage: Coverage,
+    next: &'p Ident,
+    found: bool,
 }
 
-impl<'p> DeadlineVisitor<'p> {
+impl<'p> Deadline<'p> {
     const fn new(
         index: &'p FunctionIndex<'p>,
         function: &'p Function<'p>,
-        next: Option<&'p Ident>,
-        name: String,
+        next: &'p Ident,
     ) -> Self {
         Self {
             index,
             function,
             next,
-            in_future: false,
-            name,
-            coverage: Coverage::Missing,
+            found: false,
         }
     }
 
@@ -72,81 +55,35 @@ impl<'p> DeadlineVisitor<'p> {
             return false;
         };
         let path = self.index.canonical_path(self.function, &callee.path);
-        match path.as_slice() {
-            [name] => is_timeout_name(name) && !self.index.defines(name),
-            [root, .., name] => root == "tokio" && is_timeout_name(name),
-            [] => false,
-        }
+        let Some((name, owner)) = path.split_last() else {
+            return false;
+        };
+        matches!(name.as_str(), "timeout" | "timeout_at")
+            && match owner.first() {
+                Some(root) => root == "tokio",
+                None => self.index.resolve(self.function, &callee.path).is_none(),
+            }
     }
 
     fn receives_pending_next(&self, call: &ExprCall) -> bool {
-        self.next.is_some_and(|next| {
-            let mut pending = PendingNext {
-                next,
-                in_future: false,
-                found: false,
-            };
-            for arg in call.args.iter().skip(1) {
-                pending.visit_expr(arg);
-            }
-            pending.found
-        })
-    }
-
-    fn inside_future(&mut self, visit: impl FnOnce(&mut Self)) {
-        let outer = std::mem::replace(&mut self.in_future, true);
-        visit(self);
-        self.in_future = outer;
+        let mut pending = PendingNext {
+            next: self.next,
+            in_future: false,
+            found: false,
+        };
+        for arg in call.args.iter().skip(1) {
+            pending.visit_expr(arg);
+        }
+        pending.found
     }
 }
 
-impl<'ast> Visit<'ast> for DeadlineVisitor<'_> {
+impl<'ast> Visit<'ast> for Deadline<'_> {
     visit_production_code!('ast);
 
-    fn visit_expr_await(&mut self, expr: &'ast ExprAwait) {
-        if self.in_future || !self.next.is_some_and(|next| runs_next(&expr.base, next)) {
-            syn::visit::visit_expr_await(self, expr);
-        }
-    }
-
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
-        if self.is_timeout(call) && self.receives_pending_next(call) {
-            self.coverage = Coverage::Covered;
-        } else {
-            syn::visit::visit_expr_call(self, call);
-        }
-    }
-
-    fn visit_expr_async(&mut self, block: &'ast ExprAsync) {
-        self.inside_future(|visitor| syn::visit::visit_expr_async(visitor, block));
-    }
-
-    fn visit_expr_closure(&mut self, closure: &'ast ExprClosure) {
-        self.inside_future(|visitor| syn::visit::visit_expr_closure(visitor, closure));
-    }
-
-    fn visit_expr_path(&mut self, path: &'ast ExprPath) {
-        if self.next.is_some_and(|next| path.path.is_ident(next)) {
-            self.raise_unresolved();
-        }
-    }
-
-    fn visit_macro(&mut self, item: &'ast Macro) {
-        let names = identifiers(item.tokens.clone());
-        if self
-            .next
-            .is_some_and(|next| names.iter().any(|name| next == name))
-        {
-            self.raise_unresolved();
-        }
-    }
-}
-
-impl DeadlineVisitor<'_> {
-    fn raise_unresolved(&mut self) {
-        if self.coverage == Coverage::Missing {
-            self.coverage = Coverage::Unresolved(self.name.clone());
-        }
+        self.found |= self.is_timeout(call) && self.receives_pending_next(call);
+        syn::visit::visit_expr_call(self, call);
     }
 }
 
@@ -173,20 +110,6 @@ impl<'ast> Visit<'ast> for PendingNext<'_> {
         let outer = std::mem::replace(&mut self.in_future, true);
         syn::visit::visit_expr_async(self, block);
         self.in_future = outer;
-    }
-}
-
-fn is_timeout_name(name: &str) -> bool {
-    matches!(name, "timeout" | "timeout_at")
-}
-
-fn runs_next(expr: &Expr, next: &Ident) -> bool {
-    match expr {
-        Expr::MethodCall(call) if call.method == "run" => {
-            matches!(call.receiver.as_ref(), Expr::Path(path) if path.path.is_ident(next))
-        }
-        Expr::MethodCall(call) => call.method != "timeout" && runs_next(&call.receiver, next),
-        _ => false,
     }
 }
 

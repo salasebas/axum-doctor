@@ -15,10 +15,10 @@ use crate::output::{
     render_github_annotations, render_report_with_runtime_options, render_rule_catalog_sarif,
     RenderOptions, VerboseMetrics,
 };
-use crate::rules::{built_in_rules, retired_rule};
+use crate::rules::built_in_rules;
 use crate::runner::{
-    build_snapshot_with_warnings, resolve_dependencies, run_against_baseline, run_for_baseline,
-    run_with_config, unparsed_files, CheckOptions,
+    resolve_dependencies, run_against_baseline, run_for_baseline, run_with_config,
+    snapshot_for_scan, unparsed_files, CheckOptions,
 };
 use crate::workspace::{discover_workspace, DiscoverOptions};
 use crate::{DoctorError, DoctorResult};
@@ -122,7 +122,7 @@ struct ScanArgs {
     /// Path to the configuration file.
     #[arg(long)]
     config: Option<Utf8PathBuf>,
-    /// Rule profile.
+    /// Rule profile. `dev` skips leftovers such as `dbg!` and `todo!`.
     #[arg(long, value_enum)]
     profile: Option<ProfileArg>,
 }
@@ -145,7 +145,7 @@ struct InitArgs {
 
 #[derive(Debug, Args)]
 struct ExplainArgs {
-    /// Rule id, for example AXD3005.
+    /// Rule id, for example AXD3006.
     rule_id: String,
     /// Output format.
     #[arg(long, value_enum, default_value_t = ExplainFormat::Human)]
@@ -340,11 +340,6 @@ fn run_command<T: Tool>(cli: Cli) -> DoctorResult<ExitCode> {
     }
 }
 
-fn warn_retired_rule(id: &str) {
-    let _ =
-        errln!("warning: ignoring retired rule `{id}`. Please remove its override from [rules].");
-}
-
 fn run_check<T: Tool>(args: CheckArgs) -> DoctorResult<ExitCode> {
     let started = Instant::now();
     let fail_on = args.fail_on.map(FailOn::from);
@@ -356,7 +351,7 @@ fn run_check<T: Tool>(args: CheckArgs) -> DoctorResult<ExitCode> {
     options.show_suppressions = args.show_suppressions.then_some(true);
     options.introduced_only = args.introduced_only;
     options.base_report = args.base_report;
-    let (run, analysis_time) = run_with_config(&options, warn_retired_rule)?;
+    let (run, analysis_time) = run_with_config(&options)?;
     for package in &run.empty_packages {
         errln!("warning: scanned 0 source files for package `{package}`. Check paths.include and paths.exclude.")?;
     }
@@ -460,20 +455,6 @@ fn run_init(args: InitArgs, subcommand: &str) -> DoctorResult<ExitCode> {
 }
 
 fn run_explain(args: ExplainArgs) -> DoctorResult<ExitCode> {
-    if let Some(page) = retired_rule(&args.rule_id) {
-        match args.format {
-            ExplainFormat::Human => write_stdout(format_args!("{page}"))?,
-            ExplainFormat::Json => {
-                let entry = serde_json::json!({
-                    "id": args.rule_id,
-                    "retired": true,
-                    "explanation": page,
-                });
-                outln!("{entry}")?;
-            }
-        }
-        return Ok(ExitCode::SUCCESS);
-    }
     let registry = built_in_rules();
     let Some(metadata) = registry.find(&args.rule_id) else {
         return Err(DoctorError::Cli {
@@ -493,7 +474,8 @@ fn run_explain(args: ExplainArgs) -> DoctorResult<ExitCode> {
     outln!("Rule: {}", metadata.id)?;
     outln!("Title: {}", metadata.title)?;
     outln!("Category: {}", metadata.category.as_str())?;
-    outln!("Enabled by default: {}", metadata.enabled_by_default)?;
+    outln!("Runs: {}", metadata.runs_when.as_str())?;
+    outln!("Enabled by default: {}", metadata.enabled_by_default())?;
     outln!("Default severity: {}", metadata.default_severity.as_str())?;
     outln!("Default confidence: {:?}", metadata.default_confidence)?;
     outln!("Execution mode: {}", metadata.execution_mode.as_str())?;
@@ -525,12 +507,12 @@ fn run_rules<T: Tool>(args: RulesArgs) -> DoctorResult<ExitCode> {
         OutputFormat::Human => {
             for rule in rules {
                 outln!(
-                    "{}\t{}\t{}\t{}\t{} by default",
+                    "{}\t{}\t{}\t{}\t{}",
                     rule.id,
                     rule.category.as_str(),
                     rule.default_severity.as_str(),
                     rule.title,
-                    if rule.enabled_by_default { "on" } else { "off" }
+                    rule.runs_when.as_str(),
                 )?;
             }
         }
@@ -555,7 +537,7 @@ fn run_baseline(args: BaselineArgs) -> DoctorResult<ExitCode> {
     match args.operation() {
         BaselineOperation::Write => {
             let check_options = check_options_from_scan_args(args.scan, None, None);
-            let report = run_for_baseline(&check_options, warn_retired_rule)?.report;
+            let report = run_for_baseline(&check_options)?.report;
             let output = resolve_baseline_path(&args.output, &report.workspace_root);
             write_baseline(&output, &report.diagnostics)?;
             outln!(
@@ -572,7 +554,7 @@ fn run_baseline(args: BaselineArgs) -> DoctorResult<ExitCode> {
 
 fn run_baseline_check(scan: ScanArgs, output: Utf8PathBuf) -> DoctorResult<ExitCode> {
     let check_options = check_options_from_scan_args(scan, None, None);
-    let (output, baseline, run) = run_against_baseline(&check_options, &output, warn_retired_rule)?;
+    let (output, baseline, run) = run_against_baseline(&check_options, &output)?;
     let stale = baseline.stale_count(&run.report.diagnostics, &run.config.rule_settings());
     if stale == 0 {
         outln!("baseline {output} is fresh")?;
@@ -585,8 +567,7 @@ fn run_baseline_check(scan: ScanArgs, output: Utf8PathBuf) -> DoctorResult<ExitC
 
 fn run_baseline_prune(scan: ScanArgs, output: Utf8PathBuf) -> DoctorResult<ExitCode> {
     let check_options = check_options_from_scan_args(scan, None, None);
-    let (output, mut baseline, run) =
-        run_against_baseline(&check_options, &output, warn_retired_rule)?;
+    let (output, mut baseline, run) = run_against_baseline(&check_options, &output)?;
     let removed = baseline.prune(&run.report.diagnostics, &run.config.rule_settings());
     if removed > 0 {
         write_baseline_file(&output, &baseline)?;
@@ -625,7 +606,6 @@ fn inspect_config(args: ScanArgs) -> DoctorResult<ExitCode> {
         args.config.as_deref(),
         args.profile.map(Profile::from),
         None,
-        warn_retired_rule,
     )?;
     print_config(&config, include_base)?;
     Ok(ExitCode::SUCCESS)
@@ -674,7 +654,7 @@ fn print_config(config: &DoctorConfig, include_base: IncludeBase) -> DoctorResul
 
 fn inspect_routes(args: ScanArgs) -> DoctorResult<ExitCode> {
     let options = check_options_from_scan_args(args, None, None);
-    let (snapshot, _) = build_snapshot_with_warnings(&options, warn_retired_rule)?;
+    let (snapshot, _) = snapshot_for_scan(&options)?;
     warn_about_unparsed_files(&snapshot)?;
     for package in snapshot.workspace.selected() {
         if snapshot
@@ -744,7 +724,7 @@ fn warn_about_unparsed_files(snapshot: &ProjectSnapshot) -> DoctorResult<()> {
 
 fn inspect_modules(args: ScanArgs) -> DoctorResult<ExitCode> {
     let options = check_options_from_scan_args(args, None, None);
-    let (snapshot, _) = build_snapshot_with_warnings(&options, warn_retired_rule)?;
+    let (snapshot, _) = snapshot_for_scan(&options)?;
     warn_about_unparsed_files(&snapshot)?;
     for package in snapshot.workspace.selected() {
         for target in &package.targets {
@@ -806,7 +786,7 @@ fn format_module_path(path: &[String]) -> String {
 
 fn inspect_deps(args: ScanArgs) -> DoctorResult<ExitCode> {
     let options = check_options_from_scan_args(args, None, None);
-    let dependencies = resolve_dependencies(&options, warn_retired_rule)?;
+    let dependencies = resolve_dependencies(&options)?;
     for crate_name in [
         "axum",
         "tower",

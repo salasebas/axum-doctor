@@ -488,8 +488,8 @@ fn a_router_from_a_workspace_crate_reports_from_its_own_package() -> TestResult 
                 .route("/new", post(create))
                 .layer(auth_layer())
                 .route("/health", get(show))
-                .route("/ready", get(show))
-                .fallback(show)
+                .route("/open", post(create))
+                .route("/open", post(create))
         }"#;
     let server = r#"use axum::{routing::get, Router};
         fn app() -> Router { Router::new().route("/", get(show)).merge(api::router()) }"#;
@@ -502,7 +502,13 @@ fn a_router_from_a_workspace_crate_reports_from_its_own_package() -> TestResult 
     let snapshot = snapshot_of(&files)?;
     assert_eq!(
         layers(&snapshot),
-        ["/ []", "/new [auth_layer()]", "/health []", "/ready []"]
+        [
+            "/ []",
+            "/new [auth_layer()]",
+            "/health []",
+            "/open []",
+            "/open []"
+        ]
     );
     assert!(snapshot.route_index.unresolved_references.is_empty());
 
@@ -510,12 +516,10 @@ fn a_router_from_a_workspace_crate_reports_from_its_own_package() -> TestResult 
     let findings = run_check(&options)?
         .diagnostics
         .into_iter()
-        .filter(|finding| {
-            ["AXD2001", "AXD2006", "AXD2007", "AXD2010", "AXD9001"].contains(&finding.id.as_str())
-        })
+        .filter(|finding| finding.id == "AXD2003")
         .map(|finding| (finding.id, finding.package))
         .collect::<Vec<_>>();
-    assert_eq!(findings, [("AXD2010".to_owned(), Some("api".to_owned()))]);
+    assert_eq!(findings, [("AXD2003".to_owned(), Some("api".to_owned()))]);
     Ok(())
 }
 
@@ -523,17 +527,15 @@ fn a_router_from_a_workspace_crate_reports_from_its_own_package() -> TestResult 
 fn servers_sharing_a_crate_are_checked_separately() -> TestResult {
     let api = r#"use axum::{routing::get, Router};
         fn probes() -> Router {
-            Router::new().route("/health", get(show)).route("/ready", get(show))
+            Router::new().route("/health", get(show))
         }
         pub fn router() -> Router { Router::new().route("/items", get(show)).merge(probes()) }"#;
     let healthy = r#"use axum::{routing::get, Router};
-        fn app() -> Router {
-            Router::new()
-                .merge(api::router())
-                .fallback(show)
-        }"#;
+        async fn main() { axum::serve(listener, app()).await; }
+        fn app() -> Router { Router::new().merge(api::router()) }"#;
     let bare = r#"use axum::{routing::get, Router};
-        fn app() -> Router { Router::new().route("/", get(show)).nest("/api", api::router()) }"#;
+        async fn main() { axum::serve(listener, app()).await; }
+        fn app() -> Router { Router::new().route("/", get(show)) }"#;
     let bare_manifest = WORKSPACE[2].1.replace("\"server\"", "\"bare\"");
     let (_temp, options) = project(&[
         (
@@ -542,22 +544,19 @@ fn servers_sharing_a_crate_are_checked_separately() -> TestResult {
         ),
         WORKSPACE[1],
         WORKSPACE[2],
+        ("Dockerfile", "RUN cargo build --release"),
         ("bare/Cargo.toml", &bare_manifest),
         ("api/src/lib.rs", api),
         ("server/src/main.rs", healthy),
         ("bare/src/main.rs", bare),
     ])?;
-    let mut findings = run_check(&options)?
+    let packages = run_check(&options)?
         .diagnostics
         .into_iter()
-        .filter(|finding| ["AXD2001", "AXD2006", "AXD2007"].contains(&finding.id.as_str()))
-        .map(|finding| (finding.id, finding.package.unwrap_or_default()))
+        .filter(|finding| finding.id == "AXD2006")
+        .map(|finding| finding.package)
         .collect::<Vec<_>>();
-    findings.sort();
-    assert_eq!(
-        findings,
-        ["AXD2001", "AXD2006", "AXD2007"].map(|id| (id.to_owned(), "bare".to_owned()))
-    );
+    assert_eq!(packages, [Some("bare".to_owned())]);
     Ok(())
 }
 
@@ -569,10 +568,7 @@ fn project(files: &[(&str, &str)]) -> Result<(tempfile::TempDir, ScanOptions), B
         fs::write(path, source)?;
     }
     stub_dependencies(temp.path())?;
-    support::enable_rules(
-        temp.path(),
-        &["AXD2001", "AXD2006", "AXD2007", "AXD2010", "AXD9001"],
-    )?;
+    support::enable_rules(temp.path(), &["AXD2006"])?;
     let manifest = Utf8PathBuf::from_path_buf(temp.path().join("Cargo.toml"))
         .map_err(|path| format!("path is not UTF-8: {}", path.display()))?;
     Ok((

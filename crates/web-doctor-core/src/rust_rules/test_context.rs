@@ -5,7 +5,7 @@ use proc_macro2::{LineColumn, Span};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{Attribute, Expr, ImplItem, Item, Meta, Token, TraitItem};
+use syn::{Attribute, Expr, ImplItem, Item, Meta, Stmt, Token, TraitItem};
 
 /// Test-only syntax ranges in one source file.
 #[derive(Default)]
@@ -14,12 +14,36 @@ pub struct TestCode(Vec<Range<LineColumn>>);
 impl TestCode {
     #[must_use]
     pub fn find(file: &syn::File) -> Self {
-        let mut code = Self::default();
-        code.skip_or(is_test_only(&file.attrs), file, |code| {
-            syn::visit::visit_file(code, file);
+        Self::matching(file, is_test_only)
+    }
+
+    /// Finds syntax that only tests or debug builds compile.
+    pub(super) fn with_debug_code(file: &syn::File) -> Self {
+        Self::matching(file, |attrs| {
+            is_test_only(attrs) || cfg_requires(attrs, &["test", "debug_assertions"])
+        })
+    }
+
+    fn matching(file: &syn::File, excludes: fn(&[Attribute]) -> bool) -> Self {
+        let mut finder = Finder {
+            excludes,
+            ranges: Vec::new(),
+        };
+        finder.skip_or(&file.attrs, file, |finder| {
+            syn::visit::visit_file(finder, file);
         });
-        code.0.sort_unstable_by_key(|range| range.start);
-        code
+        finder.ranges.sort_unstable_by_key(|range| range.start);
+        Self(finder.ranges)
+    }
+
+    /// Adds the test-only syntax of an expression parsed from a macro.
+    pub(super) fn add_expression(&mut self, expr: &Expr) {
+        let mut finder = Finder {
+            excludes: is_test_only,
+            ranges: Vec::new(),
+        };
+        finder.visit_expr(expr);
+        self.0.append(&mut finder.ranges);
     }
 
     /// Returns whether the span starts inside test-only syntax.
@@ -72,11 +96,22 @@ impl TestCode {
         }
         Some(text)
     }
+}
 
-    fn skip_or(&mut self, test_only: bool, node: &impl Spanned, visit: impl FnOnce(&mut Self)) {
-        if test_only {
+struct Finder {
+    excludes: fn(&[Attribute]) -> bool,
+    ranges: Vec<Range<LineColumn>>,
+}
+
+impl Finder {
+    fn skip_or(&mut self, attrs: &[Attribute], node: &impl Spanned, visit: impl FnOnce(&mut Self)) {
+        self.skip_if((self.excludes)(attrs), node, visit);
+    }
+
+    fn skip_if(&mut self, excluded: bool, node: &impl Spanned, visit: impl FnOnce(&mut Self)) {
+        if excluded {
             let span = node.span();
-            self.0.push(span.start()..span.end());
+            self.ranges.push(span.start()..span.end());
         } else {
             visit(self);
         }
@@ -105,10 +140,10 @@ fn mask_ranges(text: &str, mut position: LineColumn, ranges: &[Range<LineColumn>
     masked
 }
 
-impl<'ast> Visit<'ast> for TestCode {
+impl<'ast> Visit<'ast> for Finder {
     fn visit_item(&mut self, item: &'ast Item) {
-        self.skip_or(test_only_item(item), item, |code| {
-            syn::visit::visit_item(code, item);
+        self.skip_or(item_attrs(item), item, |finder| {
+            syn::visit::visit_item(finder, item);
         });
     }
 
@@ -120,8 +155,8 @@ impl<'ast> Visit<'ast> for TestCode {
             ImplItem::Type(item) => &item.attrs,
             _ => &[],
         };
-        self.skip_or(is_test_only(attrs), item, |code| {
-            syn::visit::visit_impl_item(code, item);
+        self.skip_or(attrs, item, |finder| {
+            syn::visit::visit_impl_item(finder, item);
         });
     }
 
@@ -133,14 +168,14 @@ impl<'ast> Visit<'ast> for TestCode {
             TraitItem::Type(item) => &item.attrs,
             _ => &[],
         };
-        self.skip_or(is_test_only(attrs), item, |code| {
-            syn::visit::visit_trait_item(code, item);
+        self.skip_or(attrs, item, |finder| {
+            syn::visit::visit_trait_item(finder, item);
         });
     }
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
-        self.skip_or(is_test_only(&local.attrs), local, |code| {
-            syn::visit::visit_local(code, local);
+        self.skip_or(&local.attrs, local, |finder| {
+            syn::visit::visit_local(finder, local);
         });
     }
 
@@ -149,48 +184,48 @@ impl<'ast> Visit<'ast> for TestCode {
             syn::FnArg::Receiver(receiver) => &receiver.attrs,
             syn::FnArg::Typed(argument) => &argument.attrs,
         };
-        self.skip_or(is_test_only(attrs), argument, |code| {
-            syn::visit::visit_fn_arg(code, argument);
+        self.skip_or(attrs, argument, |finder| {
+            syn::visit::visit_fn_arg(finder, argument);
         });
     }
 
     fn visit_field(&mut self, field: &'ast syn::Field) {
-        self.skip_or(is_test_only(&field.attrs), field, |code| {
-            syn::visit::visit_field(code, field);
+        self.skip_or(&field.attrs, field, |finder| {
+            syn::visit::visit_field(finder, field);
         });
     }
 
     fn visit_variant(&mut self, variant: &'ast syn::Variant) {
-        self.skip_or(is_test_only(&variant.attrs), variant, |code| {
-            syn::visit::visit_variant(code, variant);
+        self.skip_or(&variant.attrs, variant, |finder| {
+            syn::visit::visit_variant(finder, variant);
         });
     }
 
     fn visit_stmt_macro(&mut self, statement: &'ast syn::StmtMacro) {
-        self.skip_or(is_test_only(&statement.attrs), statement, |_| {});
+        self.skip_or(&statement.attrs, statement, |_| {});
     }
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
-        self.skip_or(is_test_only_expr(expr), expr, |code| {
-            syn::visit::visit_expr(code, expr);
+        self.skip_if(expr_attrs_match(expr, self.excludes), expr, |finder| {
+            syn::visit::visit_expr(finder, expr);
         });
     }
 
     fn visit_arm(&mut self, arm: &'ast syn::Arm) {
-        self.skip_or(is_test_only(&arm.attrs), arm, |code| {
-            syn::visit::visit_arm(code, arm);
+        self.skip_or(&arm.attrs, arm, |finder| {
+            syn::visit::visit_arm(finder, arm);
         });
     }
 
     fn visit_field_value(&mut self, field: &'ast syn::FieldValue) {
-        self.skip_or(is_test_only(&field.attrs), field, |code| {
-            syn::visit::visit_field_value(code, field);
+        self.skip_or(&field.attrs, field, |finder| {
+            syn::visit::visit_field_value(finder, field);
         });
     }
 }
 
-fn test_only_item(item: &Item) -> bool {
-    let attrs = match item {
+fn item_attrs(item: &Item) -> &[Attribute] {
+    match item {
         Item::Const(item) => &item.attrs,
         Item::Enum(item) => &item.attrs,
         Item::ExternCrate(item) => &item.attrs,
@@ -206,9 +241,8 @@ fn test_only_item(item: &Item) -> bool {
         Item::Type(item) => &item.attrs,
         Item::Union(item) => &item.attrs,
         Item::Use(item) => &item.attrs,
-        _ => return false,
-    };
-    is_test_only(attrs)
+        _ => &[],
+    }
 }
 
 /// Returns whether attributes on this expression restrict it to tests.
@@ -217,11 +251,26 @@ pub fn is_test_only_expr(expr: &Expr) -> bool {
     expr_attrs_match(expr, is_test_only)
 }
 
-pub(super) fn conditional_expr(expr: &Expr) -> bool {
+/// Returns whether a `cfg` attribute controls whether this expression is compiled.
+#[must_use]
+pub fn is_conditional_expr(expr: &Expr) -> bool {
     expr_attrs_match(expr, is_conditional)
 }
 
-pub(super) fn is_conditional(attrs: &[Attribute]) -> bool {
+/// Returns whether a `cfg` attribute controls whether this statement is compiled.
+#[must_use]
+pub fn is_conditional_statement(statement: &Stmt) -> bool {
+    match statement {
+        Stmt::Local(local) => is_conditional(&local.attrs),
+        Stmt::Expr(expr, _) => is_conditional_expr(expr),
+        Stmt::Macro(call) => is_conditional(&call.attrs),
+        Stmt::Item(_) => false,
+    }
+}
+
+/// Returns whether these attributes include a `cfg` condition.
+#[must_use]
+pub fn is_conditional(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| attr.path().is_ident("cfg"))
 }
 
@@ -281,24 +330,33 @@ pub fn is_test_only(attrs: &[Attribute]) -> bool {
             || (path.segments.len() == 2
                 && path.segments[0].ident == "tokio"
                 && path.segments[1].ident == "test")
-            || (path.is_ident("cfg")
-                && attr
-                    .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-                    .is_ok_and(|args| args.len() == 1 && requires_test(&args[0])))
+    }) || cfg_requires(attrs, &["test"])
+}
+
+/// Returns whether a `cfg` attribute holds only when one of these flags is set.
+fn cfg_requires(attrs: &[Attribute], flags: &[&str]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg")
+            && attr
+                .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+                .is_ok_and(|args| args.len() == 1 && requires(&args[0], flags))
     })
 }
 
-fn requires_test(cfg: &Meta) -> bool {
-    let Meta::List(list) = cfg else {
-        return cfg.path().is_ident("test") && matches!(cfg, Meta::Path(_));
+fn requires(cfg: &Meta, flags: &[&str]) -> bool {
+    let list = match cfg {
+        Meta::Path(path) => return flags.iter().any(|flag| path.is_ident(flag)),
+        Meta::List(list) => list,
+        Meta::NameValue(_) => return false,
     };
     let Ok(conditions) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
     else {
         return false;
     };
+    let mut conditions = conditions.iter().map(|cfg| requires(cfg, flags));
     if list.path.is_ident("all") {
-        conditions.iter().any(requires_test)
+        conditions.any(|required| required)
     } else {
-        list.path.is_ident("any") && !conditions.is_empty() && conditions.iter().all(requires_test)
+        list.path.is_ident("any") && conditions.len() > 0 && conditions.all(|required| required)
     }
 }

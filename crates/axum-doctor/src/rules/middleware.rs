@@ -3,88 +3,20 @@ use std::collections::BTreeSet;
 use crate::model::{Category, Confidence, Diagnostic, Severity};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
-use super::cors::cors_policies;
-use super::helpers::{
-    base, missing_package_pattern, package, source_file_scan_rule, source_range, RuleSpec,
-};
-use super::inbound::{Coverage, Service, Wait};
+use super::cors::applied_cors_policies;
+use super::helpers::{base, location, source_file_scan_rule, source_range, RuleSpec};
 
-pub(super) fn rules() -> Vec<RuleDefinition> {
+pub(super) fn rules<'p>() -> Vec<RuleDefinition<'p>> {
     vec![
         source_file_scan_rule(
             RuleSpec {
-                id: "AXD3001",
-                title: "Missing TraceLayer",
-                category: Category::Middleware,
-                severity: Severity::Warn,
-                confidence: Confidence::High,
-                tags: &["middleware", "observability"],
-                explanation: "Reports packages with routes but no reference to `TraceLayer` or `tower_http::trace`.",
-                remediation: "Add `tower_http::trace::TraceLayer::new_for_http()` to the router.",
-            },
-            check_missing_trace_layer,
-        ).opt_in(),
-        source_file_scan_rule(
-            RuleSpec {
-                id: "AXD3002",
-                title: "Missing request ID middleware",
-                category: Category::Middleware,
-                severity: Severity::Warn,
-                confidence: Confidence::Medium,
-                tags: &["middleware", "observability"],
-                explanation: "Reports packages with routes but no recognized request ID middleware.",
-                remediation: "Set and propagate request IDs, or disable this rule if an upstream service handles them.",
-            },
-            check_missing_request_id,
-        ).opt_in(),
-        source_file_scan_rule(
-            RuleSpec {
-                id: "AXD3003",
-                title: "Missing request timeout",
-                category: Category::Middleware,
-                severity: Severity::Warn,
-                confidence: Confidence::Medium,
-                tags: &["middleware", "timeout"],
-                explanation: "Reports served or exported routes that can wait without a confirmed request timeout.",
-                remediation: "Apply `tower_http::timeout::TimeoutLayer` after the routes it should cover.",
-            },
-            check_missing_timeout,
-        ).opt_in(),
-        source_file_scan_rule(
-            RuleSpec {
-                id: "AXD3004",
-                title: "Missing request body limit",
-                category: Category::Middleware,
-                severity: Severity::Warn,
-                confidence: Confidence::Medium,
-                tags: &["middleware", "security"],
-                explanation: "Reports routes where the default body limit is disabled without a replacement or coverage is uncertain.",
-                remediation: "Keep the default limit, set `DefaultBodyLimit::max(bytes)`, or apply `RequestBodyLimitLayer`.",
-            },
-            check_missing_body_limit,
-        ).opt_in(),
-        source_file_scan_rule(
-            RuleSpec {
-                id: "AXD3005",
-                title: "Permissive CORS in production",
-                category: Category::Middleware,
-                severity: Severity::Error,
-                confidence: Confidence::High,
-                tags: &["middleware", "security", "cors"],
-                explanation: "Reports CORS policies that allow all origins, methods, or headers in production-like profiles.",
-                remediation: "Allow only the origins, methods, and headers your browser clients need.",
-            },
-            check_permissive_cors,
-        ).opt_in(),
-        source_file_scan_rule(
-            RuleSpec {
                 id: "AXD3006",
-                title: "CORS credentials with wildcard origin",
+                title: "CORS credentials with a wildcard",
                 category: Category::Middleware,
                 severity: Severity::Error,
                 confidence: Confidence::High,
                 tags: &["middleware", "security", "cors"],
-                explanation: "Browsers reject credentialed CORS responses with a wildcard origin.",
+                explanation: "tower-http panics when a policy combines credentials with any origin, method, request header or exposed header.",
                 remediation: "Disable credentials or use `CorsLayer::new()` with explicit origins, methods and headers.",
             },
             check_cors_credentials_wildcard,
@@ -92,251 +24,56 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
     ]
 }
 
-pub(super) fn check_missing_trace_layer(
-    context: &RuleContext<'_>,
+pub(super) fn check_cors_credentials_wildcard(
+    context: &RuleContext<'_, '_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    missing_package_pattern(
-        context,
-        metadata,
-        &[
-            "TraceLayer::new_for_http",
-            "tower_http::trace",
-            "TraceLayer",
-        ],
-        "Found no reference to `TraceLayer` or `tower_http::trace`.",
-        metadata.remediation,
-        "AXD3001",
-        "missing-tracelayer",
-    )
-}
-
-pub(super) fn check_missing_request_id(
-    context: &RuleContext<'_>,
-    metadata: &RuleMetadata,
-) -> Vec<Diagnostic> {
-    missing_package_pattern(
-        context,
-        metadata,
-        &["SetRequestIdLayer", "PropagateRequestIdLayer", "RequestId"],
-        "No request ID middleware found in this package.",
-        "Use `SetRequestIdLayer` to assign request IDs and `PropagateRequestIdLayer` to return them in responses.",
-        "AXD3002",
-        "missing-request-id",
-    )
-}
-
-pub(super) fn check_missing_timeout(
-    context: &RuleContext<'_>,
-    metadata: &RuleMetadata,
-) -> Vec<Diagnostic> {
-    context
+    let router_layers = context
         .project
-        .services()
+        .route_index
+        .routers
         .iter()
-        .filter_map(|service| timeout_diagnostic(metadata, service))
-        .collect()
-}
-
-fn timeout_diagnostic(metadata: &RuleMetadata, service: &Service) -> Option<Diagnostic> {
-    let (missing, unresolved): (Vec<_>, Vec<_>) = service
-        .routes
-        .iter()
-        .filter(|route| route.wait.is_some() && route.coverage != Coverage::Covered)
-        .partition(|route| route.coverage == Coverage::Missing);
-    let (severity, prefix, routes, help) = if missing.is_empty() {
-        (
-            Severity::Info,
-            "Could not verify a request timeout for",
-            &unresolved,
-            "Check whether middleware sets a deadline for the entire request.",
-        )
-    } else {
-        (
-            metadata.default_severity,
-            "No request timeout middleware covers",
-            &missing,
-            metadata.remediation,
-        )
-    };
-    let route = routes.iter().copied().min_by_key(|route| {
-        (
-            !route.label.starts_with('/'),
-            !matches!(route.wait, Some(Wait::Body(_))),
-        )
-    })?;
-    let reason = route.wait.as_ref()?.reason();
-    let message = format!("{prefix} `{}` ({reason}).", route.label);
-    let mut seen = BTreeSet::new();
-    let locations = std::iter::once(route)
-        .chain(routes.iter().copied())
-        .map(|route| format!("{} ({}:{})", route.label, route.span.file, route.span.line))
-        .filter(|location| seen.insert(location.clone()))
-        .collect::<Vec<_>>();
-
-    let mut diagnostic = base(metadata)
-        .severity(severity)
-        .package(service.package.clone())
-        .span(service.span.clone())
-        .message(message)
-        .evidence("routes", listed(locations.into_iter()));
-    let reasons = unresolved
-        .iter()
-        .filter_map(|route| match &route.coverage {
-            Coverage::Unresolved(reason) => Some(reason.clone()),
-            Coverage::Missing | Coverage::Covered => None,
+        .flat_map(|router| {
+            let layers = router
+                .router_layers
+                .iter()
+                .map(|layer| location(&layer.span));
+            layers.chain(
+                router
+                    .route_layers
+                    .iter()
+                    .map(|layer| location(&layer.span)),
+            )
         })
         .collect::<BTreeSet<_>>();
-    if !reasons.is_empty() {
-        diagnostic = diagnostic.evidence("unresolved", listed(reasons.into_iter()));
-    }
-    Some(
-        diagnostic
-            .help(help)
-            .fingerprint(format!(
-                "AXD3003:{}:{}:{}",
-                service.package, service.span.file, service.span.line
-            ))
-            .build(),
-    )
-}
-
-fn listed(items: impl ExactSizeIterator<Item = String>) -> String {
-    const SHOWN: usize = 5;
-    let hidden = items.len().saturating_sub(SHOWN);
-    let mut items = items.take(SHOWN).collect::<Vec<_>>();
-    if hidden > 0 {
-        items.push(format!("{hidden} more"));
-    }
-    items.join(", ")
-}
-
-pub(super) fn check_missing_body_limit(
-    context: &RuleContext<'_>,
-    metadata: &RuleMetadata,
-) -> Vec<Diagnostic> {
-    context
-        .project
-        .services()
-        .iter()
-        .filter_map(|service| {
-            let package =
-                package(context.project, &service.package).filter(|p| p.depends_on_axum)?;
-            body_limit_diagnostic(metadata, service, package.axum_version.as_ref())
-        })
-        .collect()
-}
-
-fn body_limit_diagnostic(
-    metadata: &RuleMetadata,
-    service: &Service,
-    axum: Option<&semver::Version>,
-) -> Option<Diagnostic> {
-    let mut missing = BTreeSet::new();
-    let mut unresolved = BTreeSet::new();
-    for route in &service.routes {
-        for method in &route.methods {
-            let label = || {
-                format!(
-                    "{} {} ({}:{})",
-                    method.name, route.label, route.span.file, route.span.line
-                )
-            };
-            match method.coverage(axum) {
-                Coverage::Missing => {
-                    missing.insert(label());
-                }
-                Coverage::Unresolved(reason) => {
-                    unresolved.insert(format!("{} ({reason})", label().trim_start()));
-                }
-                Coverage::Covered => {}
-            }
-        }
-    }
-    let mut diagnostic = base(metadata)
-        .package(service.package.clone())
-        .span(service.span.clone());
-    if !missing.is_empty() {
-        diagnostic = diagnostic
-            .message(
-                "These routes disable Axum's default request body limit without a replacement.",
-            )
-            .evidence("routes", listed(missing.into_iter()))
-            .help(metadata.remediation);
-    } else if !unresolved.is_empty() {
-        diagnostic = diagnostic
-            .severity(Severity::Info)
-            .message("Could not verify a request body limit for these routes.")
-            .help("Check whether the extractor or middleware limits the number of bytes the handler can read.");
-    } else {
-        return None;
-    }
-    if !unresolved.is_empty() {
-        diagnostic = diagnostic.evidence("unresolved", listed(unresolved.into_iter()));
-    }
-    Some(
-        diagnostic
-            .fingerprint(format!(
-                "AXD3004:{}:{}:{}",
-                service.package, service.span.file, service.span.line
-            ))
-            .build(),
-    )
-}
-
-pub(super) fn check_permissive_cors(
-    context: &RuleContext<'_>,
-    metadata: &RuleMetadata,
-) -> Vec<Diagnostic> {
-    if !context.config.profile.is_production_like() {
-        return Vec::new();
-    }
-    context
-        .project
-        .source_index
-        .production_files()
-        .flat_map(|file| {
-            cors_policies(file)
-                .into_iter()
-                .filter(|policy| policy.is_permissive())
-                .map(|policy| {
-                    base(metadata)
-                        .package(file.package.clone())
-                        .range(source_range(file, policy.expression))
-                        .message(
-                            "This permissive CORS policy allows all origins, methods, or headers.",
-                        )
-                        .help(metadata.remediation)
-                        .evidence("source", policy.constructor)
-                        .build()
-                })
-        })
-        .collect()
-}
-
-pub(super) fn check_cors_credentials_wildcard(
-    context: &RuleContext<'_>,
-    metadata: &RuleMetadata,
-) -> Vec<Diagnostic> {
     context
         .project
         .source_index
         .production_files()
         .filter_map(|file| {
-            let credentials = cors_policies(file)
+            let (credentials, policy) = applied_cors_policies(file, &router_layers)
                 .into_iter()
-                .filter_map(|policy| policy.wildcard_credentials())
-                .min_by_key(|span| span.start())?;
+                .filter_map(|policy| Some((policy.wildcard_credentials()?, policy)))
+                .min_by_key(|(span, _)| span.start())?;
             let mut range = source_range(file, credentials);
             range.fact = Some("allow_credentials(true)".to_string());
-            Some((file, range))
+            Some((
+                file,
+                range,
+                policy.wildcards().collect::<Vec<_>>().join(", "),
+            ))
         })
-        .map(|(file, range)| {
+        .map(|(file, range, wildcards)| {
             base(metadata)
                 .package(file.package.clone())
                 .range(range)
-                .message("This policy combines CORS credentials with a wildcard origin.")
-                .evidence("source", "allow_credentials(true) with wildcard origin")
+                .message(format!(
+                    "This policy panics because it combines CORS credentials with any {wildcards}."
+                ))
+                .evidence(
+                    "source",
+                    format!("allow_credentials(true) with any {wildcards}"),
+                )
                 .help(metadata.remediation)
                 .fingerprint(format!(
                     "AXD3006:{}:{}:cors-credentials",

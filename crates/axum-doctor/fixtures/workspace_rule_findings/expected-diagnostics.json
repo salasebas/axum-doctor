@@ -6,7 +6,7 @@
       "severity": "info",
       "file_suffix": "src/lib.rs",
       "line": 1,
-      "message_contains": "Suppression for AXD4003 is missing a reason"
+      "message_contains": "Suppression for AXD4004 is missing a reason"
     }
   ],
   "allow_extra_diagnostics": false

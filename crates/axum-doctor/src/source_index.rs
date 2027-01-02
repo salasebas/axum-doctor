@@ -4,7 +4,6 @@ mod overlay;
 mod production;
 mod scopes;
 mod serve_calls;
-mod server_code;
 mod suppressions;
 mod walk;
 
@@ -12,11 +11,9 @@ use crate::config::{DoctorConfig, IncludeBase};
 use crate::model::{FileOverlay, SourceIndex, WorkspaceInfo};
 use crate::DoctorResult;
 
-pub(crate) use self::facts::{function_start, imports_of};
-pub(crate) use self::production::{call_span, production_args, ungrouped_expression};
-
+pub(crate) use self::facts::{function_start, imports_of, with_forward_slashes};
 pub(crate) use self::local_values::LocalValues;
-pub(crate) use self::serve_calls::ServeCall;
+pub(crate) use self::production::{call_span, production_args, ungrouped_expression};
 
 use self::overlay::SourceBoundary;
 use self::walk::scan_package;

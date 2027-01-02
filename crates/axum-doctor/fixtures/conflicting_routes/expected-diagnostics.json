@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD2003",
+      "severity": "error",
+      "file_suffix": "src/conflicts.rs",
+      "line": 4,
+      "message_contains": "registers `GET /repeated` 2 times"
+    },
+    {
+      "id": "AXD2003",
+      "severity": "error",
+      "file_suffix": "src/conflicts.rs",
+      "line": 10,
+      "message_contains": "`/users/{name}` panics because it conflicts with route `/users/{id}`"
+    },
+    {
+      "id": "AXD2003",
+      "severity": "error",
+      "file_suffix": "src/conflicts.rs",
+      "line": 16,
+      "message_contains": "conflicts with route `/files/{owner}/{file}`"
+    },
+    {
+      "id": "AXD2003",
+      "severity": "error",
+      "file_suffix": "src/conflicts.rs",
+      "line": 22,
+      "message_contains": "nested at `/assets` panics because it conflicts with route `/assets`"
+    }
+  ],
+  "absent": [
+    {
+      "id": "AXD2003",
+      "file_suffix": "src/valid.rs"
+    }
+  ],
+  "allow_extra_diagnostics": true
+}

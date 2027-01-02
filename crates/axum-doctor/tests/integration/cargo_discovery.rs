@@ -394,9 +394,7 @@ fn current_lock_needs_no_registry() -> TestResult {
     let lock = project.lockfile()?;
 
     project.disconnect()?;
-    project.write("ws/axum-doctor.toml", "[rules]\nAXD12001 = 'error'\n")?;
     let output = project.check(&["--offline"])?;
-    assert!(stderr(&output).contains("ignoring retired rule `AXD12001`"));
     assert!(resolved.is_empty());
     assert_eq!(axum_08_members(&output)?, resolved);
     assert_eq!(project.lockfile()?, lock);
@@ -863,10 +861,7 @@ fn inspect_deps_does_not_read_rust_sources() -> TestResult {
 #[test]
 fn inspect_deps_checks_path_globs_after_package_selection() -> TestResult {
     let project = Project::new()?;
-    project.write(
-        "ws/doctor.toml",
-        "version = 1\n[rules]\nAXD1001 = 'warn'\n[paths]\ninclude = ['{']\n",
-    )?;
+    project.write("ws/doctor.toml", "version = 1\n[paths]\ninclude = ['{']\n")?;
     let inspect = |package: &str| {
         project.doctor(&[
             "inspect",
@@ -883,7 +878,6 @@ fn inspect_deps_checks_path_globs_after_package_selection() -> TestResult {
     assert!(stderr(&missing).contains("package `missing` was not found"));
     let output = inspect("alpha")?;
     assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
-    assert!(stderr(&output).contains("ignoring retired rule `AXD1001`"));
     assert!(stderr(&output).contains("invalid include path glob"));
     Ok(())
 }

@@ -25,8 +25,8 @@ The summary counts findings by severity. The filtered counts show inline
 suppressions, baseline matches and stale baseline entries. Add `--verbose`
 for scan time, selected packages, file and route counts, and filter counts.
 
-In `[output]`, `show_confidence` and `show_rule_docs` affect only human
-output. The scanner accepts `color` but ignores it.
+In `[output]`, `show_confidence` and `show_rule_docs` affect only
+human output.
 
 ## JSON
 
@@ -44,10 +44,9 @@ can read it as `axum_doctor::JsonReport`.
 | `mode`, `diff` | `check` and `editor` have a null diff. `introduced-only` includes comparison details. |
 
 Use `id` to identify a rule and `fingerprint` to match a finding across
-scans. [Retired IDs](rules.md#retired-ids) stay reserved. Readers should
-accept new fields within a schema version. Removing or renaming fields
-or changing their types requires a new version. Reports exclude full
-source files and internal indexes.
+scans. Readers should accept new fields within a schema version. Removing or
+renaming fields or changing their types requires a new version. Reports exclude
+full source files and internal indexes.
 
 For editor highlights, use `range` when present. It contains a file, start
 and end positions and an optional source fact. It may mark a single point

@@ -1,14 +1,18 @@
+mod applications;
+mod authentication;
 mod baseline;
+mod build_panics;
+mod call_resolution;
 mod cargo_discovery;
 mod editor_workspace;
 mod fingerprints;
 mod fixtures;
 mod host_spans;
+mod layer_order;
 #[cfg(feature = "unstable-api")]
 mod reexports;
-mod request_body_limit;
-mod request_timeout;
-mod reqwest_handler_timeouts;
+mod release_profile;
+mod reqwest_requests;
 #[cfg(feature = "unstable-api")]
 mod router_composition;
 #[cfg(feature = "unstable-api")]
@@ -20,4 +24,5 @@ mod support;
 #[cfg(unix)]
 mod symlinked_sources;
 mod unparsed_source;
+mod upload_limits;
 mod workspace_sources;

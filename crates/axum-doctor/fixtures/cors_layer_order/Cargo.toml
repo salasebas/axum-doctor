@@ -1,0 +1,16 @@
+[package]
+name = "cors-layer-order"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = "0.8"
+governor = "0.10"
+tokio = { version = "1", features = ["time"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "limit", "timeout", "trace"] }
+tower_governor = "0.8"
+tracing = "0.1"
+
+[workspace]
+resolver = "2"

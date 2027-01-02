@@ -13,7 +13,7 @@ should pass. This example comes from [cors_builder_chains](cors_builder_chains/)
   "version": 1,
   "expect": [
     { "id": "AXD3006", "severity": "error", "file_suffix": "src/conflict.rs", "line": 7 },
-    { "id": "AXD3006", "severity": "error", "file_suffix": "src/very_permissive.rs", "line": 3 }
+    { "id": "AXD3006", "severity": "error", "file_suffix": "src/very_permissive.rs", "line": 4 }
   ],
   "allow_extra_diagnostics": false
 }

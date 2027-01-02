@@ -5,12 +5,12 @@ use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize};
 
 use web_doctor_core::RuleSettings;
-pub use web_doctor_core::{ColorChoice, OutputConfig, RuleConfig, RuleSeverity, SuppressionConfig};
+pub use web_doctor_core::{OutputConfig, RuleConfig, RuleSeverity, SuppressionConfig};
 
 use crate::identifiers::is_identifier;
 use crate::model::{Confidence, FailOn, OutputFormat, Profile, Severity};
 use crate::rule::RuleRegistry;
-use crate::rules::{built_in_rules, retired_rule};
+use crate::rules::built_in_rules;
 use crate::{DoctorError, DoctorResult};
 
 /// User configuration for a doctor run.
@@ -25,7 +25,6 @@ pub struct DoctorConfig {
     pub respect_gitignore: bool,
     pub include_low_confidence: bool,
     pub max_warnings: Option<usize>,
-    pub project: ProjectConfig,
     pub paths: PathsConfig,
     pub detect: DetectConfig,
     pub output: OutputConfig,
@@ -45,7 +44,6 @@ impl Default for DoctorConfig {
             respect_gitignore: true,
             include_low_confidence: false,
             max_warnings: None,
-            project: ProjectConfig::default(),
             paths: PathsConfig::default(),
             detect: DetectConfig::default(),
             output: OutputConfig::default(),
@@ -76,7 +74,7 @@ impl DoctorConfig {
         profile: Option<Profile>,
         format: Option<OutputFormat>,
     ) -> DoctorResult<Self> {
-        Self::load_with_include_base(workspace_root, explicit_config, profile, format, |_| {})
+        Self::load_with_include_base(workspace_root, explicit_config, profile, format)
             .map(|(config, _)| config)
     }
 
@@ -85,7 +83,6 @@ impl DoctorConfig {
         explicit_config: Option<&Utf8Path>,
         profile: Option<Profile>,
         format: Option<OutputFormat>,
-        on_retired_rule: fn(&str),
     ) -> DoctorResult<(Self, IncludeBase)> {
         let workspace_root = absolute_path(workspace_root, "workspace root")?;
         let mut include_base = IncludeBase::Package;
@@ -119,13 +116,6 @@ impl DoctorConfig {
             config.output.format = format;
         }
         config.apply_profile_defaults(fail_on_explicit);
-        config.rules.retain(|id, _| {
-            if retired_rule(id).is_some() {
-                on_retired_rule(id);
-                return false;
-            }
-            true
-        });
         Ok((config, include_base))
     }
 
@@ -178,14 +168,16 @@ impl DoctorConfig {
         }
     }
 
-    /// Reports whether a rule runs, from its default and the overrides in `rules`.
+    /// Reports whether a rule runs, from the profile and the overrides in `rules`.
     #[must_use]
     pub fn rule_enabled(&self, rule_id: &str) -> bool {
-        retired_rule(rule_id).is_none() && self.rule_settings().is_enabled(rule_id)
+        self.rule_settings().is_enabled(rule_id)
     }
 
     pub(crate) fn rule_settings(&self) -> RuleSettings<'_> {
-        built_in_rules().settings(&self.rules)
+        built_in_rules()
+            .settings(&self.rules)
+            .with_profile(self.profile)
     }
 
     #[must_use]
@@ -243,48 +235,6 @@ impl Default for ConfigOrigin {
     }
 }
 
-/// Project-level assumptions.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ProjectConfig {
-    pub app_type: AppType,
-    pub runtime: RuntimeKind,
-    pub behind_proxy: bool,
-    pub uses_browser_clients: bool,
-}
-
-impl Default for ProjectConfig {
-    fn default() -> Self {
-        Self {
-            app_type: AppType::PublicApi,
-            runtime: RuntimeKind::Container,
-            behind_proxy: false,
-            uses_browser_clients: false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum AppType {
-    #[default]
-    PublicApi,
-    InternalApi,
-    Saas,
-    WorkerApi,
-    Library,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum RuntimeKind {
-    Container,
-    BareMetal,
-    Serverless,
-    #[default]
-    Unknown,
-}
-
 /// Include/exclude paths.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -312,29 +262,17 @@ impl Default for PathsConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DetectConfig {
-    pub axum_app_roots: Vec<String>,
-    pub state_types: Vec<String>,
     pub auth_extractors: Vec<String>,
     pub auth_middleware: Vec<String>,
     pub public_paths: Vec<String>,
     pub health_paths: Vec<String>,
-    pub readiness_paths: Vec<String>,
-    pub metrics_paths: Vec<String>,
+    /// Functions that start a server for debugging or internal use only.
+    pub internal_listeners: Vec<String>,
 }
 
 impl Default for DetectConfig {
     fn default() -> Self {
         Self {
-            axum_app_roots: vec![
-                "src/main.rs".to_string(),
-                "src/app.rs".to_string(),
-                "src/http.rs".to_string(),
-            ],
-            state_types: vec![
-                "AppState".to_string(),
-                "ServerState".to_string(),
-                "ApiState".to_string(),
-            ],
             auth_extractors: vec![
                 "Auth".to_string(),
                 "AuthSession".to_string(),
@@ -367,8 +305,7 @@ impl Default for DetectConfig {
                 "/signup".to_string(),
             ],
             health_paths: vec!["/health".to_string(), "/healthz".to_string()],
-            readiness_paths: vec!["/ready".to_string(), "/readyz".to_string()],
-            metrics_paths: vec!["/metrics".to_string()],
+            internal_listeners: Vec::new(),
         }
     }
 }
@@ -453,7 +390,6 @@ const TOP_LEVEL_FIELDS: &[&str] = &[
     "respect_gitignore",
     "include_low_confidence",
     "max_warnings",
-    "project",
     "paths",
     "detect",
     "output",
@@ -461,24 +397,15 @@ const TOP_LEVEL_FIELDS: &[&str] = &[
     "suppression",
     "rules",
 ];
-const PROJECT_FIELDS: &[&str] = &[
-    "app_type",
-    "runtime",
-    "behind_proxy",
-    "uses_browser_clients",
-];
 const PATHS_FIELDS: &[&str] = &["include", "exclude"];
 const DETECT_FIELDS: &[&str] = &[
-    "axum_app_roots",
-    "state_types",
     "auth_extractors",
     "auth_middleware",
     "public_paths",
     "health_paths",
-    "readiness_paths",
-    "metrics_paths",
+    "internal_listeners",
 ];
-const OUTPUT_FIELDS: &[&str] = &["format", "color", "show_confidence", "show_rule_docs"];
+const OUTPUT_FIELDS: &[&str] = &["format", "show_confidence", "show_rule_docs"];
 const BASELINE_FIELDS: &[&str] = &["file", "enabled"];
 const SUPPRESSION_FIELDS: &[&str] = &["require_reason", "show_suppressions"];
 const RULE_FIELDS: &[&str] = &["enabled", "severity", "confidence"];
@@ -500,15 +427,20 @@ fn validate_config(
     for rule_id in config.rules.keys() {
         validate_rule_id(origin, rule_id, registry)?;
     }
-    validate_auth_markers(origin, "auth_extractors", &config.detect.auth_extractors)?;
-    validate_auth_markers(origin, "auth_middleware", &config.detect.auth_middleware)?;
+    validate_rust_names(origin, "auth_extractors", &config.detect.auth_extractors)?;
+    validate_rust_names(origin, "auth_middleware", &config.detect.auth_middleware)?;
+    validate_rust_names(
+        origin,
+        "internal_listeners",
+        &config.detect.internal_listeners,
+    )?;
     Ok(())
 }
 
-fn validate_auth_markers(origin: &Utf8Path, field: &str, markers: &[String]) -> DoctorResult<()> {
-    match markers.iter().find(|marker| !is_identifier(marker)) {
-        Some(marker) => Err(config_error(format!(
-            "`detect.{field}` in `{origin}` contains `{marker}`; use a Rust name without its path, such as `CurrentUser`"
+fn validate_rust_names(origin: &Utf8Path, field: &str, names: &[String]) -> DoctorResult<()> {
+    match names.iter().find(|name| !is_identifier(name)) {
+        Some(name) => Err(config_error(format!(
+            "`detect.{field}` in `{origin}` contains `{name}`; use a Rust name without its path, such as `CurrentUser`"
         ))),
         None => Ok(()),
     }
@@ -517,10 +449,9 @@ fn validate_auth_markers(origin: &Utf8Path, field: &str, markers: &[String]) -> 
 fn validate_raw_config(
     path: &Utf8Path,
     table: &toml::Table,
-    registry: &RuleRegistry,
+    registry: &RuleRegistry<'_>,
 ) -> DoctorResult<()> {
     validate_top_level_fields(path, table)?;
-    validate_nested_table(path, table, "project", PROJECT_FIELDS)?;
     validate_nested_table(path, table, "paths", PATHS_FIELDS)?;
     validate_nested_table(path, table, "detect", DETECT_FIELDS)?;
     validate_nested_table(path, table, "output", OUTPUT_FIELDS)?;
@@ -574,7 +505,7 @@ fn validate_nested_table(
 fn validate_rules(
     path: &Utf8Path,
     root: &toml::Table,
-    registry: &RuleRegistry,
+    registry: &RuleRegistry<'_>,
 ) -> DoctorResult<()> {
     let Some(rules) = root.get("rules").and_then(toml::Value::as_table) else {
         return Ok(());
@@ -604,8 +535,12 @@ fn validate_known_table_fields(
     Ok(())
 }
 
-fn validate_rule_id(path: &Utf8Path, rule_id: &str, registry: &RuleRegistry) -> DoctorResult<()> {
-    if registry.find(rule_id).is_some() || retired_rule(rule_id).is_some() {
+fn validate_rule_id(
+    path: &Utf8Path,
+    rule_id: &str,
+    registry: &RuleRegistry<'_>,
+) -> DoctorResult<()> {
+    if registry.find(rule_id).is_some() {
         return Ok(());
     }
     Err(config_error(format!(
@@ -687,12 +622,6 @@ pub fn default_config_toml(profile: Profile) -> String {
 profile = "{}"
 fail_on = "error"
 respect_gitignore = true
-
-[project]
-app_type = "public_api"
-runtime = "container"
-behind_proxy = true
-uses_browser_clients = false
 "#,
         profile.as_str()
     )
@@ -738,17 +667,6 @@ formatter = "json"
         )?;
 
         assert!(message.contains("output.formatter"));
-        Ok(())
-    }
-
-    #[test]
-    fn retired_overrides_cannot_enable_a_rule() -> Result<(), Box<dyn std::error::Error>> {
-        for id in ["AXD1001", "AXD1004", "AXD4001", "AXD12001"] {
-            let config = load_config(&format!("[rules.{id}]\nenabled = true\n"))??;
-            assert!(!config.rules.contains_key(id), "{id}");
-            assert!(!config.rule_enabled(id), "{id}");
-            assert!(config.rule_enabled("AXD2003"));
-        }
         Ok(())
     }
 

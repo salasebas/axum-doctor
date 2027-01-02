@@ -1,14 +1,15 @@
 use std::collections::BTreeSet;
 
 use crate::model::{
-    Confidence, FallbackInfo, MergeEdge, NestedRouterEdge, RouteInfo, RouteLayer, RouteNode,
-    RouterLayer, RouterTopology, SourceFile, SourceSpan, StateAttachment, UnresolvedRouteReference,
+    BuildPanic, BuildPanicCause, Confidence, FallbackInfo, MergeEdge, NestedRouterEdge,
+    PathRegistration, RegistrationTarget, RouteInfo, RouteLayer, RouteNode, RouterLayer,
+    RouterTopology, SourceFile, SourceSpan, StateAttachment, UnresolvedRouteReference,
     UnresolvedRouteReferenceKind,
 };
 
 use super::model::{
     FileId, FunctionSymbolKey, HandlerReference, MaterializedRoute, RouteCall, RouterCall,
-    RouterOperation, RouterSummary,
+    RouterOperation, RouterSummary, ServiceCall,
 };
 use super::paths::{
     canonicalize_route, join_paths, min_confidence, push_unique_string, push_unique_strings,
@@ -22,12 +23,17 @@ pub(super) struct TopologyMaterializer<'a> {
     pub(super) routers: Vec<RouterTopology>,
     pub(super) unresolved_references: Vec<UnresolvedRouteReference>,
     pub(super) handler_keys: BTreeSet<FunctionSymbolKey>,
+    pub(super) registrations: Vec<Vec<PathRegistration>>,
+    pub(super) build_panics: Vec<BuildPanic>,
 }
 
 #[derive(Default)]
 struct MaterializedRoutes {
     methods: Vec<MaterializedRoute>,
     unindexed_count: usize,
+    registrations: Vec<PathRegistration>,
+    has_fallback: bool,
+    has_other_returns: bool,
 }
 
 impl MaterializedRoutes {
@@ -35,7 +41,10 @@ impl MaterializedRoutes {
         self.methods.len() + self.unindexed_count
     }
 
-    fn extend(&mut self, child: Self) {
+    fn extend(&mut self, child: Self, conditional: bool) {
+        if !conditional && !child.has_other_returns {
+            self.registrations.extend(child.registrations);
+        }
         self.methods.extend(child.methods);
         self.unindexed_count += child.unindexed_count;
     }
@@ -44,6 +53,7 @@ impl MaterializedRoutes {
 impl TopologyMaterializer<'_> {
     pub(super) fn materialize_root(&mut self, root: &RouterSummary) {
         let routes = self.materialize_summary(root, "", &[]);
+        self.registrations.push(routes.registrations);
         self.routes.extend(
             routes
                 .methods
@@ -74,10 +84,26 @@ impl TopologyMaterializer<'_> {
         let mut active_state = inherited_state.to_vec();
         let mut confidence = summary.initial_confidence;
 
-        for RouterCall { file, operation } in &summary.operations {
-            let file = *file;
+        for RouterCall {
+            file,
+            conditional,
+            operation,
+        } in &summary.operations
+        {
+            let (file, conditional) = (*file, *conditional);
             match operation {
                 RouterOperation::Route(route) => {
+                    self.check_route_path(file, &route.path, &route.span);
+                    if !conditional {
+                        routes.registrations.push(PathRegistration {
+                            package: self.package(file),
+                            path: join_paths(prefix, &route.path),
+                            target: RegistrationTarget::Methods(
+                                route.methods.iter().map(|call| call.method).collect(),
+                            ),
+                            span: route.span.clone(),
+                        });
+                    }
                     self.materialize_route_call(
                         summary,
                         file,
@@ -87,7 +113,13 @@ impl TopologyMaterializer<'_> {
                         &mut routes.methods,
                     );
                 }
-                RouterOperation::Service => routes.unindexed_count += 1,
+                RouterOperation::Service(service) => {
+                    routes.unindexed_count += 1;
+                    let registration = self.service_registration(file, prefix, service);
+                    if !conditional {
+                        routes.registrations.extend(registration);
+                    }
+                }
                 RouterOperation::Nest(nest) => {
                     let child_id = nest.router.summary.as_ref().map(|child| child.id.clone());
                     nested.push(NestedRouterEdge {
@@ -104,12 +136,13 @@ impl TopologyMaterializer<'_> {
                     });
                     if let Some(child) = &nest.router.summary {
                         let nested_prefix = join_paths(prefix, &nest.prefix);
-                        routes.extend(self.materialize_summary(
-                            child,
-                            &nested_prefix,
-                            &active_state,
-                        ));
+                        let child = self.materialize_summary(child, &nested_prefix, &active_state);
+                        let registers_routes =
+                            !child.registrations.is_empty() && !child.has_other_returns;
+                        self.check_nest_path(file, &nest.prefix, registers_routes, &nest.span);
+                        routes.extend(child, conditional);
                     } else {
+                        self.check_nest_path(file, &nest.prefix, false, &nest.span);
                         confidence = Confidence::Low;
                         unresolved_references.push(self.unresolved_reference(
                             summary,
@@ -134,7 +167,12 @@ impl TopologyMaterializer<'_> {
                             .then(|| merge.router.reference.clone()),
                     });
                     if let Some(child) = &merge.router.summary {
-                        routes.extend(self.materialize_summary(child, prefix, &active_state));
+                        let child = self.materialize_summary(child, prefix, &active_state);
+                        if routes.has_fallback && child.has_fallback {
+                            self.record_panic(file, BuildPanicCause::MergedFallbacks, &merge.span);
+                        }
+                        routes.has_fallback |= child.has_fallback && !conditional;
+                        routes.extend(child, conditional);
                     } else {
                         confidence = Confidence::Low;
                         unresolved_references.push(self.unresolved_reference(
@@ -146,7 +184,10 @@ impl TopologyMaterializer<'_> {
                         ));
                     }
                 }
+                RouterOperation::FallbackService => routes.has_fallback |= !conditional,
+                RouterOperation::ResetFallback => routes.has_fallback = false,
                 RouterOperation::Fallback(fallback) => {
+                    routes.has_fallback |= !conditional;
                     let resolution = self.resolve_handler(fallback.handler.as_ref());
                     fallbacks.push(FallbackInfo {
                         router_id: summary.id.clone(),
@@ -170,7 +211,6 @@ impl TopologyMaterializer<'_> {
                         layer: layer.layer.clone(),
                         span: layer.span.clone(),
                         routes_before: before,
-                        routes_after: 0,
                         confidence: if unresolved_references.is_empty()
                             && self.unresolved_references.len() == unresolved_at_entry
                         {
@@ -193,7 +233,6 @@ impl TopologyMaterializer<'_> {
                         layer: layer.layer.clone(),
                         span: layer.span.clone(),
                         routes_before: before,
-                        routes_after: 0,
                         confidence: Confidence::High,
                     });
                 }
@@ -212,6 +251,10 @@ impl TopologyMaterializer<'_> {
                 }
                 RouterOperation::Unresolved(unresolved) => {
                     routes.unindexed_count += unresolved.known_registrations;
+                    if unresolved.kind == UnresolvedRouteReferenceKind::Router {
+                        routes.has_fallback = false;
+                        routes.has_other_returns = true;
+                    }
                     confidence = Confidence::Low;
                     unresolved_references.push(self.unresolved_reference(
                         summary,
@@ -222,14 +265,6 @@ impl TopologyMaterializer<'_> {
                     ));
                 }
             }
-        }
-
-        let total_routes = routes.len();
-        for layer in &mut route_layers {
-            layer.routes_after = total_routes.saturating_sub(layer.routes_before);
-        }
-        for layer in &mut router_layers {
-            layer.routes_after = total_routes.saturating_sub(layer.routes_before);
         }
 
         let route_nodes = routes
@@ -261,6 +296,68 @@ impl TopologyMaterializer<'_> {
         });
 
         routes
+    }
+
+    fn service_registration(
+        &mut self,
+        file: FileId,
+        prefix: &str,
+        service: &ServiceCall,
+    ) -> Option<PathRegistration> {
+        let path = service.path.as_deref()?;
+        let target = if service.is_nested {
+            self.check_nest_path(file, path, true, &service.span);
+            RegistrationTarget::NestedService {
+                at_root: matches!(path, "" | "/"),
+            }
+        } else {
+            self.check_route_path(file, path, &service.span);
+            RegistrationTarget::Service
+        };
+        Some(PathRegistration {
+            package: self.package(file),
+            path: join_paths(prefix, path),
+            target,
+            span: service.span.clone(),
+        })
+    }
+
+    fn check_route_path(&mut self, file: FileId, path: &str, span: &SourceSpan) {
+        if !path.starts_with('/') {
+            let path = path.to_owned();
+            self.record_panic(file, BuildPanicCause::RouteWithoutSlash { path }, span);
+        }
+    }
+
+    fn check_nest_path(
+        &mut self,
+        file: FileId,
+        prefix: &str,
+        registers_routes: bool,
+        span: &SourceSpan,
+    ) {
+        let cause = match prefix {
+            "" | "/" => BuildPanicCause::NestAtRoot {
+                prefix: prefix.to_owned(),
+            },
+            _ if !prefix.starts_with('/') => BuildPanicCause::NestWithoutSlash {
+                prefix: prefix.to_owned(),
+                registers_routes,
+            },
+            _ => return,
+        };
+        self.record_panic(file, cause, span);
+    }
+
+    fn record_panic(&mut self, file: FileId, cause: BuildPanicCause, span: &SourceSpan) {
+        let panic = BuildPanic {
+            package: self.package(file),
+            cause,
+            span: span.clone(),
+        };
+        if !self.build_panics.contains(&panic) {
+            self.build_panics.push(panic);
+        }
     }
 
     fn materialize_route_call(

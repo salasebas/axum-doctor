@@ -1,0 +1,8 @@
+version = 1
+
+[detect]
+internal_listeners = ["serve_debug"]
+
+[rules]
+AXD0003 = "off"
+AXD9001 = "off"

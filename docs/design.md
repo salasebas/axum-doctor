@@ -8,8 +8,7 @@ own name and version for reports.
 filters, and report formats. Its optional `rust-rules` feature provides checks
 that work on Cargo metadata, Dockerfiles, Rust syntax, and suppression directives.
 The analyzer chooses the inputs, identifies handlers, and assigns rule IDs.
-For example, Axum checks production files for missing HTTP timeouts with
-`AXD6002` and checks handlers for client construction with `AXD6001`.
+For example, Axum checks handlers for client construction with `AXD6001`.
 
 The Actix Web, Rocket, Salvo, Warp, and Laravel Rust libraries check individual
 route patterns or path segments. They depend directly on the core and return

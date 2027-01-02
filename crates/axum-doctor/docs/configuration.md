@@ -10,30 +10,51 @@ Both CLIs and the Rust API search the workspace root for `web-doctor.toml`,
 They use the first match. Pass `--config ./ci/doctor.toml` to select a file relative
 to your current directory. There is no global config.
 
-This example checks for permissive CORS and missing auth markers.
-The auth check skips the login and signup routes.
+This example turns on two checks that are off by default. The auth check
+skips the login, signup and webhook routes. Setting a list replaces its defaults.
 
 ```toml
 version = 1
 profile = "prod"
 
 [detect]
-public_paths = ["/login", "/signup"]
+public_paths = ["/login", "/signup", "/webhooks/*"]
 
 [rules]
-AXD3005 = "error"
+AXD6001 = "error"
 AXD9001 = "warn"
 ```
 
-Use exact paths in `health_paths`, `readiness_paths` and `public_paths`.
+Use exact paths in `health_paths` and `public_paths`.
 Only `public_paths` accepts a trailing `*` for prefix matching.
+List functions that start debug-only servers in `internal_listeners`, without
+their paths. AXD2006 skips the servers they start.
+
 [AXD9001](rules/AXD9001.md) explains how to set `auth_extractors` and
 `auth_middleware` using Rust identifiers.
 
 Only version 1 is supported. Unknown fields and rule IDs cause exit 2 before
-scanning. Overrides for [retired IDs](rules.md#retired-ids) produce a warning
-and have no effect. See [Rules](rules.md#configure-a-rule) for severity,
+scanning. See [Rules](rules.md#configure-a-rule) for severity,
 confidence and activation settings.
+
+## Profiles
+
+Choose how much to check by how close you are to a deployment.
+
+- **`dev` shows what breaks the app**, such as a duplicate route that panics
+  at startup.
+- **`prod` adds leftovers** such as `dbg!`, `todo!` and a missing lockfile.
+  It is the default. The other profiles run the same rules. Only `ci` has a
+  different default `fail_on`.
+
+```sh
+cargo axum-doctor check --profile dev
+cargo axum-doctor check
+```
+
+A rule configured under `[rules]` ignores the profile. For example,
+`AXD4004 = "warn"` reports `dbg!` in `dev`. [Rules](rules.md) lists when each
+rule runs.
 
 ## Failure thresholds
 
@@ -118,8 +139,8 @@ file = "axum-doctor-baseline.json"
 and `baseline --output` resolve from the workspace root. Use `--output` on
 each baseline operation if you choose a different file.
 
-- `baseline --check` exits 1 for stale entries, including retired IDs. New
-  findings alone do not fail this command.
+- `baseline --check` exits 1 for stale entries, including those of
+  unknown rules. New findings alone do not fail this command.
 - `baseline --prune` removes stale entries and preserves the remaining reasons.
   Both operations keep entries for disabled rules.
 - `baseline --write` replaces the file with findings from enabled rules.

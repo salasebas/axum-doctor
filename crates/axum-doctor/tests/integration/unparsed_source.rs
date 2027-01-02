@@ -17,7 +17,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const RULE: &str = "AXD0008";
 const ADMIN: &str = "fn show_key() { dbg!(1); }\n";
 const LIB: &str = "mod admin;\n\
-                   // axum-doctor: ignore AXD7003 reason=\"left over\"\n\
+                   // axum-doctor: ignore AXD2003 reason=\"left over\"\n\
                    fn f() {}\n";
 
 struct Project {
@@ -55,7 +55,7 @@ impl Project {
     fn configure(&self, rules: &str) -> TestResult {
         self.write(
             "axum-doctor.toml",
-            &format!("version = 1\n[rules]\nAXD7003.enabled = true\n{rules}\n"),
+            &format!("version = 1\n[rules]\n{rules}\n"),
         )
     }
 

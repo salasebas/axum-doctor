@@ -142,11 +142,6 @@ pub enum Profile {
 
 impl Profile {
     #[must_use]
-    pub const fn is_production_like(self) -> bool {
-        matches!(self, Self::Ci | Self::Prod | Self::PublicApi | Self::Saas)
-    }
-
-    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Dev => "dev",

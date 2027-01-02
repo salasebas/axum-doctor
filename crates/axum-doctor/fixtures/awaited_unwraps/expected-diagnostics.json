@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "expect": [
+    { "id": "AXD8002", "severity": "warn", "file_suffix": "src/lib.rs", "line": 11, "message_contains": "no response" },
+    { "id": "AXD8002", "severity": "warn", "file_suffix": "src/lib.rs", "line": 12 },
+    { "id": "AXD8002", "severity": "warn", "file_suffix": "src/lib.rs", "line": 13 }
+  ],
+  "allow_extra_diagnostics": false
+}

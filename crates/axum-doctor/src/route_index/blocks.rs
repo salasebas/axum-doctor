@@ -138,7 +138,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
         let current = self.blocks.len() - 1;
         let in_block_scope = self.scope.blocks.len() == self.blocks[current].scope_depth;
         let outer_blocks = if in_block_scope { current } else { current + 1 };
-        for name in &names.variables {
+        for name in names.variables.keys() {
             if let Some(depth) = self.router_block(name, outer_blocks) {
                 if let Some(router) = self.blocks[depth].routers.get_mut(name) {
                     router.flow.hide(pat.span().start()..pat.span().end());
@@ -280,7 +280,7 @@ impl<'ast> Visit<'ast> for FunctionRouteAnalyzer<'_, '_> {
             .file
             .serve_calls
             .iter()
-            .any(|serve| serve.span.start() == start)
+            .any(|serve| serve.start() == start)
         {
             if let Some(router) = production_args(&call.args, &self.file.test_code).nth(1) {
                 self.follow_served_router(router);

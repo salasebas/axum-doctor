@@ -1,0 +1,10 @@
+[package]
+name = "utoipa-brace-captures-axum-07"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = "0.7"
+utoipa-axum = "0.1"
+
+[workspace]

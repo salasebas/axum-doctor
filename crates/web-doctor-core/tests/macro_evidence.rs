@@ -5,8 +5,7 @@
 )]
 
 use camino::Utf8Path;
-use syn::spanned::Spanned;
-use web_doctor_core::rust_rules::{dbg_macro, debug_prints, Source};
+use web_doctor_core::rust_rules::{dbg_macro, Source};
 use web_doctor_core::{Diagnostic, RuleMetadata, RuleMetadataSpec};
 
 fn metadata(spec: RuleMetadataSpec) -> RuleMetadata<()> {
@@ -57,27 +56,6 @@ fn each_dbg_call_quotes_its_own_line() -> Result<(), Box<dyn std::error::Error>>
             (8, 25, "café(\"ñ\", dbg!(3)); dbg!(4);"),
             (12, 13, "fn last() { dbg!(6); }"),
         ]
-    );
-    Ok(())
-}
-
-#[test]
-fn prints_outside_server_code_do_not_shift_quoted_lines() -> Result<(), Box<dyn std::error::Error>>
-{
-    let rule = metadata(debug_prints::spec("PRINT"));
-    let text = "fn cli() {\n    println!(\"cli\");\n}\n\
-                fn serve() {\n    println!(\"up\");\n\n    eprintln!(\"ready\");\n}";
-    let syntax = syn::parse_file(text)?;
-    let server = syntax.items[1].span();
-    let findings = debug_prints::check(
-        &rule,
-        source(text),
-        &syntax,
-        &[server.start()..server.end()],
-    );
-    assert_eq!(
-        quoted_lines(&findings),
-        [(5, 5, "println!(\"up\");"), (7, 5, "eprintln!(\"ready\");")]
     );
     Ok(())
 }

@@ -19,13 +19,14 @@ Use `--locked --offline` to prevent lockfile changes and network access.
 
 ```sh
 cargo web-doctor rules
-cargo web-doctor explain AXD3005
+cargo web-doctor explain AXD3006
 cargo web-doctor check --format json
 cargo web-doctor check --profile ci --format sarif --output findings.sarif
 ```
 
-Run `cargo web-doctor init` to create `web-doctor.toml`. To flag permissive CORS,
-set `AXD3005 = "error"` under `[rules]` and run `cargo web-doctor check --profile prod`.
+Run `cargo web-doctor init` to create `web-doctor.toml`. Rules that depend on
+your project are off by default. For example, set `AXD6001 = "error"` under `[rules]` to flag
+HTTP clients created in handlers.
 See the [rule catalog](crates/axum-doctor/docs/rules.md) and
 [Axum analyzer guide](crates/axum-doctor).
 

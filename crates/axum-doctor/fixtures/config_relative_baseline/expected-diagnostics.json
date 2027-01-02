@@ -2,11 +2,11 @@
   "version": 1,
   "expect": [
     {
-      "id": "AXD7003",
-      "severity": "error",
+      "id": "AXD4004",
+      "severity": "warn",
       "file_suffix": "src/main.rs",
       "line": 1,
-      "message_contains": "hardcoded secret"
+      "message_contains": "`dbg!` prints"
     }
   ],
   "allow_extra_diagnostics": true

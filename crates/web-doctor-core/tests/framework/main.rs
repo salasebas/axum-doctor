@@ -9,8 +9,8 @@ use web_doctor_core::{
     render_github_annotations, render_human, render_json, render_rule_catalog_json,
     render_rule_catalog_sarif, render_sarif, Category, Confidence, Diagnostic, DiagnosticPolicy,
     DoctorReport, FailOn, OutputConfig, Profile, RenderOptions, RuleConfig, RuleContext,
-    RuleDefinition, RuleDocs, RuleMetadata, RuleMetadataSpec, RuleRegistry, RuleSeverity, Severity,
-    SourceSpan, SuppressionConfig, Tool,
+    RuleDefinition, RuleDocs, RuleMetadata, RuleMetadataSpec, RuleRegistry, RuleSeverity, RunsWhen,
+    Severity, SourceSpan, SuppressionConfig, Tool,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,15 +64,21 @@ fn enabled(enabled: bool) -> RuleConfig {
 }
 
 #[test]
-fn a_rule_that_is_off_never_runs_its_check() {
+fn a_check_runs_only_when_its_rule_is_on() {
+    use Profile::{Ci, Dev, Prod};
+    use RunsWhen::{Always, BeforeRelease, OptIn};
     let mut metadata = registry().rules()[0].clone();
-    for (enabled_by_default, override_, runs) in [
-        (true, None, true),
-        (true, Some(false), false),
-        (false, None, false),
-        (false, Some(true), true),
+    for (runs_when, profile, override_, runs) in [
+        (Always, Dev, None, true),
+        (Always, Prod, Some(false), false),
+        (BeforeRelease, Dev, None, false),
+        (BeforeRelease, Dev, Some(true), true),
+        (BeforeRelease, Ci, None, true),
+        (BeforeRelease, Prod, Some(false), false),
+        (OptIn, Prod, None, false),
+        (OptIn, Dev, Some(true), true),
     ] {
-        metadata.enabled_by_default = enabled_by_default;
+        metadata.runs_when = runs_when;
         let mut registry = RuleRegistry::new();
         registry.extend([RuleDefinition::<Cell<bool>, (), _>::new(
             metadata.clone(),
@@ -85,19 +91,17 @@ fn a_rule_that_is_off_never_runs_its_check() {
             .map(|value| ("WEB001".to_string(), enabled(value)))
             .into_iter()
             .collect::<BTreeMap<_, _>>();
+        let settings = registry.settings(&overrides).with_profile(profile);
         let ran = Cell::new(false);
-        let findings = registry.run(
-            &RuleContext {
-                project: &ran,
-                config: &(),
-            },
-            &registry.settings(&overrides),
-        );
-        assert!(findings.is_empty());
+        let context = RuleContext {
+            project: &ran,
+            config: &(),
+        };
+        assert!(registry.run(&context, &settings).is_empty());
         assert_eq!(
             ran.get(),
             runs,
-            "default {enabled_by_default}, override {override_:?}"
+            "{runs_when:?}, {profile:?}, override {override_:?}"
         );
     }
 }
@@ -153,6 +157,7 @@ fn a_framework_can_run_its_own_rule_and_render_its_own_identity(
     let rules: Value = serde_json::from_str(&render_rule_catalog_json(registry.rules())?)?;
     assert_eq!(rules[0]["execution_mode"], "endpoints");
     assert_eq!(rules[0]["enabled_by_default"], false);
+    assert_eq!(rules[0]["runs_when"], "opt-in");
     let catalog: Value = serde_json::from_str(&render_rule_catalog_sarif::<ExampleDoctor, _>(
         registry.rules(),
     )?)?;

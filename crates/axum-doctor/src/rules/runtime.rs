@@ -1,45 +1,43 @@
 use crate::model::{Category, Confidence, Diagnostic, Severity};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
-use super::helpers::{base, source_file_scan_rule, source_range, RuleSpec};
+use super::helpers::{base, handler_body_rule, source_range, RuleSpec};
+use super::inbound::blocking_calls;
 
-pub(super) fn rules() -> Vec<RuleDefinition> {
+pub(super) fn rules<'p>() -> Vec<RuleDefinition<'p>> {
     vec![
-        source_file_scan_rule(
+        handler_body_rule(
             RuleSpec {
-                id: "AXD1003",
-                title: "Missing graceful shutdown",
+                id: "AXD1005",
+                title: "Blocking work on an async worker",
                 category: Category::Runtime,
                 severity: Severity::Warn,
                 confidence: Confidence::High,
-                tags: &["runtime", "shutdown"],
-                explanation: "Without graceful shutdown, stopping the server can interrupt requests in progress.",
-                remediation: "Pass a shutdown future to `.with_graceful_shutdown(...)` before awaiting `axum::serve`.",
+                tags: &["runtime", "performance"],
+                explanation: "Password hashing, child processes, thread sleeps and blocking HTTP calls in a handler hold a Tokio worker, which delays unrelated requests.",
+                remediation: "Move the blocking work into `tokio::task::spawn_blocking`, or use an async API.",
             },
-            check_missing_graceful_shutdown,
+            check_blocking_calls,
         )
         .opt_in(),
     ]
 }
 
-pub(super) fn check_missing_graceful_shutdown(
-    context: &RuleContext<'_>,
-    metadata: &RuleMetadata,
-) -> Vec<Diagnostic> {
-    context
-        .project
-        .source_index
-        .production_files()
-        .flat_map(|file| {
-            file.serve_calls.iter().filter(|call| !call.graceful_shutdown || call.awaited_without_shutdown).map(|call| {
-                base(metadata)
-                    .package(file.package.clone())
-                    .range(source_range(file, call.span))
-                    .message("This `axum::serve` call has no visible shutdown signal.")
-                    .help("Call `.with_graceful_shutdown(...)` with a future that resolves on Ctrl+C or SIGTERM.")
-                    .evidence("source_call", "axum::serve")
-                    .build()
-            })
+fn check_blocking_calls(context: &RuleContext<'_, '_>, metadata: &RuleMetadata) -> Vec<Diagnostic> {
+    blocking_calls(context.project)
+        .into_iter()
+        .map(|call| {
+            base(metadata)
+                .package(call.file.package.clone())
+                .range(source_range(call.file, call.span))
+                .message(format!(
+                    "{} blocks a Tokio worker. The handler `{}` reaches this call.",
+                    call.work.description(),
+                    call.handler
+                ))
+                .help(call.work.help())
+                .evidence("handler", call.handler)
+                .build()
         })
         .collect()
 }

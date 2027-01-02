@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "expect": [
+    { "id": "AXD8006", "severity": "warn", "file_suffix": "src/lib.rs", "line": 9, "message_contains": "204" },
+    { "id": "AXD8006", "severity": "warn", "file_suffix": "src/lib.rs", "line": 13, "message_contains": "204" },
+    { "id": "AXD8006", "severity": "warn", "file_suffix": "src/lib.rs", "line": 17, "message_contains": "304" },
+    { "id": "AXD8006", "severity": "warn", "file_suffix": "src/lib.rs", "line": 55, "message_contains": "204" }
+  ],
+  "allow_extra_diagnostics": false
+}

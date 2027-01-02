@@ -3,9 +3,9 @@ use camino::Utf8PathBuf;
 use serde_json::Value;
 use std::time::Duration;
 use web_doctor_core::{
-    render_github_annotations, render_human, Category, ColorChoice, Confidence, Diagnostic,
-    DiffMetadata, FailOn, JsonReport, OutputConfig, OutputFormat, Profile, RenderOptions, RunStats,
-    Severity, SourceRange, SourceSpan, VerboseMetrics,
+    render_github_annotations, render_human, Category, Confidence, Diagnostic, DiffMetadata,
+    FailOn, JsonReport, OutputConfig, OutputFormat, Profile, RenderOptions, RunStats, Severity,
+    SourceRange, SourceSpan, VerboseMetrics,
 };
 
 type DoctorReport = web_doctor_core::DoctorReport<ExampleDoctor>;
@@ -129,7 +129,6 @@ fn render_human_hides_confidence_when_configured() {
     let report = report_with_documented_diagnostic();
     let output = OutputConfig {
         format: OutputFormat::Human,
-        color: ColorChoice::Auto,
         show_confidence: false,
         show_rule_docs: true,
     };
@@ -145,7 +144,6 @@ fn render_human_hides_rule_docs_when_configured() {
     let report = report_with_documented_diagnostic();
     let output = OutputConfig {
         format: OutputFormat::Human,
-        color: ColorChoice::Auto,
         show_confidence: true,
         show_rule_docs: false,
     };

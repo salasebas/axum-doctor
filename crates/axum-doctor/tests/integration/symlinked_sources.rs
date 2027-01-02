@@ -44,7 +44,7 @@ impl Project {
         )?;
         project.write(
             "axum-doctor.toml",
-            "[rules]\nAXD3003.enabled = true\nAXD8002.enabled = true\n",
+            "[rules]\nAXD3009.enabled = true\nAXD8002.enabled = true\n",
         )?;
         for (path, text) in files {
             project.write(path, text)?;
@@ -302,6 +302,10 @@ fn shared_by_two_modules(shared: &str, a: &str, b: &str) -> TestResult<Project> 
     Project::new(
         &[
             ("src/lib.rs", "pub mod a; pub mod b;"),
+            (
+                "src/main.rs",
+                "fn main() { axum::serve(l, app::a::x::app()); axum::serve(l, app::b::x::app()); }",
+            ),
             ("src/a/mod.rs", &format!("pub mod x;\n{a}")),
             ("src/b/mod.rs", &format!("pub mod x;\n{b}")),
             ("shared/x.rs", shared),
@@ -322,44 +326,52 @@ fn super_keeps_the_meaning_it_has_in_each_module() -> TestResult {
     )?;
     assert_eq!(
         project.findings()?,
-        [
-            "AXD3003 shared/x.rs:2",
-            "AXD8002 src/a/mod.rs:2",
-            "AXD8002 src/b/mod.rs:2"
-        ]
+        ["AXD8002 src/a/mod.rs:2", "AXD8002 src/b/mod.rs:2"]
     );
 
+    let layered = format!(
+        "{ROUTER}.route(\"/a\", axum::routing::post(h)).layer(super::layer()) }}
+        async fn h(mut form: axum::extract::Multipart) {{
+            form.next_field().await.map_err(|_| StatusCode::BAD_REQUEST)?;
+        }}"
+    );
+    let unlimited = "pub fn layer() -> Limit { axum::extract::DefaultBodyLimit::disable() }";
+    let trace = "pub fn layer() -> TraceLayer { TraceLayer::new_for_http() }";
+    let limited = ["AXD3009 shared/x.rs:4"];
+    for (a, b, expected) in [
+        (unlimited, unlimited, &[][..]),
+        (unlimited, trace, &limited),
+        (trace, unlimited, &limited),
+    ] {
+        let findings = shared_by_two_modules(&layered, a, b)?.findings()?;
+        assert_eq!(findings, expected, "{a} {b}");
+    }
+    Ok(())
+}
+
+#[cfg(feature = "unstable-api")]
+#[test]
+fn auth_markers_stay_with_the_handler_of_each_module() -> TestResult {
     let post = format!("{ROUTER}.route(\"/a\", axum::routing::post(super::h)) }}");
     let guarded = "pub async fn h(user: CurrentUser) {}";
     let open = "pub async fn h() {}";
     let unresolved = "mod other { pub async fn h() {} }\npub use self::other::*;";
-    let unguarded = "AXD9001 shared/x.rs:2";
-    for (a, b, expected) in [
+    for (a, b, has_unmarked) in [
         (guarded, guarded, false),
         (guarded, open, true),
         (open, guarded, true),
         (guarded, unresolved, true),
     ] {
         let project = shared_by_two_modules(&post, a, b)?;
-        project.write("web-doctor.toml", "[rules]\nAXD9001 = 'warn'")?;
-        let findings = project.findings()?;
-        let is_reported = findings.iter().any(|finding| finding == unguarded);
-        assert_eq!(is_reported, expected, "{a} {b} {findings:?}");
-    }
-
-    let layered = format!(
-        "{ROUTER}.route(\"/a\", get(h)).layer(super::layer()) }}\nasync fn h() {{ load().await }}"
-    );
-    let timeout = "pub fn layer() -> TimeoutLayer { tower_http::timeout::TimeoutLayer::new(D) }";
-    let trace = "pub fn layer() -> TraceLayer { TraceLayer::new_for_http() }";
-    let uncovered = ["AXD3003 shared/x.rs:2"];
-    for (a, b, expected) in [
-        (timeout, timeout, &[][..]),
-        (timeout, trace, &uncovered),
-        (trace, timeout, &uncovered),
-    ] {
-        let findings = shared_by_two_modules(&layered, a, b)?.findings()?;
-        assert_eq!(findings, expected, "{a} {b}");
+        crate::support::stubs::stub_dependencies(project.root.as_std_path())?;
+        project.write("axum-doctor.toml", "[rules]\nAXD9001 = 'warn'")?;
+        let (snapshot, _) = axum_doctor::unstable::build_project_snapshot(&project.options)?;
+        let unmarked = snapshot
+            .route_index
+            .routes
+            .iter()
+            .any(|route| route.auth_markers.is_empty());
+        assert_eq!(unmarked, has_unmarked, "{a} {b}");
     }
     Ok(())
 }
@@ -371,14 +383,18 @@ fn a_timeout_covers_the_router_of_the_module_that_applies_it() -> TestResult {
         ("mod admin; mod alias;", &["admin", "alias"]),
     ] {
         let mut lib = modules.to_owned();
+        let mut main = "fn main() {".to_owned();
         for module in routers {
             lib.push_str(&format!(
                 "\npub fn {module}_app() -> axum::Router {{ {module}::app().layer(tower_http::timeout::TimeoutLayer::new(D)) }}"
             ));
+            main.push_str(&format!(" axum::serve(l, app::{module}_app());"));
         }
+        main.push('}');
         let project = Project::new(
             &[
                 ("src/lib.rs", &lib),
+                ("src/main.rs", &main),
                 (
                     "src/admin.rs",
                     &format!("{ROUTER}.route(\"/a\", get(h)) }}\nasync fn h() {{ load().await }}"),

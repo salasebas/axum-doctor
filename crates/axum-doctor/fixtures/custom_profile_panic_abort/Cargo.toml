@@ -1,0 +1,17 @@
+[package]
+name = "custom-profile-panic-abort"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+
+[workspace]
+
+[profile.release]
+lto = true
+
+[profile.cli]
+inherits = "release"
+panic = "abort"

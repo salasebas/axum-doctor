@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD2012",
+      "severity": "error",
+      "file_suffix": "src/panics.rs",
+      "line": 4,
+      "message_contains": "Nesting at `/` panics"
+    },
+    {
+      "id": "AXD2012",
+      "severity": "error",
+      "file_suffix": "src/panics.rs",
+      "line": 8,
+      "message_contains": "Nesting at an empty path panics"
+    },
+    {
+      "id": "AXD2012",
+      "severity": "error",
+      "file_suffix": "src/panics.rs",
+      "line": 12,
+      "message_contains": "Nesting at `api` panics"
+    },
+    {
+      "id": "AXD2012",
+      "severity": "error",
+      "file_suffix": "src/panics.rs",
+      "line": 16,
+      "message_contains": "Registering `users` panics"
+    },
+    {
+      "id": "AXD2012",
+      "severity": "error",
+      "file_suffix": "src/panics.rs",
+      "line": 22,
+      "message_contains": "both routers have a fallback"
+    }
+  ],
+  "absent": [
+    {
+      "id": "AXD2012",
+      "file_suffix": "src/valid.rs"
+    }
+  ],
+  "allow_extra_diagnostics": true
+}

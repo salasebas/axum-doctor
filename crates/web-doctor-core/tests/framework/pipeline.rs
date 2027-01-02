@@ -4,8 +4,8 @@ use super::ExampleDoctor;
 use web_doctor_core::{
     apply_introduced_only, Baseline, BaselineItem, Category, Confidence, Diagnostic,
     DiagnosticPolicy, DoctorReport, FailOn, IntroducedOnlyComparison, ProcessedDiagnostics,
-    Profile, RuleConfig, RuleMetadata, RuleMetadataSpec, RuleSettings, RuleSeverity, Severity,
-    SourceRange, SourceSpan, Suppression, SuppressionConfig, Tool,
+    Profile, RuleConfig, RuleMetadata, RuleMetadataSpec, RuleSettings, RuleSeverity, RunsWhen,
+    Severity, SourceRange, SourceSpan, Suppression, SuppressionConfig, Tool,
 };
 
 fn finding(id: &str, line: usize) -> Diagnostic {
@@ -35,7 +35,7 @@ fn off_by_default(id: &'static str) -> RuleMetadata<()> {
         (),
         ExampleDoctor::INFORMATION_URI,
     );
-    metadata.enabled_by_default = false;
+    metadata.runs_when = RunsWhen::OptIn;
     metadata
 }
 

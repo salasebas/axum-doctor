@@ -2,14 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::iter::successors;
 use std::ops::Range;
 
-use proc_macro2::LineColumn;
-use syn::ext::IdentExt;
+use proc_macro2::{LineColumn, Span};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{
-    Block, GenericArgument, GenericParam, Generics, ImplItem, Item, ItemFn, Path, PathArguments,
-    Signature, Stmt, TraitItem, Type,
-};
+use syn::{Block, Expr, ImplItem, Item, ItemFn, Path, Signature, TraitItem, Type};
 use web_doctor_core::rust_rules::is_test_only;
 
 use crate::model::{ProjectSnapshot, SourceFile, SourceTarget, UseImport};
@@ -29,10 +25,11 @@ pub(super) struct Function<'p> {
     pub(super) owner: Option<String>,
     pub(super) is_trait_default: bool,
     pub(super) exported: bool,
+    is_route_handler: bool,
     pub(super) signature: &'p Signature,
     pub(super) block: &'p Block,
+    pub(super) range: Range<LineColumn>,
     imports: Vec<LocalImport>,
-    local_modules: Vec<(Range<LineColumn>, syn::Ident)>,
     nested: BTreeMap<String, usize>,
     enclosing: Option<usize>,
 }
@@ -70,37 +67,32 @@ impl CallTarget {
     }
 }
 
-enum ExtractorKind {
-    PartsOnly,
-    MayReadBody,
-}
-
 struct TypeAlias<'p> {
     target: &'p SourceTarget,
     module: Vec<String>,
     path: Vec<String>,
 }
 
-pub(super) struct FunctionIndex<'p> {
+pub(in crate::rules) struct FunctionIndex<'p> {
     pub(super) functions: Vec<Function<'p>>,
     symbols: FunctionSymbolIndex,
     free: BTreeMap<FunctionSymbolKey, usize>,
     methods: BTreeMap<(&'p SourceTarget, String, String), Vec<usize>>,
+    receivers: BTreeMap<String, Vec<usize>>,
     type_aliases: BTreeMap<(&'p SourceTarget, Vec<String>), Vec<TypeAlias<'p>>>,
-    extractors: BTreeMap<(&'p SourceTarget, Vec<String>), ExtractorKind>,
-    names: BTreeSet<String>,
+    constants: BTreeMap<&'p str, BTreeMap<String, Vec<&'p Expr>>>,
 }
 
 impl<'p> FunctionIndex<'p> {
-    pub(super) fn new(project: &'p ProjectSnapshot) -> Self {
+    pub(in crate::rules) fn new(project: &'p ProjectSnapshot) -> Self {
         let mut index = Self {
             functions: Vec::new(),
             symbols: FunctionSymbolIndex::new(&project.source_index, &project.workspace, &[]),
             free: BTreeMap::new(),
             methods: BTreeMap::new(),
+            receivers: BTreeMap::new(),
             type_aliases: BTreeMap::new(),
-            extractors: BTreeMap::new(),
-            names: BTreeSet::new(),
+            constants: BTreeMap::new(),
         };
         let mut libraries = BTreeMap::<_, Vec<_>>::new();
         for file in project.source_index.production_files() {
@@ -116,8 +108,21 @@ impl<'p> FunctionIndex<'p> {
             if let Some(syntax) = file.parsed() {
                 index.add_items(&exports, file, &syntax.items, &mut file.module_path.clone());
             }
+            for function in file.production_functions().filter(|info| info.is_handler) {
+                let key = FunctionSymbolKey::new(file, function.range.start);
+                if let Some(id) = index.free.get(&key) {
+                    index.functions[*id].is_route_handler = true;
+                }
+            }
         }
         index
+    }
+
+    pub(super) fn route_handlers(&self) -> impl Iterator<Item = usize> + '_ {
+        let functions = self.functions.iter().enumerate();
+        functions
+            .filter(|(_, function)| function.is_route_handler)
+            .map(|(id, _)| id)
     }
 
     fn add_items(
@@ -133,7 +138,14 @@ impl<'p> FunctionIndex<'p> {
             match item {
                 Item::Fn(function) if !is_test_only(&function.attrs) => {
                     let key = FunctionSymbolKey::new(file, function_start(function).start());
-                    let id = self.push(file, module, None, &function.sig, &function.block);
+                    let id = self.push(
+                        file,
+                        module,
+                        None,
+                        &function.sig,
+                        &function.block,
+                        function.span(),
+                    );
                     self.functions[id].exported = public.function(module, function);
                     self.free.insert(key, id);
                 }
@@ -155,7 +167,6 @@ impl<'p> FunctionIndex<'p> {
                             .and_then(|target| exports.get(target))
                             .is_some_and(|library| library.contains(path))
                     });
-                    self.index_extractor(file, module, item, owner);
                     let Some(owner) = owner.path.segments.last() else {
                         continue;
                     };
@@ -168,7 +179,14 @@ impl<'p> FunctionIndex<'p> {
                         }
                         let owner = owner.ident.to_string();
                         let key = (&file.target, owner.clone(), method.sig.ident.to_string());
-                        let id = self.push(file, module, Some(owner), &method.sig, &method.block);
+                        let id = self.push(
+                            file,
+                            module,
+                            Some(owner),
+                            &method.sig,
+                            &method.block,
+                            method.span(),
+                        );
                         self.functions[id].exported = reachable
                             && public_trait
                                 .unwrap_or(matches!(method.vis, syn::Visibility::Public(_)));
@@ -185,7 +203,14 @@ impl<'p> FunctionIndex<'p> {
                         };
                         if !is_test_only(&method.attrs) {
                             let owner = item.ident.to_string();
-                            let id = self.push(file, module, Some(owner), &method.sig, block);
+                            let id = self.push(
+                                file,
+                                module,
+                                Some(owner),
+                                &method.sig,
+                                block,
+                                method.span(),
+                            );
                             self.functions[id].is_trait_default = true;
                             self.functions[id].exported =
                                 public.owner(file, module, &Path::from(item.ident.clone()));
@@ -207,6 +232,14 @@ impl<'p> FunctionIndex<'p> {
                             });
                     }
                 }
+                Item::Const(item) if !is_test_only(&item.attrs) => {
+                    self.constants
+                        .entry(&file.package)
+                        .or_default()
+                        .entry(item.ident.to_string())
+                        .or_default()
+                        .push(&item.expr);
+                }
                 Item::Mod(item) if !is_test_only(&item.attrs) => {
                     let Some((_, items)) = &item.content else {
                         continue;
@@ -227,14 +260,19 @@ impl<'p> FunctionIndex<'p> {
         owner: Option<String>,
         signature: &'p Signature,
         block: &'p Block,
+        span: Span,
     ) -> usize {
         let id = self.functions.len();
-        self.names.insert(signature.ident.to_string());
+        if signature.receiver().is_some() {
+            self.receivers
+                .entry(signature.ident.to_string())
+                .or_default()
+                .push(id);
+        }
         let mut local = LocalItems {
             file,
             block: block_range(block),
             imports: Vec::new(),
-            modules: Vec::new(),
             functions: Vec::new(),
         };
         syn::visit::visit_block(&mut local, block);
@@ -244,15 +282,23 @@ impl<'p> FunctionIndex<'p> {
             owner,
             is_trait_default: false,
             exported: false,
+            is_route_handler: false,
             signature,
             block,
+            range: span.start()..span.end(),
             imports: local.imports,
-            local_modules: local.modules,
             nested: BTreeMap::new(),
             enclosing: None,
         });
         for function in local.functions {
-            let nested = self.push(file, module, None, &function.sig, &function.block);
+            let nested = self.push(
+                file,
+                module,
+                None,
+                &function.sig,
+                &function.block,
+                function.span(),
+            );
             self.functions[nested].enclosing = Some(id);
             self.functions[id]
                 .nested
@@ -261,8 +307,23 @@ impl<'p> FunctionIndex<'p> {
         id
     }
 
-    pub(super) fn defines(&self, name: &str) -> bool {
-        self.names.contains(name)
+    fn only_method(&self, name: &str) -> Option<usize> {
+        let (first, others) = self.receivers.get(name)?.split_first()?;
+        let site = self.functions[*first].site();
+        others
+            .iter()
+            .all(|id| self.functions[*id].site() == site)
+            .then_some(*first)
+    }
+
+    pub(super) fn methods_named(&self, name: &str, package: &str) -> Vec<usize> {
+        if let Some(id) = self.only_method(name) {
+            return vec![id];
+        }
+        let methods = self.receivers.get(name).into_iter().flatten().copied();
+        methods
+            .filter(|id| self.functions[*id].file.package == package)
+            .collect()
     }
 
     pub(super) fn nested(&self, caller: &Function<'p>, path: &Path) -> Option<usize> {
@@ -274,99 +335,11 @@ impl<'p> FunctionIndex<'p> {
             .find_map(|scope| scope.nested.get(&name).copied())
     }
 
-    pub(super) fn client_target(&self, caller: &Function<'p>, path: &Path) -> CallTarget {
-        let Some(first) = path.segments.first() else {
-            return CallTarget::Ambiguous;
-        };
-        let name = first.ident.unraw();
-        let position = path_start(path);
-        let relative = path.leading_colon.is_none()
-            && !matches!(
-                name.to_string().as_str(),
-                "crate" | "self" | "super" | "Self"
-            );
-        if relative
-            && path.segments.len() > 1
-            && self
-                .enclosing_scopes(caller)
-                .flat_map(|scope| &scope.local_modules)
-                .any(|(block, module)| block.contains(&position) && module.unraw() == name)
-        {
-            return CallTarget::Ambiguous;
-        }
-        let nested = self.nested(caller, path);
-        let mut glob = false;
-        if relative {
-            for import in self.imports_at(caller, position) {
-                glob |= import.is_glob;
-                if name == import.alias.trim_start_matches("r#")
-                    && (nested.is_some() || first.ident != import.alias)
-                {
-                    return CallTarget::Ambiguous;
-                }
-            }
-        }
-        if let Some(id) = nested {
-            let block = self.functions[id].block;
-            let direct = caller.block.stmts.iter().any(|stmt| {
-                matches!(stmt, Stmt::Item(Item::Fn(item)) if std::ptr::eq(item.block.as_ref(), block))
-            });
-            return if direct && !glob {
-                CallTarget::Local(id)
-            } else {
-                CallTarget::Ambiguous
-            };
-        }
-        match self.module_target(caller, path) {
-            CallTarget::Local(_) if glob => CallTarget::Ambiguous,
-            target => target,
-        }
-    }
-
-    fn index_extractor(
-        &mut self,
-        file: &'p SourceFile,
-        module: &[String],
-        item: &syn::ItemImpl,
-        owner: &syn::TypePath,
-    ) {
-        let Some((None, trait_path, _)) = &item.trait_ else {
-            return;
-        };
-        if owner.qself.is_some() {
-            return;
-        }
-        let path = module_path(file, module, trait_path).join("::");
-        let kind = match path.trim_start_matches("::") {
-            "axum::extract::FromRequest" | "axum_core::extract::FromRequest" => {
-                ExtractorKind::MayReadBody
-            }
-            "axum::extract::FromRequestParts" | "axum_core::extract::FromRequestParts"
-                if unspecialized_owner(&owner.path, &item.generics) =>
-            {
-                ExtractorKind::PartsOnly
-            }
-            _ => return,
-        };
-        let target = module_path(file, module, &owner.path);
-        if let Some(target) = candidate_paths(module, &target).into_iter().next() {
-            let key = (&file.target, target);
-            match kind {
-                ExtractorKind::PartsOnly => {
-                    self.extractors.entry(key).or_insert(kind);
-                }
-                ExtractorKind::MayReadBody => {
-                    self.extractors.insert(key, kind);
-                }
-            }
-        }
-    }
-
-    pub(super) fn is_parts_extractor(&self, scope: &Function<'_>, path: &[String]) -> bool {
-        let kind = candidate_paths(&scope.module, path)
-            .into_iter()
-            .find_map(|path| self.extractors.get(&(&scope.file.target, path)));
-        matches!(kind, Some(ExtractorKind::PartsOnly))
+    pub(super) fn constants(&self, package: &str, name: &str) -> &[&'p Expr] {
+        self.constants
+            .get(package)
+            .and_then(|constants| constants.get(name))
+            .map_or(&[], Vec::as_slice)
     }
 
     pub(super) fn resolve(&self, caller: &Function<'p>, path: &Path) -> Option<usize> {
@@ -534,29 +507,6 @@ impl<'p> FunctionIndex<'p> {
     }
 }
 
-fn unspecialized_owner(path: &Path, generics: &Generics) -> bool {
-    let mut seen = BTreeSet::new();
-    path.segments.iter().all(|part| match &part.arguments {
-        PathArguments::None => true,
-        PathArguments::Parenthesized(_) => false,
-        PathArguments::AngleBracketed(args) => args.args.iter().all(|arg| {
-            let parameter = generics.params.iter().position(|param| match (arg, param) {
-                (GenericArgument::Lifetime(arg), GenericParam::Lifetime(param)) => {
-                    arg.ident == param.lifetime.ident
-                }
-                (GenericArgument::Type(Type::Path(arg)), GenericParam::Type(param)) => {
-                    arg.qself.is_none() && arg.path.is_ident(&param.ident)
-                }
-                (GenericArgument::Type(Type::Path(arg)), GenericParam::Const(param)) => {
-                    arg.qself.is_none() && arg.path.is_ident(&param.ident)
-                }
-                _ => false,
-            });
-            parameter.is_some_and(|index| seen.insert(index))
-        }),
-    })
-}
-
 fn module_path(file: &SourceFile, module: &[String], path: &Path) -> Vec<String> {
     let path = segments(path);
     let import = module_imports(file, module, &path).next();
@@ -572,7 +522,7 @@ fn imported_path(import: &UseImport, path: &[String]) -> Vec<String> {
     target
 }
 
-pub(super) fn path_start(path: &Path) -> LineColumn {
+fn path_start(path: &Path) -> LineColumn {
     if let Some(colon) = path.leading_colon {
         return colon.spans[0].start();
     }
@@ -582,7 +532,7 @@ pub(super) fn path_start(path: &Path) -> LineColumn {
         .start()
 }
 
-pub(super) fn block_range(block: &Block) -> Range<LineColumn> {
+fn block_range(block: &Block) -> Range<LineColumn> {
     let span = block.brace_token.span.join();
     span.start()..span.end()
 }
@@ -591,7 +541,6 @@ struct LocalItems<'p> {
     file: &'p SourceFile,
     block: Range<LineColumn>,
     imports: Vec<LocalImport>,
-    modules: Vec<(Range<LineColumn>, syn::Ident)>,
     functions: Vec<&'p ItemFn>,
 }
 
@@ -607,9 +556,6 @@ impl<'p> Visit<'p> for LocalItems<'p> {
     fn visit_item(&mut self, item: &'p Item) {
         match item {
             Item::Fn(function) => self.functions.push(function),
-            Item::Mod(module) => self
-                .modules
-                .push((self.block.clone(), module.ident.clone())),
             Item::Use(item) => {
                 let imports = imports_of(item, &[], false, self.file.span_at(1, 1));
                 let block = &self.block;

@@ -2,70 +2,16 @@
   "version": 1,
   "expect": [
     {
-      "id": "AXD1003",
-      "severity": "warn",
-      "file_suffix": "src/main.rs",
-      "message_contains": "`axum::serve` call has no visible shutdown signal"
-    },
-    {
-      "id": "AXD2001",
-      "severity": "warn",
-      "message_contains": "No `Router::fallback` call"
-    },
-    {
-      "id": "AXD2006",
-      "severity": "warn",
-      "message_contains": "No route matches a configured health check path"
-    },
-    {
-      "id": "AXD2007",
-      "severity": "warn",
-      "message_contains": "No route matches a configured readiness path"
-    },
-    {
-      "id": "AXD3001",
-      "severity": "warn",
-      "message_contains": "no reference to `TraceLayer`"
-    },
-    {
-      "id": "AXD3002",
-      "severity": "warn",
-      "message_contains": "No request ID"
-    },
-    {
-      "id": "AXD3003",
-      "severity": "warn",
-      "message_contains": "No request timeout"
-    },
-    {
-      "id": "AXD3005",
-      "severity": "error",
-      "file_suffix": "src/main.rs",
-      "message_contains": "permissive CORS"
-    },
-    {
       "id": "AXD3006",
       "severity": "error",
       "file_suffix": "src/main.rs",
       "message_contains": "CORS credentials"
     },
     {
-      "id": "AXD4003",
-      "severity": "info",
-      "file_suffix": "src/main.rs",
-      "message_contains": "Server code logs"
-    },
-    {
-      "id": "AXD6002",
-      "severity": "warn",
-      "file_suffix": "src/main.rs",
-      "message_contains": "without a visible total timeout"
-    },
-    {
       "id": "AXD8002",
       "severity": "warn",
       "file_suffix": "src/main.rs",
-      "message_contains": "`unwrap` and `expect`"
+      "message_contains": "awaited call fails"
     },
     {
       "id": "AXD8003",

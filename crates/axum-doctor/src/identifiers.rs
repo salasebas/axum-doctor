@@ -28,3 +28,27 @@ pub(crate) fn production_identifiers(syntax: &impl ToTokens, tests: &TestCode) -
 pub(crate) fn is_identifier(name: &str) -> bool {
     syn::parse_str::<Ident>(name).is_ok_and(|ident| ident.unraw() == name)
 }
+
+pub(crate) fn last_name(path: &syn::Path) -> String {
+    path.segments
+        .last()
+        .map(|part| part.ident.unraw().to_string())
+        .unwrap_or_default()
+}
+
+pub(crate) fn words(name: &str) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let mut after_lowercase = false;
+    for c in name.chars() {
+        if c == '_' || (c.is_ascii_uppercase() && after_lowercase) {
+            words.push(String::new());
+        }
+        if c != '_' {
+            if let Some(word) = words.last_mut() {
+                word.push(c.to_ascii_lowercase());
+            }
+        }
+        after_lowercase = c.is_ascii_lowercase();
+    }
+    words
+}

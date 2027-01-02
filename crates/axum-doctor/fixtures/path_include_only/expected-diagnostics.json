@@ -2,17 +2,17 @@
   "version": 1,
   "expect": [
     {
-      "id": "AXD7003",
-      "severity": "error",
-      "file_suffix": "src/included/secret.rs",
+      "id": "AXD4004",
+      "severity": "warn",
+      "file_suffix": "src/included/debug.rs",
       "line": 1,
-      "message_contains": "hardcoded secret"
+      "message_contains": "`dbg!` prints"
     }
   ],
   "absent": [
     {
-      "id": "AXD7003",
-      "file_suffix": "src/ignored/secret.rs"
+      "id": "AXD4004",
+      "file_suffix": "src/ignored/debug.rs"
     }
   ],
   "allow_extra_diagnostics": true

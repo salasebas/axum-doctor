@@ -1,3 +1,4 @@
+mod auth_markers;
 mod block_scopes;
 mod private_imports;
 
@@ -7,7 +8,6 @@ use axum_doctor::unstable::build_project_snapshot;
 use axum_doctor::{run_check, Confidence, Profile, ScanOptions};
 use camino::Utf8PathBuf;
 
-use crate::support;
 use crate::support::stubs::stub_dependencies;
 
 const HANDLERS: &str = "
@@ -39,7 +39,6 @@ fn project(
         fs::write(path, source)?;
     }
     stub_dependencies(temp.path())?;
-    support::enable_rules(temp.path(), &["AXD7002"])?;
     let manifest = Utf8PathBuf::from_path_buf(temp.path().join("Cargo.toml"))
         .map_err(|path| format!("path is not UTF-8: {}", path.display()))?;
     Ok((
@@ -75,11 +74,10 @@ fn only_the_reexported_handler_contributes_body_findings() -> Result<(), Box<dyn
     let source = r#"
 mod api { pub(crate) use super::users::*; }
 mod other { pub async fn list() { panic!() } } mod users { pub async fn list() {
-    let _ = std::env::var("PORT");
     todo!("later")
 } }
 fn app() -> axum::Router {
-    let _ = std::env::var("PORT");
+    todo!();
     axum::Router::new().route("/", axum::routing::get(api::list))
 }
 #[cfg(test)]
@@ -95,9 +93,9 @@ mod checks;
         .diagnostics
         .iter()
         .map(|d| d.id.as_str())
-        .filter(|id| matches!(*id, "AXD7002" | "AXD8003" | "AXD8004"))
+        .filter(|id| matches!(*id, "AXD8003" | "AXD8004"))
         .collect::<Vec<_>>();
-    assert_eq!(findings, ["AXD7002", "AXD8003"]);
+    assert_eq!(findings, ["AXD8003"]);
     Ok(())
 }
 
@@ -126,7 +124,7 @@ fn app() -> Router {
     Router::new().route("/relative", get(handlers::list))
         .route("/rooted", get(crate::handlers::list))
 }"#;
-    let handler = r#"pub async fn list() -> String { std::env::var("X").unwrap() }"#;
+    let handler = r#"pub async fn list() -> String { todo!() }"#;
     let (_temp, options) = project(&[
         (
             "Cargo.toml",
@@ -158,7 +156,7 @@ fn app() -> Router {
         );
     }
     assert_eq!(
-        finding_files(&options, "AXD7002")?,
+        finding_files(&options, "AXD8003")?,
         [
             "src/bin/admin/handlers.rs",
             "src/bin/handlers.rs",
@@ -172,7 +170,7 @@ fn app() -> Router {
 fn shared_routes_resolve_imports_in_each_binary() -> Result<(), Box<dyn std::error::Error>> {
     let entry = r#"mod handlers;
 #[path = "../../routes.rs"] mod routes;"#;
-    let handler = r#"pub async fn list() -> String { std::env::var("X").unwrap() }"#;
+    let handler = r#"pub async fn list() -> String { todo!() }"#;
     let (_temp, options) = project(&[
         ("src/bin/one/main.rs", entry),
         ("src/bin/one/handlers.rs", handler),
@@ -195,7 +193,7 @@ fn shared_routes_resolve_imports_in_each_binary() -> Result<(), Box<dyn std::err
         1
     );
     assert_eq!(
-        finding_files(&options, "AXD7002")?,
+        finding_files(&options, "AXD8003")?,
         ["src/bin/one/handlers.rs", "src/bin/two/handlers.rs"]
     );
     Ok(())
@@ -208,7 +206,7 @@ fn library_names_resolve_in_the_callers_package() -> Result<(), Box<dyn std::err
         "[package]\nname = '{name}'\nversion = '0.1.0'\n[lib]\nname = 'api'\n[dependencies]\naxum = '0.8'\n"
     )
     };
-    let library = r#"pub async fn list() -> String { std::env::var("X").unwrap() }"#;
+    let library = r#"pub async fn list() -> String { todo!() }"#;
     let (_temp, mut options) = project(&[
         (
             "Cargo.toml",
@@ -223,7 +221,7 @@ fn library_names_resolve_in_the_callers_package() -> Result<(), Box<dyn std::err
     ])?;
     options.workspace = true;
     assert_eq!(
-        finding_files(&options, "AXD7002")?,
+        finding_files(&options, "AXD8003")?,
         ["a/src/lib.rs", "b/src/lib.rs"]
     );
     Ok(())
@@ -239,14 +237,11 @@ fn a_binary_can_declare_a_library_module_through_cfg_if() -> Result<(), Box<dyn 
             r#"cfg_if::cfg_if! { if #[cfg(unix)] { mod handlers; } }
 fn app() -> Router { Router::new().route("/", get(crate::handlers::list)) }"#,
         ),
-        (
-            "src/handlers.rs",
-            r#"pub async fn list() { std::env::var("X"); }"#,
-        ),
+        ("src/handlers.rs", r#"pub async fn list() { todo!(); }"#),
     ])?;
     let (snapshot, _) = build_project_snapshot(&options)?;
     assert_eq!(snapshot.route_index.routes[0].confidence, Confidence::High);
-    assert_eq!(finding_files(&options, "AXD7002")?, ["src/handlers.rs"]);
+    assert_eq!(finding_files(&options, "AXD8003")?, ["src/handlers.rs"]);
     Ok(())
 }
 
@@ -263,17 +258,11 @@ fn app() -> Router { Router::new().route("/", get(handlers::list))
     .route("/other", get(crate::api::items::list)) }"#,
         ),
         ("src/api/mod.rs", "pub mod items;"),
-        (
-            "src/api/items.rs",
-            r#"pub async fn list() { std::env::var("Y"); }"#,
-        ),
-        (
-            "src/handlers.rs",
-            r#"pub async fn list() { std::env::var("X"); }"#,
-        ),
+        ("src/api/items.rs", r#"pub async fn list() { todo!(); }"#),
+        ("src/handlers.rs", r#"pub async fn list() { todo!(); }"#),
     ])?;
     assert_eq!(
-        finding_files(&options, "AXD7002")?,
+        finding_files(&options, "AXD8003")?,
         ["src/api/items.rs", "src/handlers.rs"]
     );
     Ok(())
@@ -295,17 +284,17 @@ fn app() -> Router { Router::new().route("/items", post(handlers::create)) }"#,
         ),
         (
             "src/handlers.rs",
-            r#"pub async fn create(user: CurrentUser) { std::env::var("X"); }"#,
+            r#"pub async fn create(user: CurrentUser) { todo!(); }"#,
         ),
     ])?;
-    assert_eq!(finding_files(&options, "AXD7002")?, ["src/handlers.rs"]);
+    assert_eq!(finding_files(&options, "AXD8003")?, ["src/handlers.rs"]);
     assert!(finding_files(&options, "AXD9001")?.is_empty());
     Ok(())
 }
 
 #[test]
 fn declared_modules_take_precedence_over_unused_files() -> Result<(), Box<dyn std::error::Error>> {
-    let handler = r#"pub async fn list() { std::env::var("X"); }"#;
+    let handler = r#"pub async fn list() { todo!(); }"#;
     for (declaration, expected) in [
         (
             r#"#[path = "live.rs"] mod handlers;"#.to_owned(),
@@ -321,30 +310,7 @@ fn declared_modules_take_precedence_over_unused_files() -> Result<(), Box<dyn st
             ("src/live.rs", handler),
             ("src/handlers.rs", "pub async fn list() {}"),
         ])?;
-        assert_eq!(finding_files(&options, "AXD7002")?, [expected]);
-    }
-    Ok(())
-}
-
-#[test]
-fn every_conditional_handler_must_have_an_extractor() -> Result<(), Box<dyn std::error::Error>> {
-    for (arg, expected) in [("user: CurrentUser", 0), ("", 1)] {
-        let (_temp, options) = project(&[
-            ("axum-doctor.toml", "[rules]\nAXD9001 = 'warn'"),
-            (
-                "src/main.rs",
-                r#"mod handlers;
-fn app() -> Router { Router::new().route("/items", post(handlers::create)) }"#,
-            ),
-            (
-                "src/handlers.rs",
-                &format!(
-                    r#"#[cfg(unix)] pub async fn create(user: CurrentUser) {{}}
-                #[cfg(not(unix))] pub async fn create({arg}) {{}}"#
-                ),
-            ),
-        ])?;
-        assert_eq!(finding_files(&options, "AXD9001")?.len(), expected);
+        assert_eq!(finding_files(&options, "AXD8003")?, [expected]);
     }
     Ok(())
 }
@@ -359,27 +325,6 @@ fn unresolved_names_stay_local_to_the_binary() -> Result<(), Box<dyn std::error:
             "{name}"
         );
     }
-    Ok(())
-}
-
-#[test]
-fn auth_extractors_only_apply_in_their_own_binary() -> Result<(), Box<dyn std::error::Error>> {
-    let routes = r#"mod handlers;
-fn app() -> Router { Router::new().route("/items", post(handlers::create)) }"#;
-    let (_temp, options) = project(&[
-        ("axum-doctor.toml", "[rules]\nAXD9001 = 'warn'"),
-        ("src/bin/admin/main.rs", routes),
-        (
-            "src/bin/admin/handlers.rs",
-            "pub async fn create(user: CurrentUser) {}",
-        ),
-        ("src/bin/store/main.rs", routes),
-        ("src/bin/store/handlers.rs", "pub async fn create() {}"),
-    ])?;
-    assert_eq!(
-        finding_files(&options, "AXD9001")?,
-        ["src/bin/store/main.rs"]
-    );
     Ok(())
 }
 

@@ -6,8 +6,8 @@ use crate::runner::LoadedWorkspace;
 
 pub use crate::cli::run_cli;
 pub use crate::config::{
-    AppType, BaselineConfig, ColorChoice, ConfigOrigin, DetectConfig, DoctorConfig, OutputConfig,
-    PathsConfig, ProjectConfig, RuleConfig, RuleSeverity, RuntimeKind, SuppressionConfig,
+    BaselineConfig, ConfigOrigin, DetectConfig, DoctorConfig, OutputConfig, PathsConfig,
+    RuleConfig, RuleSeverity, SuppressionConfig,
 };
 pub use crate::model::{
     Category, Confidence, Diagnostic, DiagnosticBuilder, Evidence, FailOn, FileOverlay,
@@ -62,8 +62,7 @@ pub fn run_editor_check(
 /// configuration. [`EditorWorkspace::check`] reuses both and starts no Cargo
 /// process, so it costs only the scan.
 ///
-/// Each check reads the Rust sources, the ignore files, the workspace
-/// `Dockerfile` and the baseline again.
+/// Each check reads the Rust sources, the ignore files and the baseline again.
 ///
 /// A loaded workspace never refreshes itself. Load a new one after a change to:
 ///
@@ -203,13 +202,9 @@ const PUBLIC_API_SYMBOLS: &[&str] = &[
     "Summary",
     "ToolInfo",
     "DiagnosticBuilder",
-    "ProjectConfig",
-    "AppType",
-    "RuntimeKind",
     "PathsConfig",
     "DetectConfig",
     "OutputConfig",
-    "ColorChoice",
     "BaselineConfig",
     "SuppressionConfig",
     "RuleConfig",

@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD2009",
+      "severity": "warn",
+      "file_suffix": "src/braces.rs",
+      "line": 5,
+      "message_contains": "Axum 0.7.0 matches the braces literally"
+    },
+    {
+      "id": "AXD2009",
+      "severity": "warn",
+      "file_suffix": "src/braces.rs",
+      "line": 6,
+      "message_contains": "Axum 0.7.0 panics on it"
+    },
+    {
+      "id": "AXD2003",
+      "severity": "error",
+      "file_suffix": "src/braces.rs",
+      "line": 12,
+      "message_contains": "conflicts with route `/teams/:id`"
+    }
+  ],
+  "absent": [
+    {
+      "id": "AXD2003",
+      "file_suffix": "src/valid.rs"
+    },
+    {
+      "id": "AXD2009",
+      "file_suffix": "src/valid.rs"
+    },
+    {
+      "id": "AXD2012",
+      "file_suffix": "src/valid.rs"
+    }
+  ],
+  "allow_extra_diagnostics": true
+}

@@ -26,15 +26,18 @@ package name in place of `api`.
 
 ## Configure checks
 
-Run `cargo axum-doctor rules` to see which checks run by default.
-For example, to flag permissive CORS in production, add this to
+| Command | What it shows |
+| --- | --- |
+| `cargo axum-doctor check --profile dev` | What breaks the app |
+| `cargo axum-doctor check` | Also leftovers such as `dbg!` and `todo!` |
+
+Run `cargo axum-doctor rules` to see when each rule runs.
+For example, to flag HTTP clients created in handlers, add this to
 `web-doctor.toml` or `axum-doctor.toml` at the workspace root.
 
 ```toml
-profile = "prod"
-
 [rules]
-AXD3005 = "error"
+AXD6001 = "error"
 ```
 
 Run `cargo axum-doctor inspect config` to verify the settings.
@@ -64,12 +67,15 @@ Test mounts leave production paths unchanged.
 Each `UNRESOLVED` entry marks one registration the analyzer could not resolve.
 For example, `.routes(routes!(list, create))` counts as one registration.
 So does a `.route(...)` call inside a loop or branch.
-The analyzer checks known routes, but the health and readiness rules
-(`AXD2006` and `AXD2007`) skip packages with partial coverage.
+The analyzer checks known routes, but the health endpoint rule
+(`AXD2006`) skips packages with partial coverage.
 
 ## What the scan reads
 
 By default, the scanner reads Rust files under each selected package's `src/`.
+AXD2006 and AXD9001 also read the root file of each other workspace binary.
+AXD2006 reads Dockerfiles, Compose files and Kubernetes manifests in the workspace,
+and AXD11004 reads the root `Cargo.toml`.
 It sends no telemetry and keeps source and reports local.
 It runs Cargo metadata commands without building or running your project.
 

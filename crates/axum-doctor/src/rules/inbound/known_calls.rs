@@ -9,9 +9,8 @@ pub(super) enum KnownCall {
     Drop,
     Wrapper,
     MiddlewareFn,
+    MapFn,
     OptionalLayer,
-    TimeoutLayer,
-    TimeoutService,
     ServiceBuilder,
     EmptyMethodRouter,
     MethodRouter,
@@ -30,6 +29,9 @@ pub(super) fn known_call(path: &[String]) -> Option<KnownCall> {
         }
         ("", "Ok" | "Some") => return Some(KnownCall::Wrapper),
         ("" | "axum", "serve") => return Some(KnownCall::Serve),
+        ("serve", "serve") if path.first().is_some_and(|root| root == "axum") => {
+            return Some(KnownCall::Serve)
+        }
         ("" | "mem", "drop") => return Some(KnownCall::Drop),
         ("ServiceBuilder", "new" | "default") => return Some(KnownCall::ServiceBuilder),
         ("MethodRouter", "new" | "default") => return Some(KnownCall::EmptyMethodRouter),
@@ -39,22 +41,17 @@ pub(super) fn known_call(path: &[String]) -> Option<KnownCall> {
         "from_fn" | "from_fn_with_state" | "from_fn_with_state_arc" => {
             return Some(KnownCall::MiddlewareFn)
         }
+        "map_request" | "map_request_with_state" | "map_response" | "map_response_with_state"
+            if owner == "middleware" =>
+        {
+            return Some(KnownCall::MapFn)
+        }
         "option_layer" => return Some(KnownCall::OptionalLayer),
         _ if registers_method(name) => return Some(KnownCall::MethodRouter),
         _ => {}
     }
     let type_name = if is_type_name(name) { name } else { owner };
-    if !is_type_name(type_name) {
-        return None;
-    }
-    if !type_name.to_ascii_lowercase().contains("timeout") || bounds_body_only(type_name) {
-        return Some(KnownCall::Constructor);
-    }
-    match type_name {
-        "TimeoutLayer" if is_tower_type(path, type_name) => Some(KnownCall::TimeoutLayer),
-        "Timeout" if is_tower_type(path, type_name) => Some(KnownCall::TimeoutService),
-        _ => None,
-    }
+    is_type_name(type_name).then_some(KnownCall::Constructor)
 }
 
 pub(super) fn registers_method(name: &str) -> bool {
@@ -77,21 +74,6 @@ pub(super) fn registers_method(name: &str) -> bool {
 
 fn is_type_name(name: &str) -> bool {
     name.starts_with(|first: char| first.is_ascii_uppercase())
-}
-
-fn bounds_body_only(type_name: &str) -> bool {
-    matches!(
-        type_name,
-        "RequestBodyTimeoutLayer"
-            | "ResponseBodyTimeoutLayer"
-            | "RequestBodyTimeout"
-            | "ResponseBodyTimeout"
-    )
-}
-
-fn is_tower_type(path: &[String], type_name: &str) -> bool {
-    path.first()
-        .is_some_and(|root| root == type_name || root == "tower" || root == "tower_http")
 }
 
 pub(super) fn keeps_receiver(method: &str) -> bool {

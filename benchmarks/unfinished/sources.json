@@ -1,0 +1,211 @@
+{
+  "analyzer": "6428dcf90fd541a067ed213c6b52fc61cbb46a1f",
+  "history": [
+    {
+      "name": "crates.io",
+      "url": "https://github.com/rust-lang/crates.io.git",
+      "sha": "18ce7c5c148b2719a4818378d3dc9ae680a829c0",
+      "manifest": "Cargo.toml",
+      "license": "MIT OR Apache-2.0"
+    },
+    {
+      "name": "docs.rs",
+      "url": "https://github.com/rust-lang/docs.rs.git",
+      "sha": "a1c8ecc45c11d4f261c999c5cee0432ab4c13269",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "atuin",
+      "url": "https://github.com/atuinsh/atuin.git",
+      "sha": "aa65fb1f58a079ca7f5f22d400b18f676f9b8117",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "chroma",
+      "url": "https://github.com/chroma-core/chroma.git",
+      "sha": "de23e66316caa9edbc571427c9d9e617a8abf458",
+      "manifest": "Cargo.toml",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "kanidm",
+      "url": "https://github.com/kanidm/kanidm.git",
+      "sha": "41018fad2b2d2c00177d61dda3280fae23e5055f",
+      "manifest": "Cargo.toml",
+      "license": "MPL-2.0"
+    },
+    {
+      "name": "lrclib",
+      "url": "https://github.com/tranxuanthang/lrclib.git",
+      "sha": "c7770d3a62555f4a55f2b0cb0b877018cc60cff8",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "monitor",
+      "url": "https://github.com/monitor-probe/monitor.git",
+      "sha": "0d55ea20354ccb913dfba9a8b854b37123856315",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "rustical",
+      "url": "https://github.com/lennart-k/rustical.git",
+      "sha": "47488e4699ece7ea0c6507d800740d83fcdc52f1",
+      "manifest": "Cargo.toml",
+      "license": "AGPL-3.0"
+    },
+    {
+      "name": "paraph",
+      "url": "https://github.com/mr-karan/paraph.git",
+      "sha": "aa4bd5c5639a255d0edcb10220ff8eb7e5fa7da1",
+      "manifest": "Cargo.toml",
+      "license": "AGPL-3.0"
+    },
+    {
+      "name": "waxum",
+      "url": "https://github.com/imtaqin/waxum.git",
+      "sha": "b0d92fabf1cf64119609478d4765da452cd7b4a9",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "RAST",
+      "url": "https://github.com/Enricko/RAST.git",
+      "sha": "4e85853d4b45c48941638781ccd7325fbafb3518",
+      "manifest": "Cargo.toml",
+      "license": "AGPL-3.0"
+    },
+    {
+      "name": "url-shortener",
+      "url": "https://github.com/lee-lou2/url-shortener.git",
+      "sha": "079b7fbe5fb9ffc130922ce56f2bf8c22f8ca3e6",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "delta-sharing-rs",
+      "url": "https://github.com/delta-incubator/delta-sharing-rs.git",
+      "sha": "315723e1692709202ab6bb62b82f81e19d48080b",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "DropBridge",
+      "url": "https://github.com/jorjanion/DropBridge.git",
+      "sha": "4d13eedb12852f3dc14e2ca83d82b555c8f6f53c",
+      "manifest": "Cargo.toml",
+      "license": "MIT OR Apache-2.0"
+    },
+    {
+      "name": "sculptor",
+      "url": "https://github.com/shiroyashik/sculptor.git",
+      "sha": "4dc2d2384be48428654719ddf3bd078c1f5f38da",
+      "manifest": "Cargo.toml",
+      "license": "GPL-3.0"
+    }
+  ],
+  "agent_history": [
+    {
+      "name": "mudcroft",
+      "url": "https://github.com/jgarzik/mudcroft.git",
+      "sha": "9bdfd266b543fb2943149d41ac5d1c6656c20ce5",
+      "manifest": "mudd/Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "octopus-agent",
+      "url": "https://github.com/harindujayakody/octopus-agent.git",
+      "sha": "938aabab6045a5f647c6bc93bd5aef18220a27eb",
+      "manifest": "team-server/Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "SeyalRun",
+      "url": "https://github.com/karthick-dkk/SeyalRun.git",
+      "sha": "68384d46a22bc3920bcb49f2f0169466559a9522",
+      "manifest": "rust/Cargo.toml",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "kb",
+      "url": "https://github.com/nicolasacchi/kb.git",
+      "sha": "040f591958ab37d92e13dd4431c8671f1d86dcc4",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "jaypay-rs",
+      "url": "https://github.com/chrysaor/jaypay-rs.git",
+      "sha": "eabe029a5748aad1bcdcccf63387c232751d44a9",
+      "manifest": "backend/Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "coding",
+      "url": "https://github.com/nonagenticai/coding.git",
+      "sha": "604ddb73c763e1212272370075d3a21795610594",
+      "manifest": "Cargo.toml",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "auris",
+      "url": "https://github.com/mjcc30/auris.git",
+      "sha": "43d6e492f0834222d1e28381dd8a5fbeb516e413",
+      "manifest": "Cargo.toml",
+      "license": "AGPL-3.0"
+    },
+    {
+      "name": "cron-service",
+      "url": "https://github.com/david-mcneil/cron-service.git",
+      "sha": "11c5c20367f986d11336b79f3c50a99f552f4d7d",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "stapelwolk",
+      "url": "https://github.com/DaanHoogland/stapelwolk.git",
+      "sha": "a654afb6b1c6a10e4bbb19b41c16af1cc51a779b",
+      "manifest": "Cargo.toml",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "re-la",
+      "url": "https://github.com/CoffeemanHell/re-la.git",
+      "sha": "c2ba0707ddd1d7a606d087fc5e2ca8afdd746a6d",
+      "manifest": "Cargo.toml",
+      "license": "AGPL-3.0"
+    },
+    {
+      "name": "pans-agent-os",
+      "url": "https://github.com/dashiming/pans-agent-os.git",
+      "sha": "7a61c3458d68647dc78f658636ccd61c181afbba",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    },
+    {
+      "name": "echo-multiroom-rs",
+      "url": "https://github.com/gomasy/echo-multiroom-rs.git",
+      "sha": "a68b666ffacd0c367def3a351f92b868fb6c955e",
+      "manifest": "Cargo.toml",
+      "license": "MIT"
+    }
+  ],
+  "agent_sessions": {
+    "models": [
+      "claude-opus-5-6",
+      "gpt-6.3-astra",
+      "claude-haiku-5-5"
+    ],
+    "tasks": {
+      "todo-api": "A JSON API for to-do lists backed by SQLite through SQLx. Lists contain items. Support create, read, update, delete, pagination, and marking an item as done. Return JSON errors.",
+      "shop": "The backend for a small online shop. Public routes list and show products. Signed-in customers manage a cart and place orders. Admin routes, protected by a bearer token, manage products and orders. Version the API under /api/v1. A browser frontend on another domain calls it with cookies. Keep data in memory.",
+      "file-share": "A file sharing service. Users upload files with multipart forms, organize them in nested folders, download a file by its full folder path, list folders, and delete files. Store files on disk. Serve a small static page at the root.",
+      "chat": "A chat server with rooms. Clients join a room over WebSocket and receive live messages. A REST API creates rooms, lists them, and returns message history. Users sign in with a session cookie. The web client runs on another origin.",
+      "shortener": "A URL shortener backed by PostgreSQL through SQLx. Support custom aliases, expiry dates, redirects, click statistics per link, and an authenticated admin API. Nobody will run a database for you, so avoid compile-time checked queries.",
+      "team-blog": "The backend for a team blog with users, posts, comments, tags, and roles. Authors manage their own posts, editors manage all posts, readers comment. Include health and metrics endpoints and split the code into modules per area. Keep data in memory behind a repository trait."
+    }
+  }
+}

@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    Category, Confidence, Diagnostic, DiagnosticBuilder, RuleConfig, RuleSettings, Severity,
+    Category, Confidence, Diagnostic, DiagnosticBuilder, Profile, RuleConfig, RuleSettings,
+    Severity,
 };
 
 /// Documentation location for a rule.
@@ -28,6 +29,37 @@ impl RuleDocs {
     }
 }
 
+/// When a rule runs if the user has not configured it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunsWhen {
+    /// In every profile.
+    Always,
+    /// In every profile except `dev`.
+    BeforeRelease,
+    /// Only when the user configures the rule.
+    OptIn,
+}
+
+impl RunsWhen {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::BeforeRelease => "before-release",
+            Self::OptIn => "opt-in",
+        }
+    }
+
+    #[must_use]
+    pub const fn includes(self, profile: Profile) -> bool {
+        match self {
+            Self::Always => true,
+            Self::BeforeRelease => !matches!(profile, Profile::Dev),
+            Self::OptIn => false,
+        }
+    }
+}
+
 /// Rule metadata shown by `rules` and `explain`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleMetadata<M> {
@@ -36,7 +68,7 @@ pub struct RuleMetadata<M> {
     pub category: Category,
     pub default_severity: Severity,
     pub default_confidence: Confidence,
-    pub enabled_by_default: bool,
+    pub runs_when: RunsWhen,
     pub tags: &'static [&'static str],
     pub execution_mode: M,
     pub docs: RuleDocs,
@@ -72,7 +104,7 @@ impl<M> RuleMetadata<M> {
             category: spec.category,
             default_severity: spec.severity,
             default_confidence: spec.confidence,
-            enabled_by_default: true,
+            runs_when: RunsWhen::Always,
             tags: spec.tags,
             execution_mode,
             docs: RuleDocs::BuiltIn,
@@ -80,6 +112,12 @@ impl<M> RuleMetadata<M> {
             explanation: spec.explanation,
             remediation: spec.remediation,
         }
+    }
+
+    /// Reports whether the rule runs with the default profile and no configuration.
+    #[must_use]
+    pub fn enabled_by_default(&self) -> bool {
+        self.runs_when.includes(Profile::default())
     }
 
     /// Returns the public documentation URL for this rule when available.
@@ -164,10 +202,20 @@ impl<P, C, M> RuleDefinition<P, C, M> {
         Self { metadata, check }
     }
 
-    /// The registry skips this check unless the user enables it.
+    /// The registry skips this check unless the user configures it.
     #[must_use]
-    pub fn opt_in(mut self) -> Self {
-        self.metadata.enabled_by_default = false;
+    pub fn opt_in(self) -> Self {
+        self.runs_when(RunsWhen::OptIn)
+    }
+
+    /// The registry skips this check in the `dev` profile.
+    #[must_use]
+    pub fn before_release(self) -> Self {
+        self.runs_when(RunsWhen::BeforeRelease)
+    }
+
+    fn runs_when(mut self, runs_when: RunsWhen) -> Self {
+        self.metadata.runs_when = runs_when;
         self
     }
 
@@ -229,6 +277,8 @@ impl<P, C, M> RuleRegistry<P, C, M> {
     }
 
     /// Resolve overrides against this registry's catalog after registering all rules.
+    ///
+    /// The result uses the default profile. Change it with [`RuleSettings::with_profile`].
     #[must_use]
     pub fn settings<'a>(&self, overrides: &'a BTreeMap<String, RuleConfig>) -> RuleSettings<'a> {
         RuleSettings::new(self.rules(), overrides)

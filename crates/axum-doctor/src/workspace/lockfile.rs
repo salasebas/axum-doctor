@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
+use camino::Utf8Path;
 use cargo_metadata::{Dependency, Edition, Metadata, Package, Source};
 use semver::{Version, VersionReq};
 use serde::Deserialize;
@@ -32,7 +33,7 @@ impl LockedPackage {
         Some(source.split_once('#').map_or(source, |(url, _)| url))
     }
 
-    fn satisfies(&self, dependency: &Dependency, member_roots: &HashMap<&str, &Path>) -> bool {
+    fn satisfies(&self, dependency: &Dependency, member_roots: &HashMap<&str, &Utf8Path>) -> bool {
         if self.name != dependency.name {
             return false;
         }
@@ -41,7 +42,7 @@ impl LockedPackage {
             // Cargo reports a path dependency that has no version as `*`, which semver
             // does not match against prerelease members.
             return self.source.is_none()
-                && member_roots.get(self.name.as_str()) == Some(&path.as_std_path())
+                && member_roots.get(self.name.as_str()) == Some(&without_verbatim_prefix(path))
                 && (version_matches || dependency.req == VersionReq::STAR);
         }
         version_matches
@@ -87,12 +88,7 @@ fn locked_axum_versions(members: &Metadata, lock: &Lockfile) -> Option<BTreeMap<
     let member_roots = members
         .packages
         .iter()
-        .map(|member| {
-            Some((
-                member.name.as_str(),
-                member.manifest_path.parent()?.as_std_path(),
-            ))
-        })
+        .map(|member| Some((member.name.as_str(), package_root(member)?)))
         .collect::<Option<HashMap<_, _>>>()?;
     let mut versions = BTreeMap::new();
     for member in &members.packages {
@@ -122,7 +118,7 @@ fn proves_versions(
     member: &Package,
     members: &Metadata,
     locked: &[&LockedPackage],
-    member_roots: &HashMap<&str, &Path>,
+    member_roots: &HashMap<&str, &Utf8Path>,
 ) -> bool {
     let is_pinned = |declared: &Dependency| {
         let mut candidates = locked
@@ -159,10 +155,26 @@ fn is_enabled(optional: &Dependency, member: &Package, members: &Metadata) -> bo
         .packages
         .iter()
         .flat_map(|package| &package.dependencies)
-        .filter(|d| !d.optional && d.path.as_deref() == member.manifest_path.parent())
+        .filter(|d| {
+            let path = d.path.as_deref().map(without_verbatim_prefix);
+            !d.optional && path == package_root(member)
+        })
         .flat_map(|dependency| &dependency.features)
         .filter_map(|feature| member.features.get(feature))
         .any(|values| values.contains(&activation))
+}
+
+fn package_root(package: &Package) -> Option<&Utf8Path> {
+    package.manifest_path.parent().map(without_verbatim_prefix)
+}
+
+/// Drops the prefix that `canonicalize` adds on Windows.
+///
+/// Given a manifest path with it, Cargo keeps it for members but not for path dependencies.
+fn without_verbatim_prefix(path: &Utf8Path) -> &Utf8Path {
+    path.as_str()
+        .strip_prefix(r"\\?\")
+        .map_or(path, Utf8Path::new)
 }
 
 fn locked_dependencies<'a>(
@@ -593,6 +605,21 @@ mod tests {
             let resolved = resolved.get("web").map(ToString::to_string);
             assert_eq!(resolved.as_deref(), resolved_axum, "{app}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn members_with_a_windows_verbatim_path_match_their_path_dependencies() -> TestResult {
+        let registry = Registry::new()?;
+        let app = "[dependencies]\nweb = { path = '../web', features = ['server'] }\n";
+        let workspace = registry.workspace(app, OPTIONAL_AXUM)?;
+        let lock = read_toml(&workspace.path().join("Cargo.lock")).ok_or("unreadable lock")?;
+        let mut members = registry.metadata(&workspace, &["--no-deps"])?;
+        for member in &mut members.packages {
+            member.manifest_path = format!(r"\\?\{}", member.manifest_path).into();
+        }
+        let expected = Versions::from([("web".to_owned(), Version::new(0, 8, 1))]);
+        assert_eq!(locked_axum_versions(&members, &lock), Some(expected));
         Ok(())
     }
 

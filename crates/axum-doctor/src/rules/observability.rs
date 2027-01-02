@@ -1,41 +1,15 @@
 use crate::model::{Diagnostic, SourceFile};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
-use web_doctor_core::rust_rules::{dbg_macro, debug_prints};
+use web_doctor_core::rust_rules::dbg_macro;
 
 use super::helpers::source_file_scan_rule;
 
-pub(super) fn rules() -> Vec<RuleDefinition> {
-    vec![
-        source_file_scan_rule(debug_prints::spec("AXD4003"), check_debug_prints).opt_in(),
-        source_file_scan_rule(dbg_macro::spec("AXD4004"), check_dbg_macro),
-    ]
-}
-
-pub(super) fn check_debug_prints(
-    context: &RuleContext<'_>,
-    metadata: &RuleMetadata,
-) -> Vec<Diagnostic> {
-    context
-        .project
-        .source_index
-        .production_files()
-        .filter_map(|file| {
-            let (source, syntax) = file.parsed_source()?;
-            let handlers = file
-                .production_functions()
-                .filter(|function| function.is_handler)
-                .map(|function| function.range.clone());
-            let ranges = handlers
-                .chain(file.server_ranges.iter().cloned())
-                .collect::<Vec<_>>();
-            Some(debug_prints::check(metadata, source, syntax, &ranges))
-        })
-        .flatten()
-        .collect()
+pub(super) fn rules<'p>() -> Vec<RuleDefinition<'p>> {
+    vec![source_file_scan_rule(dbg_macro::spec("AXD4004"), check_dbg_macro).before_release()]
 }
 
 pub(super) fn check_dbg_macro(
-    context: &RuleContext<'_>,
+    context: &RuleContext<'_, '_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
     context

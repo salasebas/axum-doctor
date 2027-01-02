@@ -26,13 +26,12 @@ use std::fmt::{self, Display, Formatter};
 pub use cli::run_cli_for;
 
 pub use api::{
-    public_api_symbols, run_check, run_cli, run_editor_check, AppType, BaselineConfig, Category,
-    ColorChoice, Confidence, ConfigOrigin, DetectConfig, Diagnostic, DiagnosticBuilder,
-    DoctorConfig, EditorWorkspace, Evidence, FailOn, FileOverlay, JsonDiagnostic, JsonDiffMetadata,
-    JsonReport, JsonScanMode, JsonSummary, JsonTool, OutputConfig, OutputFormat, PathsConfig,
-    Profile, ProjectConfig, RuleConfig, RuleSeverity, RuntimeKind, ScanCacheKey, ScanOptions,
-    ScanReport, Severity, SourcePosition, SourceRange, SourceSpan, Summary, SuppressionConfig,
-    ToolInfo,
+    public_api_symbols, run_check, run_cli, run_editor_check, BaselineConfig, Category, Confidence,
+    ConfigOrigin, DetectConfig, Diagnostic, DiagnosticBuilder, DoctorConfig, EditorWorkspace,
+    Evidence, FailOn, FileOverlay, JsonDiagnostic, JsonDiffMetadata, JsonReport, JsonScanMode,
+    JsonSummary, JsonTool, OutputConfig, OutputFormat, PathsConfig, Profile, RuleConfig,
+    RuleSeverity, ScanCacheKey, ScanOptions, ScanReport, Severity, SourcePosition, SourceRange,
+    SourceSpan, Summary, SuppressionConfig, ToolInfo,
 };
 
 /// Unstable implementation details exposed for temporary tooling and tests.

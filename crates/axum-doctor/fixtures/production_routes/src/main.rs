@@ -4,10 +4,10 @@ use axum::{
 };
 use std::net::TcpListener;
 
-fn main() {
-    let _app = app();
+async fn main() {
     let _ephemeral = TcpListener::bind("127.0.0.1:0");
-    let _fixed = TcpListener::bind("127.0.0.1:8080");
+    let fixed = TcpListener::bind("127.0.0.1:8080");
+    axum::serve(fixed, app()).with_graceful_shutdown(std::future::pending()).await;
 }
 
 fn app() -> Router {

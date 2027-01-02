@@ -4,23 +4,17 @@ use syn::visit::{self, Visit};
 use syn::{Block, Expr, ExprCall, Item, ItemMod, Local, Stmt};
 use web_doctor_core::rust_rules::{is_test_only_expr, visit_macro_arguments, TestCode};
 
-use super::{call_span, imports_of, production_args, ungrouped_expression, LocalValues};
+use super::{call_span, imports_of, ungrouped_expression, LocalValues};
 use crate::model::{SourceSpan, UseImport};
 
-#[derive(Clone, Copy)]
-pub(crate) struct ServeCall {
-    pub(crate) span: Span,
-    pub(crate) graceful_shutdown: bool,
-    pub(crate) awaited_without_shutdown: bool,
-}
-
+/// Finds the production calls of `axum::serve`.
 pub(super) fn serve_calls(
     syntax: &syn::File,
     text: &str,
     module_path: &[String],
     imports: &[UseImport],
     tests: &TestCode,
-) -> Vec<ServeCall> {
+) -> Vec<Span> {
     if !names_serve(text) {
         return Vec::new();
     }
@@ -37,7 +31,7 @@ pub(super) fn serve_calls(
 }
 
 /// Returns whether `text` has the whole word `serve`, which every serve call or import needs.
-pub(super) fn names_serve(text: &str) -> bool {
+fn names_serve(text: &str) -> bool {
     let continues_word = |ch: char| ch == '_' || ch.is_alphanumeric();
     text.match_indices("serve").any(|(start, word)| {
         !text[..start].ends_with(continues_word)
@@ -50,8 +44,8 @@ struct ServeCalls<'a> {
     imports: &'a [UseImport],
     module_path: Vec<String>,
     local_imports: Vec<Vec<UseImport>>,
-    bindings: LocalValues,
-    calls: Vec<ServeCall>,
+    bindings: LocalValues<()>,
+    calls: Vec<Span>,
 }
 
 impl ServeCalls<'_> {
@@ -71,55 +65,20 @@ impl ServeCalls<'_> {
             .find(|item| !item.test_only && !item.type_only && item.alias == name)
             .is_some_and(is_serve_import)
     }
-
-    fn inspect(&mut self, expr: &Expr) -> Option<usize> {
-        if self.tests.contains_node(expr) || is_test_only_expr(expr) {
-            return None;
-        }
-        match ungrouped_expression(expr) {
-            Expr::Call(call) => {
-                visit::visit_expr_call(self, call);
-                if !is_serve_call(call, |name| self.imported(name)) {
-                    return None;
-                }
-                let index = self.calls.len();
-                self.calls.push(ServeCall {
-                    span: call_span(call),
-                    graceful_shutdown: false,
-                    awaited_without_shutdown: false,
-                });
-                Some(index)
-            }
-            Expr::MethodCall(call) => {
-                let receiver = self.inspect(&call.receiver);
-                for arg in production_args(&call.args, self.tests) {
-                    self.visit_expr(arg);
-                }
-                let index = receiver?;
-                if call.method == "with_graceful_shutdown" {
-                    self.calls[index].graceful_shutdown = true;
-                    return None;
-                }
-                (call.method == "tcp_nodelay").then_some(index)
-            }
-            Expr::Await(awaited) => {
-                if let Some(index) = self.inspect(&awaited.base) {
-                    self.calls[index].awaited_without_shutdown = true;
-                }
-                None
-            }
-            Expr::Path(_) => self.bindings.get(expr),
-            expr => {
-                visit::visit_expr(self, expr);
-                None
-            }
-        }
-    }
 }
 
 impl<'ast> Visit<'ast> for ServeCalls<'_> {
     fn visit_expr(&mut self, expr: &'ast Expr) {
-        self.inspect(expr);
+        if !self.tests.contains_node(expr) && !is_test_only_expr(expr) {
+            visit::visit_expr(self, expr);
+        }
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast ExprCall) {
+        visit::visit_expr_call(self, call);
+        if is_serve_call(call, |name| self.imported(name)) {
+            self.calls.push(call_span(call));
+        }
     }
 
     fn visit_item(&mut self, item: &'ast Item) {
@@ -156,23 +115,9 @@ impl<'ast> Visit<'ast> for ServeCalls<'_> {
     }
 
     fn visit_local(&mut self, local: &'ast Local) {
-        if self.tests.contains_node(local) {
-            return;
-        }
-        let value = local
-            .init
-            .as_ref()
-            .and_then(|init| self.inspect(&init.expr));
-        if let Some((_, otherwise)) = local.init.as_ref().and_then(|init| init.diverge.as_ref()) {
-            self.visit_expr(otherwise);
-        }
-        self.bindings.bind(&local.pat, value);
-    }
-
-    fn visit_expr_assign(&mut self, assign: &'ast syn::ExprAssign) {
-        let value = self.inspect(&assign.right);
-        if !self.bindings.assign(&assign.left, value) {
-            self.visit_expr(&assign.left);
+        if !self.tests.contains_node(local) {
+            visit::visit_local(self, local);
+            self.bindings.bind(&local.pat, None);
         }
     }
 
@@ -183,11 +128,11 @@ impl<'ast> Visit<'ast> for ServeCalls<'_> {
     }
 }
 
-pub(super) fn is_serve_import(import: &UseImport) -> bool {
+fn is_serve_import(import: &UseImport) -> bool {
     import.target == ["axum", "serve"] || import.target == ["axum", "serve", "serve"]
 }
 
-pub(super) fn is_serve_call(call: &ExprCall, imported: impl FnOnce(&str) -> bool) -> bool {
+fn is_serve_call(call: &ExprCall, imported: impl FnOnce(&str) -> bool) -> bool {
     let Expr::Path(function) = ungrouped_expression(&call.func) else {
         return false;
     };
@@ -213,7 +158,67 @@ pub(super) fn is_serve_call(call: &ExprCall, imported: impl FnOnce(&str) -> bool
 
 #[cfg(test)]
 mod tests {
-    use super::names_serve;
+    use syn::Item;
+    use web_doctor_core::rust_rules::TestCode;
+
+    use crate::model::SourceSpan;
+
+    use super::{imports_of, names_serve, serve_calls};
+
+    fn serve_lines(source: &str) -> syn::Result<Vec<usize>> {
+        let syntax = syn::parse_str::<syn::File>(source)?;
+        let imports = syntax
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Use(item) => Some(imports_of(item, &[], false, SourceSpan::new("", 1, 1))),
+                _ => None,
+            })
+            .flatten()
+            .collect::<Vec<_>>();
+        let calls = serve_calls(&syntax, source, &[], &imports, &TestCode::find(&syntax));
+        Ok(calls.iter().map(|span| span.start().line).collect())
+    }
+
+    #[test]
+    fn servers_in_text_tests_and_other_crates_are_ignored() -> syn::Result<()> {
+        let source = r#"use axum::serve as run_server;
+async fn run() {
+    // axum::serve(listener, app);
+    let sample = "axum::serve(listener, app);";
+    (axum::serve(listener, app)).with_graceful_shutdown(signal()).await;
+    run_server(listener, app).await;
+    other::serve(listener, app).await;
+    stringify!(axum::serve(listener, app));
+    #[cfg(test)]
+    axum::serve(listener, app).await;
+}
+#[cfg(test)]
+async fn test_run() {
+    axum::serve(listener, app).await;
+}
+"#;
+        assert_eq!(serve_lines(source)?, [5, 6]);
+        Ok(())
+    }
+
+    #[test]
+    fn servers_follow_local_imports_macros_and_shadowing() -> syn::Result<()> {
+        let source = r#"async fn run() {
+    use axum::serve as start;
+    start(l, app).tcp_nodelay(true).await;
+    tokio::select! { _ = axum::serve::serve(l, app) => {} }
+    tokio::try_join!(start(l, app), start(m, app));
+    {
+        let start = || {};
+        { start(); }
+    }
+    start(l, app).await;
+}
+"#;
+        assert_eq!(serve_lines(source)?, [3, 4, 5, 5, 10]);
+        Ok(())
+    }
 
     #[test]
     fn only_the_whole_word_names_serve() {

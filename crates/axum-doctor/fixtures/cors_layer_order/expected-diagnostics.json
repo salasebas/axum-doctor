@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD3007",
+      "severity": "warn",
+      "file_suffix": "src/lib.rs",
+      "line": 22,
+      "message_contains": "`GovernorLayer` (429)"
+    },
+    {
+      "id": "AXD3007",
+      "severity": "warn",
+      "file_suffix": "src/lib.rs",
+      "line": 32,
+      "message_contains": "`deadline` (timeout)"
+    },
+    {
+      "id": "AXD3007",
+      "severity": "warn",
+      "file_suffix": "src/lib.rs",
+      "line": 41,
+      "message_contains": "`TimeoutLayer` (408)"
+    },
+    {
+      "id": "AXD3007",
+      "severity": "warn",
+      "file_suffix": "src/lib.rs",
+      "line": 46,
+      "message_contains": "`require_token` (401)"
+    },
+    {
+      "id": "AXD3007",
+      "severity": "warn",
+      "file_suffix": "src/lib.rs",
+      "line": 54,
+      "message_contains": "`RequestBodyLimitLayer` (413)"
+    }
+  ],
+  "allow_extra_diagnostics": false
+}

@@ -65,6 +65,7 @@ pub struct PackageInfo {
     pub targets: Vec<TargetInfo>,
     pub direct_dependencies: Vec<String>,
     pub depends_on_axum: bool,
+    /// The Axum version that the package's code uses, or `None` when its dependencies disagree.
     pub axum_version: Option<Version>,
 }
 
@@ -189,8 +190,7 @@ pub struct SourceFile {
     pub(crate) macro_rules: Vec<(Vec<String>, String)>,
     pub(crate) real_module_path: Vec<String>,
     pub(crate) diagnostic_scopes: OnceCell<Vec<DiagnosticScope>>,
-    pub(crate) server_ranges: Vec<Range<LineColumn>>,
-    pub(crate) serve_calls: Vec<crate::source_index::ServeCall>,
+    pub(crate) serve_calls: Vec<proc_macro2::Span>,
     pub overlay_version: Option<String>,
     pub content_hash: String,
 }
@@ -397,9 +397,53 @@ pub struct RouteIndex {
     pub routes: Vec<RouteInfo>,
     pub routers: Vec<RouterTopology>,
     pub unresolved_references: Vec<UnresolvedRouteReference>,
+    #[serde(skip)]
+    pub(crate) registrations: Vec<Vec<PathRegistration>>,
+    #[serde(skip)]
+    pub(crate) build_panics: Vec<BuildPanic>,
+}
+
+/// A path that a root router registers on every build, in source order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PathRegistration {
+    pub(crate) package: String,
+    pub(crate) path: String,
+    pub(crate) target: RegistrationTarget,
+    pub(crate) span: SourceSpan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RegistrationTarget {
+    Methods(Vec<HttpMethod>),
+    Service,
+    NestedService { at_root: bool },
+}
+
+/// A router call that panics in at least one Axum version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BuildPanic {
+    pub(crate) package: String,
+    pub(crate) cause: BuildPanicCause,
+    pub(crate) span: SourceSpan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BuildPanicCause {
+    NestAtRoot {
+        prefix: String,
+    },
+    NestWithoutSlash {
+        prefix: String,
+        registers_routes: bool,
+    },
+    RouteWithoutSlash {
+        path: String,
+    },
+    MergedFallbacks,
 }
 
 impl RouteIndex {
+    #[cfg(feature = "unstable-api")]
     pub fn package_routes<'a>(&'a self, package: &'a str) -> impl Iterator<Item = &'a RouteInfo> {
         self.routes
             .iter()
@@ -416,74 +460,6 @@ impl RouteIndex {
         self.unresolved_references
             .iter()
             .any(|reference| reference.package == package)
-    }
-
-    pub(crate) fn root_routers(&self) -> impl Iterator<Item = &RouterTopology> {
-        let children = self
-            .routers
-            .iter()
-            .flat_map(RouterTopology::child_ids)
-            .collect::<BTreeSet<_>>();
-        self.routers
-            .iter()
-            .filter(move |router| !children.contains(router.id.as_str()))
-    }
-
-    fn package_trees(&self, package: &str) -> Vec<Vec<&RouterTopology>> {
-        let by_id = self
-            .routers
-            .iter()
-            .map(|router| (router.id.as_str(), router))
-            .collect::<BTreeMap<_, _>>();
-        self.root_routers()
-            .map(|root| {
-                let mut seen = BTreeSet::from([root.id.as_str()]);
-                let mut tree = vec![root];
-                let mut next = 0;
-                while let Some(router) = tree.get(next).copied() {
-                    next += 1;
-                    for id in router.child_ids().filter(|id| seen.insert(id)) {
-                        tree.extend(by_id.get(id));
-                    }
-                }
-                tree
-            })
-            .filter(|tree| tree.iter().any(|router| router.involves(package)))
-            .collect()
-    }
-
-    pub(crate) fn package_missing_endpoint(&self, package: &str, paths: &[String]) -> bool {
-        self.package_routes(package).next().is_some()
-            && !self.package_has_unresolved_routes(package)
-            && self.package_trees(package).iter().all(|tree| {
-                let lists_endpoint = tree.first().is_some_and(|root| {
-                    root.routes
-                        .iter()
-                        .any(|node| paths.contains(&node.route.path))
-                });
-                !lists_endpoint
-                    && tree
-                        .iter()
-                        .all(|router| router.unresolved_references.is_empty())
-            })
-    }
-
-    #[must_use]
-    pub fn package_has_fallback(&self, package: &str) -> bool {
-        self.package_trees(package)
-            .iter()
-            .flatten()
-            .any(|router| !router.fallbacks.is_empty())
-    }
-
-    pub fn package_router_layers<'a>(
-        &'a self,
-        package: &'a str,
-    ) -> impl Iterator<Item = &'a RouterLayer> {
-        self.routers
-            .iter()
-            .flat_map(|router| router.router_layers.iter())
-            .filter(move |layer| layer.package == package)
     }
 
     pub fn package_route_layers<'a>(
@@ -572,23 +548,6 @@ pub struct RouterTopology {
     pub confidence: Confidence,
 }
 
-impl RouterTopology {
-    fn child_ids(&self) -> impl Iterator<Item = &str> {
-        let nested = self.nested.iter().map(|edge| &edge.child_router_id);
-        let merged = self.merges.iter().map(|edge| &edge.child_router_id);
-        nested.chain(merged).flatten().map(String::as_str)
-    }
-
-    fn involves(&self, package: &str) -> bool {
-        self.package == package
-            || self.routes.iter().any(|node| node.route.package == package)
-            || self
-                .unresolved_references
-                .iter()
-                .any(|call| call.package == package)
-    }
-}
-
 /// Route node within a router topology.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteNode {
@@ -637,7 +596,6 @@ pub struct RouteLayer {
     pub layer: String,
     pub span: SourceSpan,
     pub routes_before: usize,
-    pub routes_after: usize,
     pub confidence: Confidence,
 }
 
@@ -650,7 +608,6 @@ pub struct RouterLayer {
     pub layer: String,
     pub span: SourceSpan,
     pub routes_before: usize,
-    pub routes_after: usize,
     pub confidence: Confidence,
 }
 

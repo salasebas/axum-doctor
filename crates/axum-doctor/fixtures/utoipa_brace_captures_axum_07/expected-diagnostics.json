@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "expect": [],
+  "absent": [
+    {
+      "id": "AXD2009"
+    }
+  ],
+  "allow_extra_diagnostics": true
+}

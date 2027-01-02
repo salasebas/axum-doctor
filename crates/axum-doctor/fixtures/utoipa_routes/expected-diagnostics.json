@@ -5,8 +5,7 @@
   ],
   "absent": [
     { "id": "AXD2003" },
-    { "id": "AXD2006" },
-    { "id": "AXD2007" }
+    { "id": "AXD2006" }
   ],
   "allow_extra_diagnostics": true
 }

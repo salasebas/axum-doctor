@@ -13,7 +13,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const RULE: &str = "AXD9001";
 const ENABLE: &str = "[rules]\nAXD9001 = 'warn'";
-const ROUTE: &str = "fn app() { Router::new().route(\"/users\", post(add)) }";
+const ROUTE: &str = "async fn main() { axum::serve(listener, app()).await; } fn app() -> Router { Router::new().route(\"/users\", post(add)) }";
 
 struct Project {
     root: Utf8PathBuf,
@@ -31,7 +31,7 @@ impl Project {
              [dependencies]\naxum = '0.8'\n\
              [workspace]\nresolver = '2'\n",
         )?;
-        fs::write(root.join("src/lib.rs"), source)?;
+        fs::write(root.join("src/main.rs"), source)?;
         lock_dependencies(root.as_std_path())?;
         Ok(Self { root, _dir: dir })
     }
@@ -92,7 +92,7 @@ fn opted_in_auth_checks_read_production_identifiers_only() -> TestResult {
         "async fn add() { check!(r#Auth); }",
     ] {
         fs::write(
-            project.root.join("src/lib.rs"),
+            project.root.join("src/main.rs"),
             format!("{ROUTE}\n{handler}"),
         )?;
         assert!(!reports(&project.check(None)?, RULE), "{handler}");
@@ -140,24 +140,33 @@ pub mod api {
 }
 
 #[test]
-fn rules_and_explain_show_whether_a_rule_is_on_by_default() -> TestResult {
+fn rules_and_explain_show_when_each_rule_runs() -> TestResult {
     let rows = cli(&["rules"])?;
     let entries: Vec<Value> = serde_json::from_str(&cli(&["rules", "--format", "json"])?)?;
-    for (id, state, enabled) in [
-        (RULE, "off by default", false),
-        ("AXD2003", "on by default", true),
+    for (id, runs_when, enabled) in [
+        ("AXD2003", "always", true),
+        ("AXD4004", "before-release", true),
+        (RULE, "opt-in", false),
     ] {
         let row = rows.lines().find(|line| line.starts_with(id));
-        assert!(row.is_some_and(|row| row.ends_with(state)), "{rows}");
+        assert!(
+            row.is_some_and(|row| row.ends_with(&format!("\t{runs_when}"))),
+            "{rows}"
+        );
         let explained = cli(&["explain", id])?;
-        let line = format!("Enabled by default: {enabled}");
-        assert!(explained.lines().any(|text| text == line), "{explained}");
+        for line in [
+            format!("Runs: {runs_when}"),
+            format!("Enabled by default: {enabled}"),
+        ] {
+            assert!(explained.lines().any(|text| text == line), "{explained}");
+        }
 
         let entry = entries
             .iter()
             .find(|entry| entry["id"] == id)
             .ok_or("rule missing from the JSON catalog")?;
         assert_eq!(entry["enabled_by_default"], enabled);
+        assert_eq!(entry["runs_when"], runs_when);
         let explained: Value = serde_json::from_str(&cli(&["explain", id, "--format", "json"])?)?;
         assert_eq!(&explained, entry);
     }
@@ -165,9 +174,56 @@ fn rules_and_explain_show_whether_a_rule_is_on_by_default() -> TestResult {
 }
 
 #[test]
+fn the_rules_that_dev_skips_are_fixed() -> TestResult {
+    let entries: Vec<Value> = serde_json::from_str(&cli(&["rules", "--format", "json"])?)?;
+    let ids = entries
+        .iter()
+        .filter(|entry| entry["runs_when"] == "before-release")
+        .filter_map(|entry| entry["id"].as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["AXD0003", "AXD4004", "AXD8003"]);
+    Ok(())
+}
+
+#[test]
+fn the_profile_chooses_rules_without_an_explicit_setting() -> TestResult {
+    let project = Project::new(&format!("{ROUTE}\nfn debug() {{ dbg!(1); }}"))?;
+    crate::support::stubs::stub_dependencies(project.root.as_std_path())?;
+    let manifest = project.root.join("Cargo.toml");
+    let ids = |config: &str, args: &[&str]| -> TestResult<Vec<String>> {
+        project.configure(config)?;
+        let common = ["--offline", "--fail-on", "off", "--format", "json"];
+        let args = [args, &common, &["--manifest-path", manifest.as_str()]].concat();
+        let report: Value = serde_json::from_str(&cli(&args)?)?;
+        let mut ids = report["diagnostics"]
+            .as_array()
+            .ok_or("missing diagnostics")?
+            .iter()
+            .filter_map(|finding| finding["id"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
+        ids.retain(|id| ["AXD4004", RULE].contains(&id.as_str()));
+        ids.sort();
+        Ok(ids)
+    };
+    let dev = &["check", "--profile", "dev"][..];
+    for (config, args, expected) in [
+        ("", &["check"][..], &["AXD4004"][..]),
+        ("", dev, &[]),
+        ("", &["ci"], &["AXD4004"]),
+        ("[rules]\nAXD9001 = 'warn'", dev, &[RULE]),
+        ("[rules]\nAXD4004 = 'warn'", dev, &["AXD4004"]),
+    ] {
+        assert_eq!(ids(config, args)?, expected, "{config:?} {args:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn inspect_config_shows_effective_activation() -> TestResult {
     let project = Project::new(ROUTE)?;
-    project.configure("[rules]\nAXD9001 = { confidence = 'high' }\nAXD3005 = {}")?;
+    project.configure(
+        "profile = 'dev'\n[rules]\nAXD9001 = { confidence = 'high' }\nAXD6001 = {}\nAXD4004 = {}",
+    )?;
     let manifest = project.root.join("Cargo.toml");
     let config = cli(&[
         "inspect",
@@ -176,8 +232,13 @@ fn inspect_config_shows_effective_activation() -> TestResult {
         "--manifest-path",
         manifest.as_str(),
     ])?;
-    assert!(config.contains("AXD9001: enabled=true"), "{config}");
-    assert!(config.contains("AXD3005: enabled=false"), "{config}");
+    for line in [
+        "AXD9001: enabled=true",
+        "AXD6001: enabled=false",
+        "AXD4004: enabled=false",
+    ] {
+        assert!(config.contains(line), "{line}: {config}");
+    }
     Ok(())
 }
 

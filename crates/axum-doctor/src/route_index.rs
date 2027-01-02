@@ -16,8 +16,11 @@ use self::extract::extract_topology;
 pub(crate) use self::model::FunctionSymbolKey;
 #[cfg(feature = "unstable-api")]
 pub use self::paths::canonicalize_route;
+#[cfg(not(feature = "unstable-api"))]
+pub(crate) use self::paths::canonicalize_route;
 pub(crate) use self::paths::{
-    candidate_paths, path_segments, rooted_segments, rooted_target, route_path_literal, ABSOLUTE,
+    candidate_paths, join_paths, method_span, path_segments, rooted_segments, rooted_target,
+    route_path_literal, ABSOLUTE,
 };
 pub(crate) use self::symbols::{Caller, FunctionSymbolIndex};
 
@@ -52,5 +55,7 @@ pub fn build_route_index(
         routes: topology.routes,
         routers: topology.routers,
         unresolved_references: topology.unresolved_references,
+        registrations: topology.registrations,
+        build_panics: topology.build_panics,
     }
 }

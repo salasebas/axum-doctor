@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "expect": [
+    { "id": "AXD5004", "severity": "warn", "file_suffix": "src/lib.rs", "line": 14 },
+    { "id": "AXD5004", "severity": "warn", "file_suffix": "src/lib.rs", "line": 25 }
+  ],
+  "allow_extra_diagnostics": false
+}
