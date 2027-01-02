@@ -17,7 +17,7 @@ use camino::Utf8PathBuf;
 use crate::support;
 use crate::support::fixture::copy_fixture;
 #[cfg(feature = "unstable-api")]
-use crate::support::{cargo_home::use_private_cargo_home, stubs::stub_dependencies};
+use crate::support::{cargo_env::set_cargo_env, stubs::stub_dependencies};
 
 #[cfg(feature = "unstable-api")]
 const HARD_CODED_SECRET_SENTINEL: &str = "AXUM_DOCTOR_TEST_SENTINEL_DO_NOT_USE";
@@ -2079,7 +2079,7 @@ fn copy_fixture_enabling(
 
 #[cfg(feature = "unstable-api")]
 fn write_basic_workspace(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    use_private_cargo_home();
+    set_cargo_env();
     fs::write(
         root.join("Cargo.toml"),
         r#"[package]

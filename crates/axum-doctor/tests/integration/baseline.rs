@@ -5,7 +5,7 @@ use assert_cmd::cargo::CommandCargoExt;
 use camino::Utf8PathBuf;
 use tempfile::TempDir;
 
-use crate::support::cargo_home::use_private_cargo_home;
+use crate::support::cargo_env::set_cargo_env;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -16,7 +16,7 @@ struct Project {
 
 impl Project {
     fn new() -> TestResult<Self> {
-        use_private_cargo_home();
+        set_cargo_env();
         let dir = tempfile::tempdir()?;
         let root = Utf8PathBuf::try_from(dir.path().to_path_buf())?;
         fs::create_dir_all(root.join("axum/src"))?;

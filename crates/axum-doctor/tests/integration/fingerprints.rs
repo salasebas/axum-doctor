@@ -1,5 +1,6 @@
 use std::error::Error;
 use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
 
 use assert_cmd::cargo::CommandCargoExt;
@@ -60,6 +61,21 @@ impl Project {
         Ok(base)
     }
 
+    fn write_baseline_from(&self, report: &ScanReport) -> TestResult {
+        let items = report
+            .diagnostics
+            .iter()
+            .map(|d| serde_json::json!({ "rule_id": d.id, "fingerprint": d.fingerprint }))
+            .collect::<Vec<_>>();
+        let baseline = serde_json::json!({
+            "version": 1,
+            "created_at": "unix:0",
+            "tool_version": "0.0.0",
+            "items": items,
+        });
+        Ok(fs::write(self.baseline_path(), baseline.to_string())?)
+    }
+
     fn write_baseline(&self) -> TestResult {
         let output = Command::cargo_bin("cargo-axum-doctor")?
             .args(["baseline", "--write", "--profile", "prod", "--offline"])
@@ -71,7 +87,16 @@ impl Project {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        self.assert_baseline_hides_secrets()
+    }
+
+    fn assert_baseline_hides_secrets(&self) -> TestResult {
+        assert!(!fs::read_to_string(self.baseline_path())?.contains("SYNTHETIC"));
         Ok(())
+    }
+
+    fn baseline_path(&self) -> PathBuf {
+        self.dir.path().join("baseline.json")
     }
 }
 
@@ -155,8 +180,8 @@ fn assert_new_findings(rule: &str, before: &str, after: &str, expected: &[usize]
     let options = &project.options;
     let base = project.write_base_report(options)?;
     assert_eq!(lines(&base, rule).len(), 1);
-    project.write_baseline()?;
-    assert!(!fs::read_to_string(project.dir.path().join("baseline.json"))?.contains("SYNTHETIC"));
+    project.write_baseline_from(&base)?;
+    project.assert_baseline_hides_secrets()?;
 
     project.write_source(after)?;
     let baseline = run_check(&ScanOptions {

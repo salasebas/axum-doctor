@@ -5,7 +5,7 @@ use axum_doctor::unstable::{build_project_snapshot, ProjectSnapshot};
 use axum_doctor::ScanOptions;
 use camino::Utf8PathBuf;
 
-use crate::support::cargo_home::use_private_cargo_home;
+use crate::support::cargo_env::set_cargo_env;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -136,7 +136,7 @@ fn rebinding_keeps_one_router_with_its_calls_in_order() -> TestResult {
 }
 
 fn snapshot_of(body: &str) -> Result<ProjectSnapshot, Box<dyn Error>> {
-    use_private_cargo_home();
+    set_cargo_env();
     let temp = tempfile::tempdir()?;
     let root = Utf8PathBuf::from_path_buf(temp.path().to_path_buf())
         .map_err(|path| format!("path is not UTF-8: {}", path.display()))?;

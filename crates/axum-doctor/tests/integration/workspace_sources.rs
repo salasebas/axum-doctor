@@ -7,7 +7,7 @@ use axum_doctor::{run_check, FileOverlay, JsonReport, ScanOptions, SourceRange};
 use camino::Utf8PathBuf;
 use tempfile::TempDir;
 
-use crate::support::cargo_home::use_private_cargo_home;
+use crate::support::cargo_env::set_cargo_env;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -17,7 +17,7 @@ const CHILD: &str = "child:crates/child/src/lib.rs";
 const API: &str = "api:services/http/api/src/lib.rs";
 
 fn workspace() -> TestResult<(TempDir, ScanOptions)> {
-    use_private_cargo_home();
+    set_cargo_env();
     let dir = tempfile::tempdir()?;
     let root = Utf8PathBuf::try_from(dir.path().canonicalize()?)?;
     for (name, path) in [

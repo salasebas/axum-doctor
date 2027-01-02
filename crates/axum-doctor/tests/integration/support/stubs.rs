@@ -5,11 +5,11 @@ use std::path::Path;
 
 use toml::{Table, Value};
 
-use super::cargo_home::use_private_cargo_home;
+use super::cargo_env::set_cargo_env;
 
 /// Replaces registry dependencies with empty local crates, so Cargo resolves them offline.
 pub fn stub_dependencies(root: &Path) -> Result<(), Box<dyn Error>> {
-    use_private_cargo_home();
+    set_cargo_env();
     match fs::remove_file(root.join("Cargo.lock")) {
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
         _ => {}
