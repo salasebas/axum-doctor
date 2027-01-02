@@ -3,11 +3,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{BinOp, Expr, ExprBinary, ExprCall, ExprMethodCall, Pat, Stmt, Token};
+use web_doctor_engine::exits::{ends_process, macro_diverges};
+use web_doctor_engine::functions::production_arms;
+use web_doctor_engine::resolution::segments;
+use web_doctor_engine::visit_production_code;
 
-use super::production_code::{production_arms, visit_production_code};
 use super::upload::Source;
-use crate::resolution::segments;
-use crate::rules::exits::{ends_process, macro_diverges};
 
 /// Returns the operands that the code compares with the size of uploaded fields.
 pub(super) fn size_limits(source: Source<'_>) -> Vec<&Expr> {

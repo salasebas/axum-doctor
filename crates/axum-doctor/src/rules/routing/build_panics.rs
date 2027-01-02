@@ -1,6 +1,7 @@
 use semver::Version;
+use web_doctor_core::Diagnostic;
 
-use crate::model::{BuildPanicCause, Diagnostic};
+use crate::routes::BuildPanicCause;
 use crate::rule::{RuleContext, RuleMetadata};
 use crate::rules::helpers::{axum_version, base};
 

@@ -1,6 +1,5 @@
-use crate::model::{PathRegistration, RegistrationTarget};
+use crate::routes::{PathRegistration, RegistrationTarget};
 use crate::rule::RuleContext;
-
 use crate::rules::helpers::{axum_version, source_contains};
 
 #[derive(Clone, Copy, PartialEq, Eq)]

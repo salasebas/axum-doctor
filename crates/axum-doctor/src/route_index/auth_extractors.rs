@@ -3,11 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use syn::visit::Visit;
 use syn::ItemFn;
 use web_doctor_core::rust_rules::TestCode;
-
-use crate::identifiers::production_identifiers;
-use crate::model::SourceFile;
-use crate::resolution::{FunctionResolution, FunctionSymbolKey};
-use crate::source_index::function_start;
+use web_doctor_engine::identifiers::production_identifiers;
+use web_doctor_engine::model::SourceFile;
+use web_doctor_engine::resolution::{FunctionResolution, FunctionSymbolKey};
+use web_doctor_engine::source_index::function_start;
 
 /// The configured authentication extractors that each function names.
 #[derive(Default)]

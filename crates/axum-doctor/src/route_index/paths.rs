@@ -1,14 +1,14 @@
 use proc_macro2::Span;
 use syn::spanned::Spanned;
 use syn::{Expr, ExprCall, ExprMethodCall, Lit, Pat};
-
-use crate::config::DoctorConfig;
-use crate::identifiers::production_identifiers;
-use crate::model::{Confidence, HttpMethod, SourceFile, SourceSpan};
-use crate::resolution::{
+use web_doctor_core::{Confidence, SourceSpan};
+use web_doctor_engine::config::DetectConfig;
+use web_doctor_engine::identifiers::production_identifiers;
+use web_doctor_engine::model::{HttpMethod, SourceFile};
+use web_doctor_engine::resolution::{
     path_segments, FunctionReference, FunctionSymbolIndex, Scope, TypeName, ABSOLUTE,
 };
-use crate::source_index::production_args;
+use web_doctor_engine::source_index::production_args;
 
 use super::model::MethodRouterCall;
 
@@ -111,7 +111,7 @@ pub(crate) fn route_path_literal(expr: &Expr) -> Option<String> {
 pub(super) fn method_router_calls(
     expr: &Expr,
     scope: &Scope,
-    config: &DoctorConfig,
+    config: &DetectConfig,
     file: &SourceFile,
 ) -> Vec<MethodRouterCall> {
     match expr {
@@ -157,7 +157,7 @@ fn preserves_method_router(name: &str) -> bool {
 fn method_router_function_call(
     call: &ExprCall,
     scope: &Scope,
-    config: &DoctorConfig,
+    config: &DetectConfig,
     file: &SourceFile,
 ) -> Option<MethodRouterCall> {
     let Expr::Path(function) = call.func.as_ref() else {
@@ -177,7 +177,7 @@ fn method_router_call(
     method: HttpMethod,
     handler: Option<&Expr>,
     scope: &Scope,
-    config: &DoctorConfig,
+    config: &DetectConfig,
     file: &SourceFile,
 ) -> MethodRouterCall {
     MethodRouterCall {
@@ -204,13 +204,12 @@ fn http_method(name: &str) -> Option<HttpMethod> {
     }
 }
 
-pub(super) fn auth_markers(expr: &Expr, config: &DoctorConfig, file: &SourceFile) -> Vec<String> {
+pub(super) fn auth_markers(expr: &Expr, config: &DetectConfig, file: &SourceFile) -> Vec<String> {
     let names = production_identifiers(expr, &file.test_code);
     config
-        .detect
         .auth_extractors
         .iter()
-        .chain(config.detect.auth_middleware.iter())
+        .chain(config.auth_middleware.iter())
         .filter(|marker| names.contains(*marker))
         .cloned()
         .collect()

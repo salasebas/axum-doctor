@@ -90,7 +90,6 @@ dependencies = [
  "assert_cmd",
  "camino",
  "cargo_metadata",
- "clap",
  "ignore",
  "proc-macro2",
  "quote",
@@ -101,6 +100,7 @@ dependencies = [
  "tempfile",
  "toml",
  "web-doctor-core",
+ "web-doctor-engine",
 ]
 
 [[package]]
@@ -703,6 +703,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "web-doctor-core",
+ "web-doctor-engine",
 ]
 
 [[package]]
@@ -714,6 +715,25 @@ dependencies = [
  "serde",
  "serde_json",
  "syn",
+]
+
+[[package]]
+name = "web-doctor-engine"
+version = "0.0.1"
+dependencies = [
+ "camino",
+ "cargo_metadata",
+ "clap",
+ "ignore",
+ "proc-macro2",
+ "quote",
+ "semver",
+ "serde",
+ "serde_json",
+ "syn",
+ "tempfile",
+ "toml",
+ "web-doctor-core",
 ]
 
 [[package]]

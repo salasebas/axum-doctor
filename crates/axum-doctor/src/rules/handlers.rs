@@ -1,17 +1,24 @@
-use crate::model::{Category, Confidence, Diagnostic, Severity, SourceFile};
-use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 use web_doctor_core::rust_rules::{remote_call_in_transaction, HandlerRule};
+use web_doctor_core::{Category, Confidence, Diagnostic, Severity};
+use web_doctor_engine::checks::{self, blocking_work, response_status};
+
+use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
 use super::empty_body::check_body_in_empty_response;
-use super::helpers::{
-    handler_body_diagnostics, handler_body_rule, source_file_scan_rule, RuleSpec,
-};
-use super::inbound::{request_functions, RemoteCalls};
+use super::helpers::{handler_body_rule, source_file_scan_rule, RuleSpec};
 
 pub(crate) const PANIC_IN_HANDLER: &str = "AXD8004";
 
-pub(super) fn database_rules<'p>() -> Vec<RuleDefinition<'p>> {
+pub(super) fn rules<'p>() -> Vec<RuleDefinition<'p>> {
     vec![
+        handler_body_rule(
+            blocking_work::spec(
+                "AXD1005",
+                "Move the blocking work into `tokio::task::spawn_blocking`, or use an async API.",
+            ),
+            check_blocking_work,
+        )
+        .opt_in(),
         handler_body_rule(
             HandlerRule::DatabasePool.spec("AXD5002"),
             check_pool_inside_handler,
@@ -21,19 +28,12 @@ pub(super) fn database_rules<'p>() -> Vec<RuleDefinition<'p>> {
             check_remote_call_in_transaction,
         )
         .opt_in(),
-    ]
-}
-
-pub(super) fn http_client_rules<'p>() -> Vec<RuleDefinition<'p>> {
-    vec![handler_body_rule(
-        HandlerRule::HttpClient.spec("AXD6001"),
-        check_reqwest_client_inside_handler,
-    )
-    .opt_in()]
-}
-
-pub(super) fn errors_rules<'p>() -> Vec<RuleDefinition<'p>> {
-    vec![
+        handler_body_rule(
+            HandlerRule::HttpClient.spec("AXD6001"),
+            check_reqwest_client_inside_handler,
+        )
+        .opt_in(),
+        source_file_scan_rule(response_status::spec("AXD6003"), check_response_status).opt_in(),
         handler_body_rule(
             HandlerRule::Unwrap.spec("AXD8002"),
             check_unwrap_inside_handler,
@@ -64,11 +64,56 @@ pub(super) fn errors_rules<'p>() -> Vec<RuleDefinition<'p>> {
     ]
 }
 
-pub(super) fn check_pool_inside_handler(
+fn check_blocking_work(context: &RuleContext<'_, '_>, metadata: &RuleMetadata) -> Vec<Diagnostic> {
+    let project = context.project;
+    blocking_work::check(metadata, project, "tokio::task::spawn_blocking", || {
+        project.requests()
+    })
+}
+
+fn check_remote_call_in_transaction(
     context: &RuleContext<'_, '_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    handler_body_diagnostics(
+    checks::handlers::check_transactions(metadata, context.project, context.project.functions())
+}
+
+fn check_reqwest_client_inside_handler(
+    context: &RuleContext<'_, '_>,
+    metadata: &RuleMetadata,
+) -> Vec<Diagnostic> {
+    let project = context.project;
+    checks::handlers::check_http_clients(
+        metadata,
+        project,
+        "Build the client at startup and share it through Axum's `State` extractor.",
+        || project.requests(),
+    )
+}
+
+fn check_response_status(
+    context: &RuleContext<'_, '_>,
+    metadata: &RuleMetadata,
+) -> Vec<Diagnostic> {
+    response_status::check(metadata, context.project)
+}
+
+fn check_handlers(
+    context: &RuleContext<'_, '_>,
+    metadata: &RuleMetadata,
+    rule: HandlerRule,
+    message: &str,
+    help: &str,
+) -> Vec<Diagnostic> {
+    let project = context.project;
+    checks::handlers::check(metadata, project, &project.handlers, rule, message, help)
+}
+
+fn check_pool_inside_handler(
+    context: &RuleContext<'_, '_>,
+    metadata: &RuleMetadata,
+) -> Vec<Diagnostic> {
+    check_handlers(
         context,
         metadata,
         HandlerRule::DatabasePool,
@@ -77,63 +122,7 @@ pub(super) fn check_pool_inside_handler(
     )
 }
 
-pub(super) fn check_remote_call_in_transaction(
-    context: &RuleContext<'_, '_>,
-    metadata: &RuleMetadata,
-) -> Vec<Diagnostic> {
-    let remote_calls = RemoteCalls::find(context.project.functions());
-    context
-        .project
-        .source_index
-        .production_files()
-        .filter_map(SourceFile::parsed_source)
-        .flat_map(|(file, syntax)| {
-            remote_call_in_transaction::check(metadata, file, syntax, |call| {
-                remote_calls.contains(file.path, call)
-            })
-        })
-        .collect()
-}
-
-pub(super) fn check_reqwest_client_inside_handler(
-    context: &RuleContext<'_, '_>,
-    metadata: &RuleMetadata,
-) -> Vec<Diagnostic> {
-    let uses_reqwest = context
-        .project
-        .source_index
-        .production_files()
-        .any(|file| file.text.contains("reqwest"));
-    if !uses_reqwest {
-        return Vec::new();
-    }
-    let mut functions = request_functions(context.project);
-    functions
-        .sort_by_key(|function| (&function.file.path, function.file.view, function.is_handler));
-    functions
-        .chunk_by(|left, right| {
-            (&left.file.path, left.file.view, left.is_handler)
-                == (&right.file.path, right.file.view, right.is_handler)
-        })
-        .filter_map(|group| {
-            let (source, syntax) = group[0].file.parsed_source()?;
-            let ranges = group
-                .iter()
-                .map(|function| function.range.clone())
-                .collect::<Vec<_>>();
-            let message = if group[0].is_handler {
-                "Creating a `reqwest::Client` per request prevents connection reuse."
-            } else {
-                "A handler calls this function, which creates a new `reqwest::Client` each time. That prevents connection reuse."
-            };
-            let help = "Build the client at startup and share it through Axum's `State` extractor.";
-            Some(HandlerRule::HttpClient.check(metadata, source, syntax, &ranges, message, help))
-        })
-        .flatten()
-        .collect()
-}
-
-pub(super) fn check_unwrap_inside_handler(
+fn check_unwrap_inside_handler(
     context: &RuleContext<'_, '_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
@@ -145,7 +134,7 @@ pub(super) fn check_unwrap_inside_handler(
             layers.chain(router.route_layers.iter().map(|layer| &layer.layer))
         })
         .any(|layer| layer.contains("CatchPanicLayer"));
-    handler_body_diagnostics(
+    check_handlers(
         context,
         metadata,
         HandlerRule::Unwrap,
@@ -158,11 +147,11 @@ pub(super) fn check_unwrap_inside_handler(
     )
 }
 
-pub(super) fn check_todo_inside_handler(
+fn check_todo_inside_handler(
     context: &RuleContext<'_, '_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    handler_body_diagnostics(
+    check_handlers(
         context,
         metadata,
         HandlerRule::Placeholder,
@@ -171,11 +160,11 @@ pub(super) fn check_todo_inside_handler(
     )
 }
 
-pub(super) fn check_panic_inside_handler(
+fn check_panic_inside_handler(
     context: &RuleContext<'_, '_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    handler_body_diagnostics(
+    check_handlers(
         context,
         metadata,
         HandlerRule::Panic,

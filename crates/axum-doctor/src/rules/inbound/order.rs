@@ -1,7 +1,6 @@
 use syn::Expr;
-
-use crate::model::SourceSpan;
-use crate::resolution::last_segment;
+use web_doctor_core::SourceSpan;
+use web_doctor_engine::resolution::last_segment;
 
 /// Stands for the status of a deadline when the source does not show it.
 pub(super) const TIMEOUT: &str = "timeout";

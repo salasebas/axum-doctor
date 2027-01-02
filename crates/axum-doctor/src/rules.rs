@@ -1,39 +1,38 @@
 mod authentication;
 mod body_limits;
-mod config;
 mod container_files;
 mod cors;
-mod deployment;
 mod empty_body;
-mod exits;
 mod handlers;
 mod health;
 mod helpers;
 mod inbound;
 mod middleware;
-mod observability;
 mod ordering;
-mod outbound;
-mod project;
 mod registry;
 mod routing;
-mod runtime;
+mod server;
 
 use std::cell::OnceCell;
 
-use crate::model::ProjectSnapshot;
+use web_doctor_engine::functions::{FunctionIndex, RequestCode};
+use web_doctor_engine::model::Project;
+use web_doctor_engine::resolution::Handlers;
 
-use inbound::{FunctionIndex, Inbound};
+use crate::routes::RouteIndex;
+
+use inbound::Inbound;
 
 pub(crate) use handlers::PANIC_IN_HANDLER;
-pub(crate) use project::UNPARSED_SOURCE;
-pub(crate) use registry::build_registry;
-pub use registry::built_in_rules;
+pub(crate) use registry::{build_registry, built_in_rules};
+pub(crate) use routing::MISSING_AUTHENTICATION;
 
 pub(crate) const AXUM: &str = "axum";
 
 pub(crate) struct RuleProject<'p> {
-    snapshot: &'p ProjectSnapshot,
+    project: &'p Project,
+    route_index: RouteIndex,
+    handlers: Handlers,
     internal_listeners: &'p [String],
     functions: OnceCell<FunctionIndex<'p>>,
     inbound: OnceCell<Inbound>,
@@ -41,11 +40,15 @@ pub(crate) struct RuleProject<'p> {
 
 impl<'p> RuleProject<'p> {
     pub(crate) const fn new(
-        snapshot: &'p ProjectSnapshot,
+        project: &'p Project,
+        route_index: RouteIndex,
+        handlers: Handlers,
         internal_listeners: &'p [String],
     ) -> Self {
         Self {
-            snapshot,
+            project,
+            route_index,
+            handlers,
             internal_listeners,
             functions: OnceCell::new(),
             inbound: OnceCell::new(),
@@ -54,13 +57,25 @@ impl<'p> RuleProject<'p> {
 
     fn functions(&self) -> &FunctionIndex<'p> {
         self.functions
-            .get_or_init(|| FunctionIndex::new(self.snapshot))
+            .get_or_init(|| FunctionIndex::new(self.project))
     }
 
     fn inbound(&self) -> &Inbound {
         self.inbound.get_or_init(|| {
-            inbound::inbound(self.snapshot, self.functions(), self.internal_listeners)
+            inbound::inbound(
+                &self.project.workspace,
+                self.functions(),
+                &self.handlers,
+                self.internal_listeners,
+            )
         })
+    }
+
+    fn requests(&self) -> RequestCode<'_, 'p> {
+        RequestCode {
+            index: self.functions(),
+            handlers: &self.inbound().request_handlers,
+        }
     }
 
     fn services(&self) -> &[inbound::Service] {
@@ -73,10 +88,10 @@ impl<'p> RuleProject<'p> {
 }
 
 impl std::ops::Deref for RuleProject<'_> {
-    type Target = ProjectSnapshot;
+    type Target = Project;
 
     fn deref(&self) -> &Self::Target {
-        self.snapshot
+        self.project
     }
 }
 
@@ -84,7 +99,9 @@ impl std::ops::Deref for RuleProject<'_> {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use crate::model::{Category, Confidence, Severity};
+    use web_doctor_core::{Category, Confidence, Severity};
+
+    use crate::api::analyzer;
     use crate::rule::RuleExecutionMode;
 
     use super::built_in_rules;
@@ -105,16 +122,16 @@ mod tests {
 
     #[test]
     fn built_in_rule_catalog_matches_characterized_metadata() {
-        let registry = built_in_rules();
+        let catalog = analyzer().catalog();
         let expected = expected_rule_catalog();
 
         assert_eq!(
-            registry.rules().len(),
+            catalog.rules().len(),
             expected.len(),
             "characterization table must cover every built-in catalog entry"
         );
 
-        for (actual, expected) in registry.rules().iter().zip(expected) {
+        for (actual, expected) in catalog.rules().iter().zip(expected) {
             assert_eq!(actual.id, expected.id);
             assert_eq!(actual.title, expected.title, "{}", expected.id);
             assert_eq!(actual.category, expected.category, "{}", expected.id);
@@ -143,10 +160,10 @@ mod tests {
 
     #[test]
     fn built_in_rule_metadata_is_complete() {
-        let registry = built_in_rules();
+        let catalog = analyzer().catalog();
         let mut ids = BTreeSet::new();
 
-        for metadata in registry.rules() {
+        for metadata in catalog.rules() {
             assert!(ids.insert(metadata.id), "duplicate rule id {}", metadata.id);
             assert!(metadata.id.starts_with("AXD"), "invalid id {}", metadata.id);
             assert!(
@@ -237,14 +254,14 @@ mod tests {
             ("AXD9002", RuleExecutionMode::SourceFileScan),
             ("AXD11004", RuleExecutionMode::Workspace),
         ]);
-        let registry = built_in_rules();
+        let catalog = analyzer().catalog();
 
         assert_eq!(
-            registry.rules().len(),
+            catalog.rules().len(),
             expected_modes.len(),
             "mode expectations must cover every built-in catalog entry"
         );
-        for metadata in registry.rules() {
+        for metadata in catalog.rules() {
             assert_eq!(
                 expected_modes.get(metadata.id),
                 Some(&metadata.execution_mode),
@@ -255,37 +272,13 @@ mod tests {
     }
 
     #[test]
-    fn executable_rules_match_the_catalog_in_order() {
+    fn every_axum_rule_has_a_check() {
         let registry = built_in_rules();
-        let expected = registry
-            .rules()
-            .iter()
-            .filter(|rule| rule.execution_mode != RuleExecutionMode::DiagnosticPipeline)
-            .collect::<Vec<_>>();
-        let actual = registry
+        let checked = registry
             .executable_rules()
             .iter()
-            .map(|rule| &rule.metadata)
-            .collect::<Vec<_>>();
-        assert_eq!(actual, expected);
-    }
-
-    #[test]
-    fn pipeline_diagnostics_are_catalog_only() {
-        let registry = built_in_rules();
-
-        assert!(
-            registry.rules().iter().any(|rule| rule.id == "AXD0007"
-                && rule.execution_mode == RuleExecutionMode::DiagnosticPipeline),
-            "AXD0007 must remain visible in the rule catalog"
-        );
-        assert!(
-            registry
-                .executable_rules()
-                .iter()
-                .all(|rule| rule.metadata.id != "AXD0007"),
-            "AXD0007 must not be represented as a no-op executable rule"
-        );
+            .map(|rule| &rule.metadata);
+        assert!(registry.rules().iter().eq(checked));
     }
 
     fn expected_rule_catalog() -> &'static [ExpectedRule] {

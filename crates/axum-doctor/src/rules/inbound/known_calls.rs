@@ -1,6 +1,5 @@
 use syn::{Expr, Member};
-
-use crate::resolution::segments;
+use web_doctor_engine::resolution::segments;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum KnownCall {

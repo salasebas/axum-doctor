@@ -1,13 +1,10 @@
 use camino::Utf8Path;
-use proc_macro2::Span;
 use semver::Version;
+use web_doctor_core::{Diagnostic, DiagnosticBuilder, RuleMetadataSpec, SourceSpan};
+use web_doctor_engine::model::Project;
 
-use crate::model::{
-    Diagnostic, DiagnosticBuilder, ProjectSnapshot, SourceFile, SourceRange, SourceSpan,
-};
 use crate::rule::{
     built_in_metadata, RuleCheck, RuleContext, RuleDefinition, RuleExecutionMode, RuleMetadata,
-    RuleMetadataSpec,
 };
 
 use super::AXUM;
@@ -51,7 +48,7 @@ pub(super) fn base(metadata: &RuleMetadata) -> DiagnosticBuilder {
     metadata.diagnostic_builder()
 }
 
-pub(super) fn axum_version<'a>(project: &'a ProjectSnapshot, package: &str) -> Option<&'a Version> {
+pub(super) fn axum_version<'a>(project: &'a Project, package: &str) -> Option<&'a Version> {
     project.workspace.package(package)?.framework_version(AXUM)
 }
 
@@ -73,44 +70,6 @@ pub(super) fn one_per_location(diagnostics: impl Iterator<Item = Diagnostic>) ->
             is_new
         })
         .collect()
-}
-
-pub(super) fn source_range(file: &SourceFile, span: Span) -> SourceRange {
-    let start = span.start();
-    let end = span.end();
-    SourceRange::new(
-        file.relative_path.clone(),
-        start.line.max(1),
-        start.column + 1,
-        end.line.max(1),
-        end.column + 1,
-        None,
-    )
-}
-
-pub(super) fn handler_body_diagnostics(
-    context: &RuleContext<'_, '_>,
-    metadata: &RuleMetadata,
-    rule: web_doctor_core::rust_rules::HandlerRule,
-    message: &str,
-    help: &str,
-) -> Vec<Diagnostic> {
-    let mut diagnostics = Vec::new();
-    for file in context.project.source_index.production_files() {
-        let Some((source, syntax)) = file.parsed_source() else {
-            continue;
-        };
-        let handlers = context
-            .project
-            .handlers
-            .in_file(file)
-            .map(|function| function.range.clone())
-            .collect::<Vec<_>>();
-        if !handlers.is_empty() {
-            diagnostics.extend(rule.check(metadata, source, syntax, &handlers, message, help));
-        }
-    }
-    diagnostics
 }
 
 pub(super) fn path_matches_public(path: &str, public_path: &str) -> bool {

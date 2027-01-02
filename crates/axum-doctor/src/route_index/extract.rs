@@ -7,14 +7,16 @@ use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{Block, Expr, ExprCall, ExprMethodCall, ExprPath, Item, ItemFn, Pat, Path, Stmt};
 use web_doctor_core::rust_rules::is_conditional_statement;
-
-use crate::config::DoctorConfig;
-use crate::model::{Confidence, HttpMethod, SourceFile, SourceSpan, UnresolvedRouteReferenceKind};
-use crate::resolution::{
+use web_doctor_core::{Confidence, SourceSpan};
+use web_doctor_engine::config::DetectConfig;
+use web_doctor_engine::model::{HttpMethod, SourceFile};
+use web_doctor_engine::resolution::{
     path_segments, rooted_segments, FunctionReference, FunctionSymbolIndex, FunctionSymbolKey,
     Scope,
 };
-use crate::source_index::{call_span, function_start, production_args};
+use web_doctor_engine::source_index::{call_span, function_start, production_args};
+
+use crate::routes::UnresolvedRouteReferenceKind;
 
 use super::auth_extractors::AuthExtractors;
 use super::bindings::{binding_uses, BindingFlow, UnfollowedCode};
@@ -33,7 +35,7 @@ use super::serve_calls::serve_calls;
 
 pub(super) fn extract_topology(
     files: &[&SourceFile],
-    config: &DoctorConfig,
+    config: &DetectConfig,
     symbols: &FunctionSymbolIndex,
     auth_extractors: &AuthExtractors,
 ) -> ExtractedTopology {
@@ -70,7 +72,7 @@ struct RouterFunction<'a> {
 
 struct RouteCollector<'a> {
     files: &'a [&'a SourceFile],
-    config: &'a DoctorConfig,
+    config: &'a DetectConfig,
     symbols: &'a FunctionSymbolIndex,
     auth_extractors: &'a AuthExtractors,
     serve_calls: Vec<Vec<LineColumn>>,
@@ -246,7 +248,7 @@ enum PendingBinding {
 pub(super) struct FunctionRouteAnalyzer<'a, 'file> {
     pub(super) file: &'file SourceFile,
     file_id: FileId,
-    config: &'file DoctorConfig,
+    config: &'file DetectConfig,
     pub(super) scope: Scope,
     pub(super) scope_end: LineColumn,
     collector: &'a mut RouteCollector<'file>,
@@ -491,11 +493,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
                 return false;
             };
             let binds_here = role == BlockRole::FunctionBody
-                || self
-                    .scope
-                    .blocks
-                    .last()
-                    .is_some_and(|scope| scope.binds_value(&name));
+                || self.scope.binds_value_from(self.scope.depth() - 1, &name);
             return binds_here && self.bind_router(name, &assign.right);
         }
 

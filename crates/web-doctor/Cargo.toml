@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 axum-doctor.workspace = true
 web-doctor-core.workspace = true
+web-doctor-engine.workspace = true
 
 [dev-dependencies]
 assert_cmd.workspace = true

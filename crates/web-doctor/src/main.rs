@@ -16,5 +16,5 @@ impl Tool for WebDoctor {
 }
 
 fn main() -> ExitCode {
-    axum_doctor::run_cli_for::<WebDoctor>()
+    web_doctor_engine::run_cli::<WebDoctor>(&[&axum_doctor::Axum])
 }

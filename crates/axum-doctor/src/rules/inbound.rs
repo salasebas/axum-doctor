@@ -1,17 +1,11 @@
-mod blocking_calls;
 mod body;
 mod deadline;
 mod early_response;
 mod evaluate;
-mod exports;
-mod functions;
 mod known_calls;
 mod order;
 mod outside_binaries;
-mod production_code;
 mod rebuilt_forms;
-mod remote_calls;
-mod request_functions;
 mod served;
 mod upload;
 mod upload_sizes;
@@ -19,26 +13,27 @@ mod value;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::model::{ProjectSnapshot, SourceSpan};
+use web_doctor_core::SourceSpan;
+use web_doctor_engine::functions::FunctionIndex;
+use web_doctor_engine::model::WorkspaceInfo;
+use web_doctor_engine::resolution::Handlers;
 
-pub(super) use blocking_calls::blocking_calls;
-pub(super) use functions::FunctionIndex;
 pub(super) use order::{Placement, Rejection};
 pub(super) use rebuilt_forms::{rebuilt_forms, RebuiltForm};
-pub(super) use remote_calls::RemoteCalls;
-pub(super) use request_functions::request_functions;
 pub(super) use served::Application;
 pub(super) use value::{Route, Service};
 
 pub(super) struct Inbound {
     pub(super) services: Vec<Service>,
     pub(super) applications: Vec<Application>,
-    request_handlers: BTreeSet<usize>,
+    /// Every function that receives a request, by position in the function index.
+    pub(super) request_handlers: BTreeSet<usize>,
 }
 
 pub(super) fn inbound(
-    project: &ProjectSnapshot,
+    workspace: &WorkspaceInfo,
     index: &FunctionIndex<'_>,
+    handlers: &Handlers,
     internal_listeners: &[String],
 ) -> Inbound {
     let exposed = evaluate::exposed_services(index);
@@ -47,10 +42,10 @@ pub(super) fn inbound(
         .iter()
         .flat_map(|service| &service.routes)
         .filter_map(|route| route.handler)
-        .chain(index.handlers(&project.handlers))
+        .chain(index.handlers(handlers))
         .collect();
     let applications = served::applications(
-        &project.workspace,
+        workspace,
         index,
         &exposed.calls,
         &exposed.serve_calls,

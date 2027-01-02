@@ -10,12 +10,13 @@ use syn::{
 use web_doctor_core::rust_rules::{
     is_conditional, is_conditional_expr, is_conditional_statement, is_test_only,
 };
+use web_doctor_core::Diagnostic;
+use web_doctor_engine::exits::may_leave;
+use web_doctor_engine::model::SourceFile;
+use web_doctor_engine::source_index::ungrouped_expression;
 
-use crate::model::{Diagnostic, SourceFile};
 use crate::rule::{RuleContext, RuleMetadata};
-use crate::source_index::ungrouped_expression;
 
-use super::exits::may_leave;
 use super::helpers::base;
 use super::AXUM;
 

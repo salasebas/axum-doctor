@@ -1,12 +1,14 @@
 use std::rc::Rc;
 
 use proc_macro2::LineColumn;
+use web_doctor_core::{Confidence, SourceSpan};
+use web_doctor_engine::model::HttpMethod;
+use web_doctor_engine::resolution::{FunctionReference, Handlers};
 
-use crate::model::{
-    BuildPanic, Confidence, HttpMethod, PathRegistration, RouteInfo, RouterTopology, SourceSpan,
-    UnresolvedRouteReference, UnresolvedRouteReferenceKind,
+use crate::routes::{
+    BuildPanic, PathRegistration, RouteInfo, RouterTopology, UnresolvedRouteReference,
+    UnresolvedRouteReferenceKind,
 };
-use crate::resolution::{FunctionReference, Handlers};
 
 const MAX_NESTED_OPERATIONS: usize = 4_096;
 

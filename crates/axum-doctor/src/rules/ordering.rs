@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use crate::model::{Category, Confidence, Diagnostic, Severity, SourceSpan};
+use web_doctor_core::{Category, Confidence, Diagnostic, Severity, SourceSpan};
+
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
 use super::helpers::{base, source_file_scan_rule, RuleSpec};

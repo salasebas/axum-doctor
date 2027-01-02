@@ -1,14 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::model::{
-    BuildPanic, BuildPanicCause, Confidence, FallbackInfo, MergeEdge, NestedRouterEdge,
-    PathRegistration, RegistrationTarget, RouteInfo, RouteLayer, RouteNode, RouterLayer,
-    RouterTopology, SourceFile, SourceSpan, StateAttachment, UnresolvedRouteReference,
-    UnresolvedRouteReferenceKind,
+use web_doctor_core::{Confidence, SourceSpan};
+use web_doctor_engine::model::SourceFile;
+use web_doctor_engine::resolution::{
+    FunctionReference, FunctionResolution, FunctionSymbolIndex, FunctionSymbolKey,
 };
 
-use crate::resolution::{
-    FunctionReference, FunctionResolution, FunctionSymbolIndex, FunctionSymbolKey,
+use crate::routes::{
+    BuildPanic, BuildPanicCause, FallbackInfo, MergeEdge, NestedRouterEdge, PathRegistration,
+    RegistrationTarget, RouteInfo, RouteLayer, RouteNode, RouterLayer, RouterTopology,
+    StateAttachment, UnresolvedRouteReference, UnresolvedRouteReferenceKind,
 };
 
 use super::auth_extractors::AuthExtractors;

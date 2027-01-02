@@ -1,29 +1,51 @@
 //! Public library facade for downstream tools.
 
-use std::{env, panic, thread};
+mod config;
 
-use crate::runner::LoadedWorkspace;
+use std::process::ExitCode;
+use std::sync::LazyLock;
 
-pub use crate::cli::run_cli;
-pub use crate::config::{
-    BaselineConfig, ConfigOrigin, DetectConfig, DoctorConfig, OutputConfig, PathsConfig,
-    RuleConfig, RuleSeverity, SuppressionConfig,
+use web_doctor_engine::{Analyzer, LoadedWorkspace};
+
+use crate::framework::Axum;
+
+pub use self::config::DoctorConfig;
+pub use crate::{version, VERSION};
+pub use web_doctor_core::{
+    Category, Confidence, Diagnostic, DiagnosticBuilder, Evidence, FailOn, JsonDiagnostic,
+    JsonDiffMetadata, JsonReport, JsonScanMode, JsonSummary, JsonTool, OutputConfig, OutputFormat,
+    Profile, RuleConfig, RuleSeverity, Severity, SourcePosition, SourceRange, SourceSpan, Summary,
+    SuppressionConfig, ToolInfo,
 };
-pub use crate::model::{
-    Category, Confidence, Diagnostic, DiagnosticBuilder, Evidence, FailOn, FileOverlay,
-    OutputFormat, Profile, ScanCacheKey, Severity, SourcePosition, SourceRange, SourceSpan,
-    Summary, ToolInfo,
-};
-pub use crate::report_schema::{
-    JsonDiagnostic, JsonDiffMetadata, JsonReport, JsonScanMode, JsonSummary, JsonTool,
-};
-pub use crate::runner::CheckOptions as ScanOptions;
-pub use crate::{version, DoctorError, DoctorResult, VERSION};
+pub use web_doctor_engine::config::{BaselineConfig, ConfigOrigin, DetectConfig, PathsConfig};
+pub use web_doctor_engine::model::{FileOverlay, ScanCacheKey};
+pub use web_doctor_engine::{CheckOptions as ScanOptions, DoctorError, DoctorResult};
 
 /// Report returned by the scanner facade.
-pub type ScanReport = crate::model::DoctorReport;
+pub type ScanReport = web_doctor_core::DoctorReport<AxumDoctor>;
 
-const MIN_SCAN_STACK_SIZE: usize = 16 * 1024 * 1024;
+/// Identifies `cargo axum-doctor` in reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AxumDoctor;
+
+impl web_doctor_core::Tool for AxumDoctor {
+    const NAME: &'static str = "cargo-axum-doctor";
+    const VERSION: &'static str = VERSION;
+    const DISPLAY_NAME: &'static str = "axum-doctor";
+    const INFORMATION_URI: &'static str = env!("CARGO_PKG_REPOSITORY");
+    const FINGERPRINT_KEY: &'static str = "axumDoctorFingerprint";
+    const PRUNE_COMMAND: &'static str = "cargo axum-doctor baseline --prune";
+}
+
+pub(crate) fn analyzer() -> &'static Analyzer {
+    static ANALYZER: LazyLock<Analyzer> = LazyLock::new(|| Analyzer::new(&[&Axum]));
+    &ANALYZER
+}
+
+/// Run the CLI and return a process exit code.
+pub fn run_cli() -> ExitCode {
+    web_doctor_engine::run_cli::<AxumDoctor>(&[&Axum])
+}
 
 /// Runs the default static scanner and returns the processed report.
 ///
@@ -36,7 +58,7 @@ const MIN_SCAN_STACK_SIZE: usize = 16 * 1024 * 1024;
 ///
 /// Returns [`DoctorError`] when the scan fails or its thread cannot start.
 pub fn run_check(options: &ScanOptions) -> DoctorResult<ScanReport> {
-    on_scan_thread(|| crate::runner::run(options))
+    analyzer().check(options)
 }
 
 /// Runs the scanner for editor integrations with in-memory file overlays.
@@ -52,8 +74,7 @@ pub fn run_editor_check(
     options: &ScanOptions,
     overlays: Vec<FileOverlay>,
 ) -> DoctorResult<ScanReport> {
-    let options = editor_options(options, overlays);
-    on_scan_thread(|| crate::runner::run_editor(&options))
+    analyzer().check_for_editor(&editor_options(options, overlays))
 }
 
 /// A workspace loaded once for repeated editor checks.
@@ -93,7 +114,7 @@ pub fn run_editor_check(
 /// ```
 #[derive(Debug, Clone)]
 pub struct EditorWorkspace {
-    loaded: LoadedWorkspace,
+    loaded: LoadedWorkspace<'static>,
 }
 
 impl EditorWorkspace {
@@ -110,7 +131,7 @@ impl EditorWorkspace {
     /// when the configuration is invalid or when the thread cannot start.
     pub fn load(options: &ScanOptions) -> DoctorResult<Self> {
         let options = editor_options(options, Vec::new());
-        on_scan_thread(|| LoadedWorkspace::load(options)).map(|loaded| Self { loaded })
+        LoadedWorkspace::load(analyzer(), options).map(|loaded| Self { loaded })
     }
 
     /// Scans the current sources with in-memory file overlays.
@@ -124,7 +145,7 @@ impl EditorWorkspace {
     /// Returns [`DoctorError`] when the scan fails, the baseline cannot be read
     /// or the scan thread cannot start. The workspace stays usable.
     pub fn check(&self, overlays: Vec<FileOverlay>) -> DoctorResult<ScanReport> {
-        on_scan_thread(|| self.loaded.run_editor(&overlays))
+        self.loaded.check(&overlays)
     }
 }
 
@@ -137,32 +158,6 @@ fn editor_options(options: &ScanOptions, overlays: Vec<FileOverlay>) -> ScanOpti
         changed_ranges: Vec::new(),
         ..options.clone()
     }
-}
-
-// proc-macro2 keeps every parsed source in a thread-local map until the thread exits.
-fn on_scan_thread<T: Send>(scan: impl FnOnce() -> DoctorResult<T> + Send) -> DoctorResult<T> {
-    thread::scope(|scope| {
-        thread::Builder::new()
-            .name("axum-doctor".to_string())
-            .stack_size(scan_stack_size())
-            .spawn_scoped(scope, scan)
-            .map_err(|source| DoctorError::Internal {
-                message: "failed to start the scan thread".to_string(),
-                source: Some(source.to_string()),
-            })?
-            .join()
-            .unwrap_or_else(|payload| panic::resume_unwind(payload))
-    })
-}
-
-// An explicit stack size overrides `RUST_MIN_STACK`, and the 2 MiB default is too small for syn.
-fn scan_stack_size() -> usize {
-    env::var("RUST_MIN_STACK")
-        .ok()
-        .and_then(|size| size.parse().ok())
-        .map_or(MIN_SCAN_STACK_SIZE, |size: usize| {
-            size.max(MIN_SCAN_STACK_SIZE)
-        })
 }
 
 /// Stable public symbols that should be reviewed before releases.
@@ -222,20 +217,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scan_panic_reaches_the_caller_with_its_payload() {
-        let caught = panic::catch_unwind(|| {
-            on_scan_thread::<ScanReport>(|| panic::resume_unwind(Box::new("boom")))
-        });
-
-        assert_eq!(
-            caught
-                .err()
-                .and_then(|payload| payload.downcast_ref().copied()),
-            Some("boom")
-        );
-    }
-
-    #[test]
     fn public_api_symbol_list_includes_facade_entry_points() {
         let symbols = public_api_symbols();
         assert!(symbols.contains(&"run_check"));
@@ -255,5 +236,48 @@ mod tests {
         assert!(!symbols.contains(&"SourceIndex"));
         assert!(!symbols.contains(&"build_project_snapshot"));
         assert!(!symbols.contains(&"route_index"));
+    }
+
+    #[test]
+    fn empty_report_has_stable_shape() -> Result<(), Box<dyn std::error::Error>> {
+        let report = ScanReport::new("/workspace", Profile::Prod, FailOn::Error, Vec::new());
+        let value: serde_json::Value = serde_json::to_value(JsonReport::from(&report))?;
+
+        assert_eq!(value["version"].as_str(), Some("1"));
+        assert_eq!(value["mode"].as_str(), Some("check"));
+        assert!(value["diff"].is_null());
+        assert_eq!(value["workspace_root"].as_str(), Some("/workspace"));
+        assert_eq!(value["diagnostics"].as_array().map(Vec::len), Some(0));
+        assert_eq!(value["summary"]["error"].as_u64(), Some(0));
+        assert_eq!(value["tool"]["name"].as_str(), Some("cargo-axum-doctor"));
+        Ok(())
+    }
+
+    #[test]
+    fn json_output_does_not_expose_internal_source_text() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let diagnostic = Diagnostic::builder(
+            "AXDTEST",
+            "Example diagnostic",
+            Category::Project,
+            Severity::Info,
+        )
+        .message("Example message")
+        .evidence("fact", "safe evidence")
+        .build();
+        let report = ScanReport::new("/workspace", Profile::Dev, FailOn::Off, vec![diagnostic]);
+        let text = web_doctor_core::render_json(&report)?;
+
+        assert!(!text.contains("source_index"));
+        assert!(!text.contains("fn main"));
+        assert!(text.contains("safe evidence"));
+        Ok(())
+    }
+
+    #[test]
+    fn default_config_resolves_rules_against_the_axum_catalog() {
+        let config = DoctorConfig::default();
+        assert!(config.rule_enabled("AXD2003"));
+        assert!(!config.rule_enabled("AXD9001"));
     }
 }

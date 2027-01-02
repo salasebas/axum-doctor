@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
-use crate::model::{Diagnostic, PathRegistration, RegistrationTarget};
+use web_doctor_core::Diagnostic;
+
+use crate::routes::{PathRegistration, RegistrationTarget};
 use crate::rule::{RuleContext, RuleMetadata};
 use crate::rules::helpers::base;
 

@@ -9,13 +9,15 @@ use syn::{
     PathArguments, Type,
 };
 use web_doctor_core::rust_rules::visit_macro_arguments;
+use web_doctor_core::Diagnostic;
+use web_doctor_engine::config::DoctorConfig;
+use web_doctor_engine::identifiers::{identifiers, production_identifiers};
+use web_doctor_engine::model::{PackageInfo, SourceFile, SourceTarget};
+use web_doctor_engine::resolution::Handlers;
+use web_doctor_engine::source_index::{function_start, ungrouped_expression};
 
-use crate::config::DoctorConfig;
-use crate::identifiers::{identifiers, last_name, production_identifiers, words};
-use crate::model::{Diagnostic, PackageInfo, RouteInfo, SourceFile, SourceTarget};
-use crate::resolution::Handlers;
+use crate::routes::RouteInfo;
 use crate::rule::{RuleContext, RuleMetadata};
-use crate::source_index::{function_start, ungrouped_expression};
 
 use super::helpers::{base, location, path_matches_public};
 use super::inbound::Application;
@@ -417,4 +419,28 @@ fn names_credential(expr: &Expr) -> bool {
         ]
         .iter()
         .any(|credential| name.contains(credential))
+}
+
+fn last_name(path: &syn::Path) -> String {
+    path.segments
+        .last()
+        .map(|part| part.ident.unraw().to_string())
+        .unwrap_or_default()
+}
+
+fn words(name: &str) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let mut after_lowercase = false;
+    for c in name.chars() {
+        if c == '_' || (c.is_ascii_uppercase() && after_lowercase) {
+            words.push(String::new());
+        }
+        if c != '_' {
+            if let Some(word) = words.last_mut() {
+                word.push(c.to_ascii_lowercase());
+            }
+        }
+        after_lowercase = c.is_ascii_lowercase();
+    }
+    words
 }

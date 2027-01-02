@@ -1,8 +1,7 @@
 use syn::visit::Visit;
 use syn::{Expr, ExprAsync, ExprAwait, ExprCall, ExprPath, FnArg, Ident, Pat};
-
-use super::functions::{Function, FunctionIndex};
-use super::production_code::visit_production_code;
+use web_doctor_engine::functions::{Function, FunctionIndex};
+use web_doctor_engine::visit_production_code;
 
 pub(super) fn function_has_deadline(index: &FunctionIndex<'_>, id: usize) -> bool {
     let function = &index.functions[id];

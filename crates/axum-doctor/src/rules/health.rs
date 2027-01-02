@@ -1,4 +1,5 @@
-use crate::model::Diagnostic;
+use web_doctor_core::Diagnostic;
+
 use crate::rule::{RuleContext, RuleMetadata};
 
 use super::container_files::container_files;

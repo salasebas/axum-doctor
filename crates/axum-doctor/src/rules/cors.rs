@@ -7,12 +7,12 @@ use syn::{Expr, ExprCall, ExprMethodCall, Ident, Lit, Pat, Stmt};
 use web_doctor_core::rust_rules::{
     is_conditional_statement, is_test_only_expr, visit_macro_arguments,
 };
+use web_doctor_engine::exits::{ends_process, macro_may_leave};
+use web_doctor_engine::model::SourceFile;
+use web_doctor_engine::source_index::{production_args, ungrouped_expression};
 
-use crate::model::SourceFile;
 use crate::route_index::method_span;
-use crate::rules::exits::{ends_process, macro_may_leave};
 use crate::rules::helpers::{location, Location};
-use crate::source_index::{production_args, ungrouped_expression};
 
 const MAX_CHOICES: usize = 64;
 

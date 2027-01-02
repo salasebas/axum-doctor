@@ -3,9 +3,9 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, ExprCall, Item, ItemMod, Local, Stmt};
 use web_doctor_core::rust_rules::{is_test_only_expr, visit_macro_arguments, TestCode};
-
-use crate::model::{SourceFile, SourceSpan, UseImport};
-use crate::source_index::{call_span, imports_of, ungrouped_expression, LocalValues};
+use web_doctor_core::SourceSpan;
+use web_doctor_engine::model::{SourceFile, UseImport};
+use web_doctor_engine::source_index::{call_span, imports_of, ungrouped_expression, LocalValues};
 
 /// Finds where the production calls of `axum::serve` start.
 pub(crate) fn serve_calls(file: &SourceFile) -> Vec<LineColumn> {
@@ -173,7 +173,7 @@ mod tests {
     use syn::Item;
     use web_doctor_core::rust_rules::TestCode;
 
-    use crate::model::SourceSpan;
+    use web_doctor_core::SourceSpan;
 
     use super::{find, imports_of, names_serve};
 

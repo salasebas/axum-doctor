@@ -1,13 +1,12 @@
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, ExprClosure, ExprPath, ExprReturn, ExprTry, LitStr, Macro, Stmt};
-
-use crate::identifiers::identifiers;
-use crate::model::SourceSpan;
+use web_doctor_core::SourceSpan;
+use web_doctor_engine::functions::{is_test_statement, production_arms, Function, FunctionIndex};
+use web_doctor_engine::identifiers::identifiers;
+use web_doctor_engine::visit_production_code;
 
 use super::deadline::{closure_has_deadline, function_has_deadline};
-use super::functions::{Function, FunctionIndex};
 use super::order::{may_set_cors, Order, TIMEOUT};
-use super::production_code::{is_test_statement, production_arms, visit_production_code};
 
 pub(super) fn function_order(index: &FunctionIndex<'_>, id: usize, span: SourceSpan) -> Order {
     let function = &index.functions[id];

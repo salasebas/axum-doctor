@@ -2,14 +2,14 @@ mod build_panics;
 mod path_conflicts;
 mod path_patterns;
 
-use semver::Version;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::diagnostic_pipeline::route_anchor;
-use crate::model::{
-    Category, Confidence, Diagnostic, PathRegistration, RegistrationTarget, Severity,
-};
+use semver::Version;
+use web_doctor_core::{Category, Confidence, Diagnostic, Severity};
+use web_doctor_engine::route_anchor;
+
 use crate::route_index::canonicalize_route;
+use crate::routes::{PathRegistration, RegistrationTarget};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
 use self::build_panics::check_router_build_panics;
@@ -22,6 +22,8 @@ use super::helpers::{
     RuleSpec,
 };
 use super::AXUM;
+
+pub(crate) const MISSING_AUTHENTICATION: &str = "AXD9001";
 
 pub(super) fn rules<'p>() -> Vec<RuleDefinition<'p>> {
     vec![
@@ -96,7 +98,7 @@ pub(super) fn rules<'p>() -> Vec<RuleDefinition<'p>> {
 pub(super) fn security_rules<'p>() -> Vec<RuleDefinition<'p>> {
     vec![handler_body_rule(
         RuleSpec {
-            id: "AXD9001",
+            id: MISSING_AUTHENTICATION,
             title: "Mutating routes without authentication",
             category: Category::Security,
             severity: Severity::Warn,
