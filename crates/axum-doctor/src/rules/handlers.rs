@@ -98,7 +98,7 @@ fn check_response_status(
     context: &RuleContext<'_, '_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    response_status::check(metadata, context.project)
+    response_status::check(metadata, context.project.analysis)
 }
 
 fn check_handlers(

@@ -209,7 +209,7 @@ impl Analyzer {
         &self.frameworks
     }
 
-    /// Calls `run` for each active framework with one context for the whole run.
+    /// Calls `run` for each active framework. They share the indexes of the run.
     pub(crate) fn run_frameworks<R>(
         &self,
         project: &Project,
@@ -217,11 +217,10 @@ impl Analyzer {
         settings: &RuleSettings<'_>,
         run: impl Fn(&'static dyn Framework, AnalysisContext<'_>) -> R,
     ) -> Vec<R> {
+        let frameworks = self.active_frameworks(&project.workspace);
         let indexes = Indexes::default();
-        let context = AnalysisContext::new(project, config, settings, &indexes);
-        self.active_frameworks(&project.workspace)
-            .into_iter()
-            .map(|framework| run(framework, context))
+        AnalysisContext::for_each(&frameworks, project, config, settings, &indexes)
+            .map(|context| run(context.framework(), context))
             .collect()
     }
 

@@ -82,6 +82,8 @@ pub fn check_http_clients<'a>(
 }
 
 /// Reports HTTP and mail calls made while a database transaction is open.
+///
+/// It looks at the packages that the framework [owns](AnalysisContext::owns).
 #[must_use]
 pub fn check_transactions(
     metadata: &RuleMetadata,
@@ -89,9 +91,7 @@ pub fn check_transactions(
 ) -> Vec<Diagnostic> {
     let remote_calls = RemoteCalls::find(context.functions());
     context
-        .project()
-        .source_index
-        .production_files()
+        .owned_files()
         .filter_map(SourceFile::parsed_source)
         .flat_map(|(file, syntax)| {
             remote_call_in_transaction::check(metadata, file, syntax, |call| {

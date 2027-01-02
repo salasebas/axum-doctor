@@ -1,41 +1,55 @@
 use std::sync::LazyLock;
 
 use syn::{Item, ItemFn, Meta};
-use web_doctor_core::rust_rules::HandlerRule;
-use web_doctor_engine::checks::handlers;
+use web_doctor_core::rust_rules::{remote_call_in_transaction, HandlerRule};
+use web_doctor_core::RuleMetadataSpec;
+use web_doctor_engine::checks::{handlers, response_status};
 use web_doctor_engine::model::SourceFile;
 use web_doctor_engine::resolution::{FunctionSymbolKey, Handlers};
 use web_doctor_engine::source_index::function_start;
 use web_doctor_engine::{Analysis, AnalysisContext, Framework, RuleExecutionMode, RuleMetadata};
 
 /// Serves functions marked with `#[route("/path")]` and rejects `todo!` in them.
+///
+/// It also reports unchecked responses and remote calls in transactions anywhere.
 pub struct AttributeFramework {
     name: &'static str,
     dependency: &'static str,
     attribute: &'static str,
-    rules: LazyLock<[RuleMetadata; 1]>,
+    rules: LazyLock<[RuleMetadata; 3]>,
 }
 
 pub static TINY: AttributeFramework = AttributeFramework {
     name: "Tiny",
     dependency: "tiny-web",
     attribute: "tiny_route",
-    rules: LazyLock::new(|| [placeholder_rule("TNY001")]),
+    rules: LazyLock::new(|| rules(["TNY001", "TNY002", "TNY003"])),
 };
 
 pub static MINI: AttributeFramework = AttributeFramework {
     name: "Mini",
     dependency: "mini-web",
     attribute: "mini_route",
-    rules: LazyLock::new(|| [placeholder_rule("MIN001")]),
+    rules: LazyLock::new(|| rules(["MIN001", "MIN002", "MIN003"])),
 };
 
-fn placeholder_rule(id: &'static str) -> RuleMetadata {
-    RuleMetadata::built_in(
-        HandlerRule::Placeholder.spec(id),
-        RuleExecutionMode::HandlerBody,
-        "https://example.org",
-    )
+fn rules([placeholder, status, transaction]: [&'static str; 3]) -> [RuleMetadata; 3] {
+    let rule =
+        |spec: RuleMetadataSpec, mode| RuleMetadata::built_in(spec, mode, "https://example.org");
+    [
+        rule(
+            HandlerRule::Placeholder.spec(placeholder),
+            RuleExecutionMode::HandlerBody,
+        ),
+        rule(
+            response_status::spec(status),
+            RuleExecutionMode::SourceFileScan,
+        ),
+        rule(
+            remote_call_in_transaction::spec(transaction),
+            RuleExecutionMode::SourceFileScan,
+        ),
+    ]
 }
 
 impl AttributeFramework {
@@ -89,21 +103,25 @@ impl Framework for AttributeFramework {
             .collect::<Vec<_>>();
         let routes = keys.len();
         let handlers = Handlers::from_iter(keys);
-        let diagnostics = self
-            .rules
-            .iter()
-            .filter(|rule| context.settings().is_enabled(rule.id))
-            .flat_map(|rule| {
-                handlers::check(
-                    rule,
-                    project,
-                    &handlers,
-                    HandlerRule::Placeholder,
-                    "This handler panics.",
-                    "Implement it.",
-                )
-            })
-            .collect();
+        let [placeholder, status, transaction] = &*self.rules;
+        let is_enabled = |rule: &RuleMetadata| context.settings().is_enabled(rule.id);
+        let mut diagnostics = Vec::new();
+        if is_enabled(placeholder) {
+            diagnostics.extend(handlers::check(
+                placeholder,
+                project,
+                &handlers,
+                HandlerRule::Placeholder,
+                "This handler panics.",
+                "Implement it.",
+            ));
+        }
+        if is_enabled(status) {
+            diagnostics.extend(response_status::check(status, context));
+        }
+        if is_enabled(transaction) {
+            diagnostics.extend(handlers::check_transactions(transaction, context));
+        }
         Analysis {
             diagnostics,
             routes,

@@ -20,12 +20,17 @@ impl Tool for TestDoctor {
     const PRUNE_COMMAND: &'static str = "cargo test-doctor baseline --prune";
 }
 
-/// A workspace whose lockfile resolves `tiny-web` 1.4.0 and `mini-web` 0.3.1.
+/// A workspace with a lockfile. Each package has its name, its dependencies and its source.
 struct Workspace {
     _directory: tempfile::TempDir,
     root: Utf8PathBuf,
 }
 
+const LOCKED: [(&str, &str); 3] = [
+    ("mini-web", "0.3.1"),
+    ("reqwest", "0.12.0"),
+    ("tiny-web", "1.4.0"),
+];
 const TINY_APP: (&str, &str, &str) = (
     "tiny-app",
     "tiny-web = '1'",
@@ -43,33 +48,28 @@ impl Workspace {
         let directory = tempfile::tempdir()?;
         let root = Utf8PathBuf::try_from(directory.path().canonicalize()?)?;
         let mut lock = String::from("version = 4\n");
-        for (name, dependency, source) in packages {
+        for (name, dependencies, source) in packages {
             fs::create_dir_all(root.join(name).join("src"))?;
             fs::write(root.join(name).join("src/main.rs"), source)?;
             fs::write(
                 root.join(name).join("Cargo.toml"),
-                format!("[package]\nname = '{name}'\nversion = '0.1.0'\nedition = '2021'\n[dependencies]\n{dependency}\n"),
+                format!("[package]\nname = '{name}'\nversion = '0.1.0'\nedition = '2021'\n[dependencies]\n{dependencies}\n"),
             )?;
-            let dependencies = dependency
-                .split_once(' ')
-                .map(|(name, _)| format!("dependencies = ['{name}']\n"))
-                .unwrap_or_default();
+            let names = dependencies
+                .lines()
+                .filter_map(|line| line.split(' ').next())
+                .collect::<Vec<_>>();
             lock.push_str(&format!(
-                "[[package]]\nname = '{name}'\nversion = '0.1.0'\n{dependencies}"
+                "[[package]]\nname = '{name}'\nversion = '0.1.0'\ndependencies = {names:?}\n"
             ));
-            if let Some((framework, _)) = dependency.split_once(' ') {
-                let version = if framework == "tiny-web" {
-                    "1.4.0"
-                } else {
-                    "0.3.1"
-                };
-                lock.push_str(&format!(
-                    "[[package]]\nname = '{framework}'\nversion = '{version}'\n\
-                     source = 'registry+https://github.com/rust-lang/crates.io-index'\n\
-                     checksum = '{}'\n",
-                    "0".repeat(64)
-                ));
-            }
+        }
+        for (name, version) in LOCKED {
+            lock.push_str(&format!(
+                "[[package]]\nname = '{name}'\nversion = '{version}'\n\
+                 source = 'registry+https://github.com/rust-lang/crates.io-index'\n\
+                 checksum = '{}'\n",
+                "0".repeat(64)
+            ));
         }
         fs::write(root.join("Cargo.lock"), lock)?;
         let members = packages.iter().map(|(name, ..)| *name).collect::<Vec<_>>();
@@ -146,6 +146,70 @@ fn two_frameworks_share_one_report_and_report_shared_rules_once() -> TestResult 
             "AXD4004 mini-app/src/main.rs:3",
             "TNY001 tiny-app/src/main.rs:2",
             "AXD4004 tiny-app/src/main.rs:4"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn checks_without_handlers_report_each_package_for_one_framework() -> TestResult {
+    let source = "async fn fetch() { let _ = reqwest::get(URL).await?.text().await?; }\n\
+        async fn save(pool: Pool) { let tx = pool.begin().await?; client.post(URL).send().await?; tx.commit().await?; }\n\
+        fn main() {}\n";
+    let workspace = Workspace::new(&[
+        (
+            "both",
+            "mini-web = '0.3'\nreqwest = '0.12'\ntiny-web = '1'",
+            source,
+        ),
+        ("helper", "reqwest = '0.12'", source),
+        ("mini-app", "mini-web = '0.3'\nreqwest = '0.12'", source),
+        ("tiny-app", "reqwest = '0.12'\ntiny-web = '1'", source),
+    ])?;
+    let options = CheckOptions {
+        workspace: true,
+        ..workspace.options()
+    };
+
+    let owners = |analyzer: Analyzer| -> TestResult<Vec<String>> {
+        let report = analyzer.check::<TestDoctor>(&options)?;
+        let mut owners = report
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.id.ends_with("02") || diagnostic.id.ends_with("03"))
+            .map(|diagnostic| {
+                let package = diagnostic.package.as_deref().unwrap_or_default();
+                format!("{package} {}", diagnostic.id)
+            })
+            .collect::<Vec<_>>();
+        owners.sort();
+        owners.dedup();
+        Ok(owners)
+    };
+    assert_eq!(
+        owners(Analyzer::new(&[&TINY, &MINI]))?,
+        [
+            "both TNY002",
+            "both TNY003",
+            "helper TNY002",
+            "helper TNY003",
+            "mini-app MIN002",
+            "mini-app MIN003",
+            "tiny-app TNY002",
+            "tiny-app TNY003",
+        ]
+    );
+    assert_eq!(
+        owners(Analyzer::new(&[&MINI]))?,
+        [
+            "both MIN002",
+            "both MIN003",
+            "helper MIN002",
+            "helper MIN003",
+            "mini-app MIN002",
+            "mini-app MIN003",
+            "tiny-app MIN002",
+            "tiny-app MIN003",
         ]
     );
     Ok(())
@@ -234,8 +298,8 @@ fn the_catalog_lists_every_rule_once_by_category() {
     assert_eq!(
         ids,
         [
-            "AXD0001", "AXD0003", "AXD0006", "AXD0008", "AXD0007", "AXD4004", "TNY001", "MIN001",
-            "AXD9002"
+            "AXD0001", "AXD0003", "AXD0006", "AXD0008", "AXD0007", "AXD4004", "TNY003", "MIN003",
+            "TNY002", "MIN002", "TNY001", "MIN001", "AXD9002"
         ]
     );
 }

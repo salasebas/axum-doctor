@@ -13,8 +13,9 @@ use web_doctor_core::rust_rules::TestCode;
 use web_doctor_core::{Category, Confidence, Diagnostic, RuleMetadataSpec, Severity, SourceSpan};
 
 use crate::catalog::RuleMetadata;
+use crate::context::AnalysisContext;
 use crate::identifiers::identifiers;
-use crate::model::{Project, SourceFile};
+use crate::model::SourceFile;
 use crate::source_index::ungrouped_expression;
 
 use self::body_reads::{reads_body, BodyReads, PayloadTypes};
@@ -34,12 +35,13 @@ pub const fn spec(id: &'static str) -> RuleMetadataSpec {
     }
 }
 
+/// Reports responses that the packages the framework [owns](AnalysisContext::owns) use unchecked.
 #[must_use]
-pub fn check(metadata: &RuleMetadata, project: &Project) -> Vec<Diagnostic> {
+pub fn check(metadata: &RuleMetadata, context: AnalysisContext<'_>) -> Vec<Diagnostic> {
+    let project = context.project();
     let mut payloads = BTreeMap::new();
-    project
-        .source_index
-        .production_files()
+    context
+        .owned_files()
         .filter(|file| {
             project
                 .workspace
