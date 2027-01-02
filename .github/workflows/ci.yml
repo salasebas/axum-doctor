@@ -157,6 +157,10 @@ jobs:
         with:
           tool: nextest
       - shell: bash
+        env:
+          # The tests create many small projects, which is slower on the system drive.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: cargo nextest run $PACKAGES --all-features --locked
 
   package:
