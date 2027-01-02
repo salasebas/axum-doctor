@@ -1,0 +1,7 @@
+App created at src/main.rs:22
+GET     /v1/users                        users                    presence=always custom_guard=none source=src/main.rs:5
+GET     /v2/orders                       orders                   presence=always custom_guard=none source=src/main.rs:10
+GET     /openapi.json                    service                  presence=always custom_guard=none source=src/main.rs:27
+GET     /docs/{_:.*}                     service                  presence=always custom_guard=none source=src/main.rs:27
+GET     /more.json                       service                  presence=always custom_guard=none source=src/main.rs:29
+GET     /more/{_:.*}                     service                  presence=always custom_guard=none source=src/main.rs:29

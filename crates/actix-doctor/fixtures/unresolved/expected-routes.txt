@@ -1,0 +1,20 @@
+Route coverage is partial for package `actix-unresolved`.
+App created at src/main.rs:71
+GET     /first                           ok                       presence=always custom_guard=none source=src/main.rs:72
+GET     /nested/recursive                ok                       presence=always custom_guard=none source=src/main.rs:46
+GET     /last                            ok                       presence=always custom_guard=none source=src/main.rs:86
+UNRESOLVED Parameter                        extra()                  in=- source=src/main.rs:73
+UNRESOLVED OutsideWorkspace                 ResourceFiles::new("/assets", assets()) in=- source=src/main.rs:74
+UNRESOLVED UnknownMethod                    module.configure(cfg)    in=- source=src/main.rs:77
+UNRESOLVED Macro                            from_macro               in=- source=src/main.rs:80
+UNRESOLVED CustomService                    Custom                   in=- source=src/main.rs:81
+UNRESOLVED Recursion                        recursive(cfg)           in=/nested source=src/main.rs:47
+UNRESOLVED SeveralFunctions                 both::routes()           in=- source=src/main.rs:83
+UNRESOLVED Value                            table()[0]               in=- source=src/main.rs:84
+UNRESOLVED Value                            table()[1]               in=/resource source=src/main.rs:85
+Registered by `Users::configure` at src/main.rs:28, which no app in the scan reaches
+GET     /users                           ok                       presence=always custom_guard=none source=src/main.rs:29
+Registered by `Orders::configure` at src/main.rs:34, which no app in the scan reaches
+GET     /orders                          ok                       presence=always custom_guard=none source=src/main.rs:35
+Registered by `north::routes` at src/main.rs:51, which no app in the scan reaches
+Registered by `south::routes` at src/main.rs:57, which no app in the scan reaches

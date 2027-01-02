@@ -1,0 +1,21 @@
+version = 4
+
+[[package]]
+name = "actix-unresolved"
+version = "0.1.0"
+dependencies = [
+ "actix-web",
+ "actix-web-static-files",
+]
+
+[[package]]
+name = "actix-web"
+version = "4.25.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[[package]]
+name = "actix-web-static-files"
+version = "4.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000000"

@@ -1,0 +1,14 @@
+version = 4
+
+[[package]]
+name = "actix-macros-app"
+version = "0.1.0"
+dependencies = [
+ "actix-web",
+]
+
+[[package]]
+name = "actix-web"
+version = "4.25.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0000000000000000000000000000000000000000000000000000000000000000"

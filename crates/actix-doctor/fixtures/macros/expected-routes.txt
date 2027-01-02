@@ -1,0 +1,13 @@
+App created at src/main.rs:76
+GET     /users/{id}                      user                     presence=always custom_guard=none source=src/main.rs:3
+DELETE  /users/{id}                      remove                   presence=always custom_guard=none source=src/main.rs:8
+POST    /users                           add                      presence=always custom_guard=custom source=src/main.rs:13
+GET     /api/files                       files                    presence=always custom_guard=none source=src/main.rs:18
+HEAD    /api/files                       files                    presence=always custom_guard=none source=src/main.rs:18
+GET     /api/status                      status                   presence=always custom_guard=none source=src/main.rs:24
+HEAD    /api/status                      status                   presence=always custom_guard=none source=src/main.rs:25
+GET     /api/health                      status                   presence=always custom_guard=none source=src/main.rs:26
+GET     /shop/cart                       shop::cart               presence=always custom_guard=none source=src/main.rs:35
+GET     /unprefixed                      shop::unprefixed         presence=always custom_guard=none source=src/main.rs:40
+GET     /nested                          shop::nested::nested     presence=always custom_guard=none source=src/main.rs:48
+DELETE  /scoped/same-name                same_name::delete        presence=always custom_guard=none source=src/main.rs:58
