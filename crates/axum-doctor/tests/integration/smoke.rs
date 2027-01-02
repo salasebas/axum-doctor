@@ -1,11 +1,12 @@
 use std::collections::BTreeSet;
 use std::fs;
+#[cfg(feature = "unstable-api")]
 use std::path::Path;
 
 use assert_cmd::cargo::CommandCargoExt;
 #[cfg(feature = "unstable-api")]
 use axum_doctor::unstable::{
-    build_project_snapshot, render_report, HttpMethod, ModuleKind, ProjectSnapshot, RouteInfo,
+    build_project_snapshot, HttpMethod, ModuleKind, ProjectSnapshot, RouteInfo,
     UnresolvedRouteReferenceKind,
 };
 use axum_doctor::{
@@ -19,9 +20,6 @@ use crate::support::fixture::copy_fixture;
 #[cfg(feature = "unstable-api")]
 use crate::support::{cargo_env::set_cargo_env, stubs::stub_dependencies};
 
-#[cfg(feature = "unstable-api")]
-const HARD_CODED_SECRET_SENTINEL: &str = "AXUM_DOCTOR_TEST_SENTINEL_DO_NOT_USE";
-
 #[test]
 fn exposes_package_version() {
     assert_eq!(version(), env!("CARGO_PKG_VERSION"));
@@ -34,14 +32,14 @@ fn config_supports_rule_shortcuts() -> Result<(), Box<dyn std::error::Error>> {
 version = 1
 
 [rules]
-AXD3005 = "off"
+AXD3006 = "off"
 "#,
     )?;
 
     let rule = config
         .rules
-        .get("AXD3005")
-        .ok_or("AXD3005 rule override missing")?;
+        .get("AXD3006")
+        .ok_or("AXD3006 rule override missing")?;
     assert_eq!(rule.severity, Some(RuleSeverity::Off));
     assert_eq!(rule.enabled, Some(false));
     Ok(())
@@ -231,7 +229,6 @@ fn cli_json_reports_axum_findings() -> Result<(), Box<dyn std::error::Error>> {
 fn introduced_only_cli_reports_fingerprints_missing_from_base_report(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("minimal_ok")?;
-    enable_permissive_cors_rule(fixture.path())?;
     let manifest = fixture.path().join("Cargo.toml");
     let base_report = fixture.path().join("base-report.json");
 
@@ -257,7 +254,7 @@ fn introduced_only_cli_reports_fingerprints_missing_from_base_report(
         )
         .replace(
             ".fallback(not_found);",
-            ".fallback(not_found)\n        .layer(CorsLayer::permissive());",
+            ".route(\"/items\", axum::routing::post(ready))\n        .fallback(not_found)\n        .layer(CorsLayer::permissive().allow_credentials(true));",
         );
     fs::write(&source, text)?;
 
@@ -283,7 +280,7 @@ fn introduced_only_cli_reports_fingerprints_missing_from_base_report(
         value["diff"]["introduced_diagnostic_count"].as_u64(),
         Some(1)
     );
-    assert_json_diagnostic_id(&value, "AXD3005")?;
+    assert_json_diagnostic_id(&value, "AXD3006")?;
     Ok(())
 }
 
@@ -449,7 +446,7 @@ fn fail_on_env_survives_ci_profile_default() -> Result<(), Box<dyn std::error::E
 
 #[test]
 fn max_warnings_zero_fails_on_one_warning() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("permissive_cors")?;
+    let fixture = copy_fixture("cors_wildcard_credentials")?;
     let manifest = fixture.path().join("Cargo.toml");
     fs::write(
         fixture.path().join("axum-doctor.toml"),
@@ -473,7 +470,7 @@ fn max_warnings_zero_fails_on_one_warning() -> Result<(), Box<dyn std::error::Er
 
 #[test]
 fn max_warnings_exact_count_passes() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("permissive_cors")?;
+    let fixture = copy_fixture("cors_wildcard_credentials")?;
     let manifest = fixture.path().join("Cargo.toml");
     fs::write(
         fixture.path().join("axum-doctor.toml"),
@@ -528,7 +525,7 @@ fn fail_on_cli_overrides_env_and_allows_findings() -> Result<(), Box<dyn std::er
 
 #[test]
 fn max_warnings_cli_overrides_config_budget() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("permissive_cors")?;
+    let fixture = copy_fixture("cors_wildcard_credentials")?;
     let manifest = fixture.path().join("Cargo.toml");
     fs::write(
         fixture.path().join("axum-doctor.toml"),
@@ -553,7 +550,7 @@ fn max_warnings_cli_overrides_config_budget() -> Result<(), Box<dyn std::error::
 
 #[test]
 fn include_low_confidence_cli_changes_exit_code() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("permissive_cors")?;
+    let fixture = copy_fixture("cors_wildcard_credentials")?;
     let manifest = fixture.path().join("Cargo.toml");
     fs::write(
         fixture.path().join("axum-doctor.toml"),
@@ -593,7 +590,7 @@ fn include_low_confidence_cli_changes_exit_code() -> Result<(), Box<dyn std::err
 
 #[test]
 fn show_suppressions_cli_surfaces_hidden_diagnostics() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture_enabling("suppressed_hardcoded_secret", "AXD7003")?;
+    let fixture = copy_fixture("suppressed_debug_macro")?;
     let manifest = fixture.path().join("Cargo.toml");
 
     let hidden = std::process::Command::cargo_bin("cargo-axum-doctor")?
@@ -602,6 +599,7 @@ fn show_suppressions_cli_surfaces_hidden_diagnostics() -> Result<(), Box<dyn std
         .arg(&manifest)
         .arg("--format")
         .arg("json")
+        .args(["--fail-on", "warn"])
         .output()?;
     assert!(
         hidden.status.success(),
@@ -621,18 +619,18 @@ fn show_suppressions_cli_surfaces_hidden_diagnostics() -> Result<(), Box<dyn std
         .arg(&manifest)
         .arg("--format")
         .arg("json")
-        .arg("--show-suppressions")
+        .args(["--show-suppressions", "--fail-on", "warn"])
         .output()?;
     assert_eq!(shown.status.code(), Some(1));
     let shown_value = parse_json_stdout(shown)?;
     assert_eq!(shown_value["summary"]["suppressed"].as_u64(), Some(1));
-    assert_json_diagnostic_id(&shown_value, "AXD7003")?;
+    assert_json_diagnostic_id(&shown_value, "AXD4004")?;
     Ok(())
 }
 
 #[test]
 fn github_annotations_are_side_channel() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("permissive_cors")?;
+    let fixture = copy_fixture("cors_wildcard_credentials")?;
     let manifest = fixture.path().join("Cargo.toml");
     fs::write(
         fixture.path().join("axum-doctor.toml"),
@@ -654,10 +652,10 @@ fn github_annotations_are_side_channel() -> Result<(), Box<dyn std::error::Error
     );
     let stdout = String::from_utf8(output.stdout)?;
     let value: serde_json::Value = serde_json::from_str(&stdout)?;
-    assert_json_diagnostic_id(&value, "AXD3005")?;
+    assert_json_diagnostic_id(&value, "AXD3006")?;
     let stderr = String::from_utf8(output.stderr)?;
     assert!(stderr.contains("::warning "));
-    assert!(stderr.contains("AXD3005"));
+    assert!(stderr.contains("AXD3006"));
     Ok(())
 }
 
@@ -760,7 +758,7 @@ fn inspect_public_api_lists_facade_symbols() -> Result<(), Box<dyn std::error::E
 
 #[test]
 fn inspect_config_prints_effective_config() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("permissive_cors")?;
+    let fixture = copy_fixture("cors_wildcard_credentials")?;
     let manifest = fixture.path().join("Cargo.toml");
     let config = fixture.path().join("axum-doctor.toml");
     fs::write(
@@ -778,7 +776,7 @@ exclude = ["target/**", "generated/**"]
 enabled = true
 file = "config/baseline.json"
 
-[rules.AXD3005]
+[rules.AXD3006]
 enabled = false
 severity = "off"
 confidence = "low"
@@ -812,7 +810,7 @@ confidence = "low"
         "baseline.file: {}",
         fixture.path().join("config/baseline.json").display()
     )));
-    assert!(stdout.contains("AXD3005: enabled=false severity=off confidence=low"));
+    assert!(stdout.contains("AXD3006: enabled=false severity=off confidence=low"));
     Ok(())
 }
 
@@ -849,14 +847,14 @@ fn rules_sarif_outputs_rule_catalog() -> Result<(), Box<dyn std::error::Error>> 
         let id = rule["id"].as_str().ok_or("rule id should be a string")?;
         assert!(ids.insert(id), "duplicate SARIF rule id {id}");
     }
-    assert!(ids.contains("AXD3005"));
+    assert!(ids.contains("AXD3006"));
     let cors_rule = rules
         .iter()
-        .find(|rule| rule["id"].as_str() == Some("AXD3005"))
-        .ok_or("AXD3005 SARIF rule missing")?;
+        .find(|rule| rule["id"].as_str() == Some("AXD3006"))
+        .ok_or("AXD3006 SARIF rule missing")?;
     assert_eq!(
         cors_rule["helpUri"].as_str(),
-        Some("https://github.com/salasebas/web-doctor/blob/main/crates/axum-doctor/docs/rules/AXD3005.md")
+        Some("https://github.com/salasebas/web-doctor/blob/main/crates/axum-doctor/docs/rules/AXD3006.md")
     );
     Ok(())
 }
@@ -1214,7 +1212,6 @@ fn scanner_reads_symlink_targets_inside_workspace() -> Result<(), Box<dyn std::e
 fn editor_check_uses_overlays_and_reports_editor_json_mode(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = copy_fixture("minimal_ok")?;
-    enable_permissive_cors_rule(fixture.path())?;
     let manifest = path(fixture.path().join("Cargo.toml"))?;
     let source = fs::read_to_string(fixture.path().join("src/main.rs"))?;
     let overlaid_source = source
@@ -1224,7 +1221,7 @@ fn editor_check_uses_overlays_and_reports_editor_json_mode(
         )
         .replace(
             ".fallback(not_found);",
-            ".fallback(not_found)\n        .layer(CorsLayer::permissive());",
+            ".route(\"/items\", axum::routing::post(ready))\n        .fallback(not_found)\n        .layer(CorsLayer::permissive().allow_credentials(true));",
         );
 
     let report = run_editor_check(
@@ -1247,7 +1244,7 @@ fn editor_check_uses_overlays_and_reports_editor_json_mode(
     assert!(report
         .diagnostics
         .iter()
-        .any(|diagnostic| diagnostic.id == "AXD3005"));
+        .any(|diagnostic| diagnostic.id == "AXD3006"));
     Ok(())
 }
 
@@ -1421,7 +1418,7 @@ fn config_relative_baseline_resolves_from_subdirectory() -> Result<(), Box<dyn s
         .as_array()
         .ok_or("diagnostics should be an array")?;
     assert!(!diagnostics.iter().any(|diagnostic| {
-        diagnostic.get("id").and_then(serde_json::Value::as_str) == Some("AXD7003")
+        diagnostic.get("id").and_then(serde_json::Value::as_str) == Some("AXD4004")
     }));
     assert_eq!(value["summary"]["baseline_ignored"].as_u64(), Some(1));
     Ok(())
@@ -1430,7 +1427,7 @@ fn config_relative_baseline_resolves_from_subdirectory() -> Result<(), Box<dyn s
 #[test]
 fn cli_baseline_override_is_workspace_relative_from_subdirectory(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture_enabling("config_relative_baseline", "AXD7003")?;
+    let fixture = copy_fixture("config_relative_baseline")?;
     let nested = fixture.path().join("nested");
     fs::create_dir(&nested)?;
 
@@ -1493,7 +1490,7 @@ fn baseline_write_ignores_enabled_config_baseline() -> Result<(), Box<dyn std::e
 
 #[test]
 fn stale_baseline_items_are_counted() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture_enabling("config_relative_baseline", "AXD7003")?;
+    let fixture = copy_fixture("config_relative_baseline")?;
     let current_baseline = fixture.path().join("config/baselines/current.json");
     let current_value: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&current_baseline)?)?;
@@ -1512,7 +1509,7 @@ fn stale_baseline_items_are_counted() -> Result<(), Box<dyn std::error::Error>> 
             "items": [
                 {
                     "fingerprint": fingerprint,
-                    "rule_id": "AXD7003",
+                    "rule_id": "AXD4004",
                     "reason": "current finding"
                 },
                 {
@@ -1537,7 +1534,7 @@ fn stale_baseline_items_are_counted() -> Result<(), Box<dyn std::error::Error>> 
     assert!(!report
         .diagnostics
         .iter()
-        .any(|diagnostic| diagnostic.id == "AXD7003"));
+        .any(|diagnostic| diagnostic.id == "AXD4004"));
 
     let value = serde_json::to_value(JsonReport::from(&report))?;
     assert_eq!(value["summary"]["baseline_stale"].as_u64(), Some(1));
@@ -1547,7 +1544,7 @@ fn stale_baseline_items_are_counted() -> Result<(), Box<dyn std::error::Error>> 
 #[test]
 fn baseline_check_exits_zero_for_fresh_baseline_with_current_findings(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture_enabling("config_relative_baseline", "AXD7003")?;
+    let fixture = copy_fixture("config_relative_baseline")?;
 
     let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
         .current_dir(fixture.path())
@@ -1571,7 +1568,7 @@ fn baseline_check_exits_zero_for_fresh_baseline_with_current_findings(
 
 #[test]
 fn baseline_check_exits_one_for_stale_entries() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture_enabling("config_relative_baseline", "AXD7003")?;
+    let fixture = copy_fixture("config_relative_baseline")?;
     let stale_baseline = fixture.path().join("stale-baseline.json");
     fs::write(
         &stale_baseline,
@@ -1608,7 +1605,7 @@ fn baseline_check_exits_one_for_stale_entries() -> Result<(), Box<dyn std::error
 #[test]
 fn baseline_prune_removes_stale_entries_and_preserves_reasons(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture_enabling("config_relative_baseline", "AXD7003")?;
+    let fixture = copy_fixture("config_relative_baseline")?;
     let current_baseline = fixture.path().join("config/baselines/current.json");
     let current_value: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&current_baseline)?)?;
@@ -1627,7 +1624,7 @@ fn baseline_prune_removes_stale_entries_and_preserves_reasons(
             "items": [
                 {
                     "fingerprint": fingerprint,
-                    "rule_id": "AXD7003",
+                    "rule_id": "AXD4004",
                     "reason": "keep me"
                 },
                 {
@@ -1673,8 +1670,7 @@ fn baseline_prune_removes_stale_entries_and_preserves_reasons(
 #[test]
 fn baseline_matches_after_line_movement_with_symbol_anchor(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("permissive_cors")?;
-    enable_permissive_cors_rule(fixture.path())?;
+    let fixture = copy_fixture("cors_wildcard_credentials")?;
     let manifest = path(fixture.path().join("Cargo.toml"))?;
 
     let initial_report = run_check(&ScanOptions {
@@ -1686,9 +1682,9 @@ fn baseline_matches_after_line_movement_with_symbol_anchor(
     let fingerprint = initial_report
         .diagnostics
         .iter()
-        .find(|diagnostic| diagnostic.id == "AXD3005")
+        .find(|diagnostic| diagnostic.id == "AXD3006")
         .map(|diagnostic| diagnostic.fingerprint.clone())
-        .ok_or("AXD3005 diagnostic missing before baseline write")?;
+        .ok_or("AXD3006 diagnostic missing before baseline write")?;
     assert!(fingerprint.contains("symbol-app"));
 
     let source_path = fixture.path().join("src/main.rs");
@@ -1705,7 +1701,7 @@ fn baseline_matches_after_line_movement_with_symbol_anchor(
             "items": [
                 {
                     "fingerprint": fingerprint,
-                    "rule_id": "AXD3005",
+                    "rule_id": "AXD3006",
                     "reason": "test baseline"
                 }
             ]
@@ -1723,21 +1719,21 @@ fn baseline_matches_after_line_movement_with_symbol_anchor(
     assert!(!report
         .diagnostics
         .iter()
-        .any(|diagnostic| diagnostic.id == "AXD3005"));
+        .any(|diagnostic| diagnostic.id == "AXD3006"));
     assert_eq!(report.summary.baseline_ignored, 1);
     Ok(())
 }
 
 #[test]
 fn pipeline_applies_severity_overrides() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("permissive_cors")?;
+    let fixture = copy_fixture("cors_wildcard_credentials")?;
     let config = fixture.path().join("axum-doctor.toml");
     fs::write(
         &config,
         r#"version = 1
 
 [rules]
-AXD3005 = "warn"
+AXD3006 = "warn"
 "#,
     )?;
 
@@ -1751,8 +1747,8 @@ AXD3005 = "warn"
     let diagnostic = report
         .diagnostics
         .iter()
-        .find(|diagnostic| diagnostic.id == "AXD3005")
-        .ok_or("AXD3005 diagnostic missing with severity override")?;
+        .find(|diagnostic| diagnostic.id == "AXD3006")
+        .ok_or("AXD3006 diagnostic missing with severity override")?;
 
     assert_eq!(diagnostic.severity, axum_doctor::Severity::Warn);
     Ok(())
@@ -1760,13 +1756,13 @@ AXD3005 = "warn"
 
 #[test]
 fn pipeline_filters_low_confidence_unless_included() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture("permissive_cors")?;
+    let fixture = copy_fixture("cors_wildcard_credentials")?;
     let config = fixture.path().join("axum-doctor.toml");
     fs::write(
         &config,
         r#"version = 1
 
-[rules.AXD3005]
+[rules.AXD3006]
 confidence = "low"
 "#,
     )?;
@@ -1781,14 +1777,14 @@ confidence = "low"
     assert!(!report
         .diagnostics
         .iter()
-        .any(|diagnostic| diagnostic.id == "AXD3005"));
+        .any(|diagnostic| diagnostic.id == "AXD3006"));
 
     fs::write(
         &config,
         r#"version = 1
 include_low_confidence = true
 
-[rules.AXD3005]
+[rules.AXD3006]
 confidence = "low"
 "#,
     )?;
@@ -1802,8 +1798,8 @@ confidence = "low"
     let diagnostic = report
         .diagnostics
         .iter()
-        .find(|diagnostic| diagnostic.id == "AXD3005")
-        .ok_or("AXD3005 diagnostic missing when low confidence included")?;
+        .find(|diagnostic| diagnostic.id == "AXD3006")
+        .ok_or("AXD3006 diagnostic missing when low confidence included")?;
 
     assert_eq!(diagnostic.confidence, Confidence::Low);
     Ok(())
@@ -1840,51 +1836,6 @@ file = "baselines/missing.json"
     assert!(message.contains("baseline `"));
     assert!(message.contains("baselines/missing.json"));
     assert!(message.contains("does not exist"));
-    Ok(())
-}
-
-#[test]
-#[cfg(feature = "unstable-api")]
-fn hardcoded_secret_literal_is_not_rendered() -> Result<(), Box<dyn std::error::Error>> {
-    let fixture = copy_fixture_enabling("hardcoded_secret", "AXD7003")?;
-    let report = run_check(&ScanOptions {
-        manifest_path: Some(path(fixture.path().join("Cargo.toml"))?),
-        format: Some(OutputFormat::Json),
-        profile: Some(Profile::Prod),
-        ..ScanOptions::default()
-    })?;
-
-    let secret_diagnostic = report
-        .diagnostics
-        .iter()
-        .find(|diagnostic| diagnostic.id == "AXD7003")
-        .ok_or("AXD7003 diagnostic missing from hardcoded_secret fixture")?;
-
-    assert!(secret_diagnostic.evidence.iter().any(|evidence| {
-        evidence.kind == "rule" && evidence.value == "AXD7003 hardcoded secret-like value"
-    }));
-    assert!(secret_diagnostic
-        .evidence
-        .iter()
-        .any(|evidence| { evidence.kind == "identifier" && evidence.value == "JWT_SECRET" }));
-    assert!(secret_diagnostic.evidence.iter().any(|evidence| {
-        evidence.kind == "value_class" && evidence.value == "credential-shaped string"
-    }));
-
-    for diagnostic in &report.diagnostics {
-        for evidence in &diagnostic.evidence {
-            assert!(!evidence.value.contains(HARD_CODED_SECRET_SENTINEL));
-        }
-    }
-
-    for format in [OutputFormat::Human, OutputFormat::Json, OutputFormat::Sarif] {
-        let rendered = render_report(&report, format)?;
-        assert!(
-            !rendered.contains(HARD_CODED_SECRET_SENTINEL),
-            "{format:?} output contained the secret sentinel"
-        );
-    }
-
     Ok(())
 }
 
@@ -2028,13 +1979,7 @@ max_warnings = {max_warnings}
 format = "json"
 
 [rules]
-AXD2001 = "off"
-AXD2007 = "off"
-AXD3001 = "off"
-AXD3002 = "off"
-AXD3003 = "off"
-AXD3004 = "off"
-AXD3005 = "warn"
+AXD3006 = "warn"
 "#
     )
 }
@@ -2048,24 +1993,11 @@ fail_on = "warn"
 format = "json"
 
 [rules]
-AXD2001 = "off"
-AXD2007 = "off"
-AXD3001 = "off"
-AXD3002 = "off"
-AXD3003 = "off"
-AXD3004 = "off"
 
-[rules.AXD3005]
+[rules.AXD3006]
 severity = "warn"
 confidence = "low"
 "#
-}
-
-fn enable_permissive_cors_rule(root: &Path) -> std::io::Result<()> {
-    fs::write(
-        root.join("axum-doctor.toml"),
-        "[rules]\nAXD3005 = 'error'\n",
-    )
 }
 
 fn copy_fixture_enabling(

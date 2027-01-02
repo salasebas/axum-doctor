@@ -15,10 +15,9 @@ use crate::support::lockfile::lock_dependencies;
 use crate::support::stubs::stub_dependencies;
 
 const EXPECTATIONS_FILE: &str = "expected-diagnostics.json";
-const OFF_BY_DEFAULT: [&str; 18] = [
-    "AXD1003", "AXD2001", "AXD2006", "AXD2007", "AXD2010", "AXD3001", "AXD3002", "AXD3003",
-    "AXD3004", "AXD3005", "AXD4003", "AXD6001", "AXD6002", "AXD7002", "AXD7003", "AXD8002",
-    "AXD9001", "AXD11003",
+const OFF_BY_DEFAULT: [&str; 12] = [
+    "AXD1005", "AXD2006", "AXD3007", "AXD3009", "AXD3010", "AXD5004", "AXD6001", "AXD6003",
+    "AXD8002", "AXD9001", "AXD9002", "AXD11004",
 ];
 
 #[test]
@@ -235,16 +234,16 @@ fn services_count_once_per_layer() -> Result<(), Box<dyn std::error::Error>> {
     for router in index.routers.iter().filter(|r| !r.route_layers.is_empty()) {
         assert!(router.routes.is_empty());
         for layer in &router.route_layers {
-            route_layers.push((layer.routes_before, layer.routes_after));
+            route_layers.push(layer.routes_before);
         }
         for layer in &router.router_layers {
-            router_layers.push((layer.routes_before, layer.routes_after));
+            router_layers.push(layer.routes_before);
         }
     }
     route_layers.sort_unstable();
     router_layers.sort_unstable();
-    assert_eq!(route_layers, [(0, 0), (1, 1), (2, 0)]);
-    assert_eq!(router_layers, [(1, 1), (2, 0), (2, 0)]);
+    assert_eq!(route_layers, [0, 1, 2]);
+    assert_eq!(router_layers, [1, 2, 2]);
     Ok(())
 }
 
@@ -305,6 +304,7 @@ fn router_ext_counts_registrations_across_layers() -> Result<(), Box<dyn std::er
                 .route_with_tsr(path(), get(show))
                 .route_layer(fourth())
                 .route_service_with_tsr(files(), svc)
+                .route_layer(fifth())
         }"#,
     )?;
     stub_dependencies(temp.path())?;
@@ -321,11 +321,11 @@ fn router_ext_counts_registrations_across_layers() -> Result<(), Box<dyn std::er
     let counts = app
         .route_layers
         .iter()
-        .map(|l| (l.routes_before, l.routes_after))
+        .map(|l| l.routes_before)
         .collect::<Vec<_>>();
-    assert_eq!(counts, [(0, 15), (9, 6), (13, 2)]);
+    assert_eq!(counts, [0, 9, 13, 15]);
     let layer = &app.router_layers[0];
-    assert_eq!((layer.routes_before, layer.routes_after), (11, 4));
+    assert_eq!(layer.routes_before, 11);
     assert_eq!(index.routes.len(), 1);
     let references = app
         .unresolved_references
@@ -561,8 +561,14 @@ fn endpoint_checks_use_each_packages_route_coverage() -> Result<(), Box<dyn std:
             package.join("Cargo.toml"),
             format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n[dependencies]\naxum = \"0.8\"\n"),
         )?;
-        fs::write(package.join("src/lib.rs"), source)?;
+        let main = if source.contains("fn app()") {
+            "async fn main() { axum::serve(listener, app()).await; }"
+        } else {
+            ""
+        };
+        fs::write(package.join("src/main.rs"), format!("{source}{main}"))?;
     }
+    fs::write(root.join("Dockerfile"), "RUN cargo build --release\n")?;
 
     lock_dependencies(temp.path())?;
     support::enable_rules(temp.path(), &OFF_BY_DEFAULT)?;
@@ -581,43 +587,7 @@ fn endpoint_checks_use_each_packages_route_coverage() -> Result<(), Box<dyn std:
             .collect::<Vec<_>>()
     };
     assert_eq!(packages("AXD2006"), [Some("complete")]);
-    assert_eq!(packages("AXD2007"), [Some("complete")]);
-    assert_eq!(packages("AXD2010"), [Some("partial")]);
     assert_eq!(packages("AXD2011"), [Some("empty")]);
-    Ok(())
-}
-
-#[test]
-fn dbg_severity_is_independent_from_server_prints() -> Result<(), Box<dyn std::error::Error>> {
-    let temp = copy_fixture("print_contexts")?;
-    let exit_code = |profile: &str,
-                     prints: &str,
-                     dbg: &str|
-     -> Result<_, Box<dyn std::error::Error>> {
-        fs::write(
-                temp.path().join("axum-doctor.toml"),
-                format!("version = 1\n[rules]\nAXD0003 = \"off\"\nAXD1003 = \"off\"\nAXD4003 = \"{prints}\"\nAXD4004 = \"{dbg}\"\n"),
-            )?;
-        let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
-            .current_dir(temp.path())
-            .args(["check", "--profile", profile])
-            .output()?;
-        Ok(output.status.code())
-    };
-    for (profile, prints, dbg, expected) in [
-        ("ci", "info", "warn", 1),
-        ("ci", "off", "warn", 1),
-        ("ci", "info", "off", 0),
-        ("ci", "warn", "off", 1),
-        ("prod", "info", "warn", 0),
-        ("prod", "info", "error", 1),
-    ] {
-        assert_eq!(
-            exit_code(profile, prints, dbg)?,
-            Some(expected),
-            "{profile}: AXD4003={prints}, AXD4004={dbg}"
-        );
-    }
     Ok(())
 }
 
@@ -657,34 +627,6 @@ fn verbose_scan_lists_only_selected_packages() -> Result<(), Box<dyn std::error:
             args.is_empty(),
             "{stdout}"
         );
-    }
-    Ok(())
-}
-
-#[test]
-fn retired_ids_are_explainable_but_never_reused() -> Result<(), Box<dyn std::error::Error>> {
-    let catalog = built_in_rules()?;
-    for id in [
-        "AXD0002", "AXD0005", "AXD1001", "AXD1004", "AXD4001", "AXD11002", "AXD12001",
-    ] {
-        assert!(!catalog.iter().any(|rule| rule.id == id), "{id}");
-        let output = std::process::Command::cargo_bin("cargo-axum-doctor")?
-            .args(["explain", id])
-            .output()?;
-        assert!(output.status.success(), "{output:?}");
-        let explanation = String::from_utf8(output.stdout)?;
-        assert!(
-            explanation.contains(id) && explanation.contains("Retired"),
-            "{explanation}"
-        );
-        let json = std::process::Command::cargo_bin("cargo-axum-doctor")?
-            .args(["explain", id, "--format", "json"])
-            .output()?;
-        assert!(json.status.success(), "{json:?}");
-        let entry: serde_json::Value = serde_json::from_slice(&json.stdout)?;
-        assert_eq!(entry["id"], id);
-        assert_eq!(entry["retired"], true);
-        assert_eq!(entry["explanation"], explanation);
     }
     Ok(())
 }

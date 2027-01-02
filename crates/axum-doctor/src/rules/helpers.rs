@@ -1,7 +1,9 @@
+use camino::Utf8Path;
 use proc_macro2::Span;
 
 use crate::model::{
     Diagnostic, DiagnosticBuilder, PackageInfo, ProjectSnapshot, SourceFile, SourceRange,
+    SourceSpan,
 };
 use crate::rule::{
     built_in_metadata, RuleCheck, RuleContext, RuleDefinition, RuleExecutionMode, RuleMetadata,
@@ -9,32 +11,37 @@ use crate::rule::{
 };
 
 pub(super) type RuleSpec = RuleMetadataSpec;
+pub(super) type Location<'a> = (&'a Utf8Path, usize, usize);
 
-pub(super) fn workspace_rule(spec: RuleSpec, check: RuleCheck) -> RuleDefinition {
+pub(super) fn location(span: &SourceSpan) -> Location<'_> {
+    (&span.file, span.line, span.column)
+}
+
+pub(super) fn workspace_rule(spec: RuleSpec, check: RuleCheck<'_>) -> RuleDefinition<'_> {
     rule(spec, RuleExecutionMode::Workspace, check)
 }
 
-pub(super) fn workspace_file_scan_rule(spec: RuleSpec, check: RuleCheck) -> RuleDefinition {
-    rule(spec, RuleExecutionMode::WorkspaceFileScan, check)
-}
-
-pub(super) fn source_file_scan_rule(spec: RuleSpec, check: RuleCheck) -> RuleDefinition {
+pub(super) fn source_file_scan_rule(spec: RuleSpec, check: RuleCheck<'_>) -> RuleDefinition<'_> {
     rule(spec, RuleExecutionMode::SourceFileScan, check)
 }
 
-pub(super) fn route_index_rule(spec: RuleSpec, check: RuleCheck) -> RuleDefinition {
+pub(super) fn route_index_rule(spec: RuleSpec, check: RuleCheck<'_>) -> RuleDefinition<'_> {
     rule(spec, RuleExecutionMode::RouteIndex, check)
 }
 
-pub(super) fn route_tree_rule(spec: RuleSpec, check: RuleCheck) -> RuleDefinition {
+pub(super) fn route_tree_rule(spec: RuleSpec, check: RuleCheck<'_>) -> RuleDefinition<'_> {
     rule(spec, RuleExecutionMode::RouteTree, check)
 }
 
-pub(super) fn handler_body_rule(spec: RuleSpec, check: RuleCheck) -> RuleDefinition {
+pub(super) fn handler_body_rule(spec: RuleSpec, check: RuleCheck<'_>) -> RuleDefinition<'_> {
     rule(spec, RuleExecutionMode::HandlerBody, check)
 }
 
-fn rule(spec: RuleSpec, execution_mode: RuleExecutionMode, check: RuleCheck) -> RuleDefinition {
+fn rule(
+    spec: RuleSpec,
+    execution_mode: RuleExecutionMode,
+    check: RuleCheck<'_>,
+) -> RuleDefinition<'_> {
     RuleDefinition::new(built_in_metadata(spec, execution_mode), check)
 }
 
@@ -59,45 +66,22 @@ pub(super) fn package<'a>(project: &'a ProjectSnapshot, name: &str) -> Option<&'
         .find(|package| package.name == name)
 }
 
-pub(super) fn route_count(context: &RuleContext<'_>, package: &str) -> usize {
-    context.project.route_index.package_routes(package).count()
+pub(super) fn source_contains(context: &RuleContext<'_, '_>, package: &str, needle: &str) -> bool {
+    context
+        .project
+        .source_index
+        .contains_any(package, &[needle])
 }
 
-pub(super) fn source_contains(context: &RuleContext<'_>, package: &str, needle: &str) -> bool {
-    source_contains_any(context, package, &[needle])
-}
-
-pub(super) fn source_contains_any(
-    context: &RuleContext<'_>,
-    package: &str,
-    needles: &[&str],
-) -> bool {
-    context.project.source_index.contains_any(package, needles)
-}
-
-pub(super) fn missing_package_pattern(
-    context: &RuleContext<'_>,
-    metadata: &RuleMetadata,
-    accepted: &[&str],
-    message: &'static str,
-    help: &'static str,
-    id: &'static str,
-    slug: &'static str,
-) -> Vec<Diagnostic> {
-    selected_axum_packages(context.project)
-        .filter(|package| route_count(context, &package.name) > 0)
-        .filter(|package| !source_contains_any(context, &package.name, accepted))
-        .map(|package| {
-            base(metadata)
-                .package(package.name.clone())
-                .message(message)
-                .evidence(
-                    "source_index",
-                    format!("missing patterns: {}", accepted.join(", ")),
-                )
-                .help(help)
-                .fingerprint(format!("{id}:{}:{slug}", package.name))
-                .build()
+pub(super) fn one_per_location(diagnostics: impl Iterator<Item = Diagnostic>) -> Vec<Diagnostic> {
+    let mut seen = Vec::new();
+    diagnostics
+        .filter(|diagnostic| {
+            let is_new = !seen.contains(&diagnostic.span);
+            if is_new {
+                seen.push(diagnostic.span.clone());
+            }
+            is_new
         })
         .collect()
 }
@@ -116,7 +100,7 @@ pub(super) fn source_range(file: &SourceFile, span: Span) -> SourceRange {
 }
 
 pub(super) fn handler_body_diagnostics(
-    context: &RuleContext<'_>,
+    context: &RuleContext<'_, '_>,
     metadata: &RuleMetadata,
     rule: web_doctor_core::rust_rules::HandlerRule,
     message: &str,

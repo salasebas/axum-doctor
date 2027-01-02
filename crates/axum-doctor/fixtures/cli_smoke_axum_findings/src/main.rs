@@ -10,7 +10,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/users/:id", get(show_user))
         .route("/users/{user_id}", get(show_user))
         .route("/users", post(create_user))
-        .layer(CorsLayer::permissive());
+        .layer(CorsLayer::permissive().allow_credentials(true));
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await?;
     axum::serve(listener, app).await?;
     Ok(())

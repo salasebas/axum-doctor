@@ -5,8 +5,8 @@ use std::process::Command;
 use std::{panic, thread};
 
 use camino::{Utf8Path, Utf8PathBuf};
-use cargo_metadata::{Metadata, MetadataCommand, Node, Package, PackageId};
-use semver::Version;
+use cargo_metadata::{DependencyKind, Metadata, MetadataCommand, Node, Package, PackageId};
+use semver::{Version, VersionReq};
 
 use crate::model::{DependencyIndex, PackageInfo, TargetInfo, WorkspaceInfo};
 use crate::{DoctorError, DoctorResult};
@@ -245,6 +245,12 @@ fn package_info(
         .get(package.name.as_str())
         .cloned()
         .or_else(|| declared_axum_version(package));
+    let depends_on_axum = axum_version.is_some()
+        || package
+            .dependencies
+            .iter()
+            .any(|dependency| dependency.name == "axum");
+    let axum_version = axum_version.filter(|version| is_only_axum_version(package, version));
 
     Ok(PackageInfo {
         name: package.name.to_string(),
@@ -253,11 +259,7 @@ fn package_info(
         package_root,
         targets,
         direct_dependencies,
-        depends_on_axum: axum_version.is_some()
-            || package
-                .dependencies
-                .iter()
-                .any(|dependency| dependency.name == "axum"),
+        depends_on_axum,
         axum_version,
     })
 }
@@ -351,6 +353,15 @@ fn declared_axum_version(package: &Package) -> Option<Version> {
         .iter()
         .find(|dependency| dependency.name == "axum")
         .and_then(|dependency| parse_dependency_requirement(&dependency.req.to_string()))
+}
+
+fn is_only_axum_version(package: &Package, version: &Version) -> bool {
+    package
+        .dependencies
+        .iter()
+        .filter(|dependency| dependency.name == "axum")
+        .filter(|dependency| dependency.kind == DependencyKind::Normal)
+        .all(|dependency| dependency.req == VersionReq::STAR || dependency.req.matches(version))
 }
 
 fn parse_dependency_requirement(requirement: &str) -> Option<Version> {

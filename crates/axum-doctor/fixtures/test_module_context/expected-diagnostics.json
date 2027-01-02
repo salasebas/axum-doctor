@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "expect": [
+    { "id": "AXD4004", "severity": "warn", "file_suffix": "src/lib.rs", "line": 8 },
+    { "id": "AXD4004", "severity": "warn", "file_suffix": "src/shared.rs", "line": 1 },
+    { "id": "AXD4004", "severity": "warn", "file_suffix": "src/shared/inner.rs", "line": 1 },
+    { "id": "AXD4004", "severity": "warn", "file_suffix": "src/inner.rs", "line": 1 },
+    { "id": "AXD4004", "severity": "warn", "file_suffix": "src/tests/requests.rs", "line": 1 },
+    { "id": "AXD4004", "severity": "warn", "file_suffix": "src/tests/unrelated.rs", "line": 1 }
+  ],
+  "allow_extra_diagnostics": false
+}

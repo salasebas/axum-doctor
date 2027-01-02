@@ -1,9 +1,10 @@
 {
   "version": 1,
   "expect": [
-    { "id": "AXD2006", "severity": "warn" },
-    { "id": "AXD3001", "severity": "warn" },
-    { "id": "AXD9001", "message_contains": "POST /café" }
+    {
+      "id": "AXD9001",
+      "message_contains": "POST /caf\u00e9"
+    }
   ],
   "allow_extra_diagnostics": false
 }

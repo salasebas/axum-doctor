@@ -4,11 +4,17 @@ use syn::{Expr, Ident, Pat};
 
 use super::ungrouped_expression;
 
-#[derive(Clone, Default)]
-pub(crate) struct LocalValues(BTreeMap<String, Option<usize>>);
+#[derive(Clone)]
+pub(crate) struct LocalValues<T = usize>(BTreeMap<String, Option<T>>);
 
-impl LocalValues {
-    pub(crate) fn bind(&mut self, pat: &Pat, value: Option<usize>) {
+impl<T> Default for LocalValues<T> {
+    fn default() -> Self {
+        Self(BTreeMap::new())
+    }
+}
+
+impl<T: Copy> LocalValues<T> {
+    pub(crate) fn bind(&mut self, pat: &Pat, value: Option<T>) {
         match pat {
             Pat::Ident(pat) => {
                 self.0.insert(pat.ident.to_string(), value);
@@ -31,15 +37,7 @@ impl LocalValues {
         }
     }
 
-    pub(crate) fn assign(&mut self, target: &Expr, value: Option<usize>) -> bool {
-        let Some(name) = local_name(target) else {
-            return false;
-        };
-        self.0.insert(name.to_string(), value);
-        true
-    }
-
-    pub(crate) fn get(&self, expr: &Expr) -> Option<usize> {
+    pub(crate) fn get(&self, expr: &Expr) -> Option<T> {
         self.0
             .get(&local_name(expr)?.to_string())
             .copied()

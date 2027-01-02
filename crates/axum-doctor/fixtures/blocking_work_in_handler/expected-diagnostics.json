@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD1005",
+      "severity": "warn",
+      "file_suffix": "src/lib.rs",
+      "line": 22,
+      "message_contains": "Password hashing"
+    },
+    {
+      "id": "AXD1005",
+      "file_suffix": "src/lib.rs",
+      "line": 36,
+      "message_contains": "std::process::Command"
+    },
+    {
+      "id": "AXD1005",
+      "file_suffix": "src/lib.rs",
+      "line": 40,
+      "message_contains": "std::thread::sleep"
+    },
+    {
+      "id": "AXD1005",
+      "file_suffix": "src/lib.rs",
+      "line": 44,
+      "message_contains": "reqwest::blocking"
+    },
+    {
+      "id": "AXD1005",
+      "file_suffix": "src/password.rs",
+      "line": 14,
+      "message_contains": "register"
+    }
+  ],
+  "allow_extra_diagnostics": false
+}

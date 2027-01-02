@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "expect": [
+    { "id": "AXD8002", "severity": "warn", "file_suffix": "src/lib.rs", "line": 11, "message_contains": "`CatchPanicLayer` turns the panic into a 500" }
+  ],
+  "allow_extra_diagnostics": false
+}

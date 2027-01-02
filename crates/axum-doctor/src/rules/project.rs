@@ -8,7 +8,7 @@ use super::helpers::{
 
 pub(crate) const UNPARSED_SOURCE: &str = "AXD0008";
 
-pub(super) fn rules() -> Vec<RuleDefinition> {
+pub(super) fn rules<'p>() -> Vec<RuleDefinition<'p>> {
     vec![
         workspace_rule(
             RuleSpec {
@@ -24,7 +24,7 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
             },
             check_no_axum,
         ),
-        workspace_rule(missing_lockfile::spec("AXD0003"), check_missing_lockfile),
+        workspace_rule(missing_lockfile::spec("AXD0003"), check_missing_lockfile).before_release(),
         workspace_rule(
             suppression_missing_reason::spec("AXD0006"),
             check_suppression_missing_reason,
@@ -36,7 +36,10 @@ pub(super) fn rules() -> Vec<RuleDefinition> {
     ]
 }
 
-pub(super) fn check_no_axum(context: &RuleContext<'_>, metadata: &RuleMetadata) -> Vec<Diagnostic> {
+pub(super) fn check_no_axum(
+    context: &RuleContext<'_, '_>,
+    metadata: &RuleMetadata,
+) -> Vec<Diagnostic> {
     if context.project.workspace.axum_packages().is_empty() {
         vec![base(metadata)
             .message("No workspace member depends directly on `axum`.")
@@ -53,7 +56,7 @@ pub(super) fn check_no_axum(context: &RuleContext<'_>, metadata: &RuleMetadata) 
 }
 
 pub(super) fn check_missing_lockfile(
-    context: &RuleContext<'_>,
+    context: &RuleContext<'_, '_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
     let lockfile = if context.project.workspace.cargo_lock_exists {
@@ -68,7 +71,7 @@ pub(super) fn check_missing_lockfile(
 }
 
 pub(super) fn check_suppression_missing_reason(
-    context: &RuleContext<'_>,
+    context: &RuleContext<'_, '_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
     suppression_missing_reason::check(
@@ -79,7 +82,7 @@ pub(super) fn check_suppression_missing_reason(
 }
 
 pub(super) fn check_unparsed_source(
-    context: &RuleContext<'_>,
+    context: &RuleContext<'_, '_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
     context

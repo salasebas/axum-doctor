@@ -11,7 +11,6 @@ use syn::{AttrStyle, Attribute, ItemFn, UseTree};
 use web_doctor_core::rust_rules::{is_test_only, TestCode};
 
 use super::serve_calls::serve_calls;
-use super::server_code::server_ranges;
 use crate::cache::stable_hash;
 use crate::identifiers::production_identifiers;
 use crate::model::{
@@ -99,18 +98,10 @@ impl ParsedSource {
             module_path: module_path.clone(),
             facts: SourceFacts::default(),
         };
-        let mut ranges = Vec::new();
         let mut calls = Vec::new();
         if let Ok(file) = self.syntax.as_ref() {
             collector.visit_file(file);
             calls = serve_calls(
-                file,
-                &self.text,
-                &module_path,
-                &collector.facts.uses,
-                &self.test_code,
-            );
-            ranges = server_ranges(
                 file,
                 &self.text,
                 &module_path,
@@ -141,7 +132,6 @@ impl ParsedSource {
             macro_rules: facts.macro_rules,
             real_module_path: self.real_module_path.clone(),
             diagnostic_scopes: Default::default(),
-            server_ranges: ranges,
             serve_calls: calls,
             overlay_version: self.overlay_version.clone(),
             content_hash: self.content_hash.clone(),
@@ -418,7 +408,7 @@ fn import_target(prefix: &[String], name: &syn::Ident) -> Vec<String> {
     target
 }
 
-fn with_forward_slashes(path: &Utf8Path) -> Utf8PathBuf {
+pub(crate) fn with_forward_slashes(path: &Utf8Path) -> Utf8PathBuf {
     path.as_str().replace(MAIN_SEPARATOR, "/").into()
 }
 

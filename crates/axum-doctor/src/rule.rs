@@ -4,13 +4,14 @@ use crate::rules::RuleProject;
 pub(crate) use web_doctor_core::RuleMetadataSpec;
 
 pub(crate) type RuleMetadata = web_doctor_core::RuleMetadata<RuleExecutionMode>;
-pub(crate) type RuleContext<'a> = web_doctor_core::RuleContext<'a, RuleProject, DoctorConfig>;
-pub(crate) type RuleCheck =
-    web_doctor_core::RuleCheck<RuleProject, DoctorConfig, RuleExecutionMode>;
-pub(crate) type RuleDefinition =
-    web_doctor_core::RuleDefinition<RuleProject, DoctorConfig, RuleExecutionMode>;
-pub(crate) type RuleRegistry =
-    web_doctor_core::RuleRegistry<RuleProject, DoctorConfig, RuleExecutionMode>;
+pub(crate) type RuleContext<'a, 'p> =
+    web_doctor_core::RuleContext<'a, RuleProject<'p>, DoctorConfig>;
+pub(crate) type RuleCheck<'p> =
+    web_doctor_core::RuleCheck<RuleProject<'p>, DoctorConfig, RuleExecutionMode>;
+pub(crate) type RuleDefinition<'p> =
+    web_doctor_core::RuleDefinition<RuleProject<'p>, DoctorConfig, RuleExecutionMode>;
+pub(crate) type RuleRegistry<'p> =
+    web_doctor_core::RuleRegistry<RuleProject<'p>, DoctorConfig, RuleExecutionMode>;
 
 const DOCS_REPOSITORY_ROOT: &str = concat!(
     env!("CARGO_PKG_REPOSITORY"),
@@ -28,7 +29,6 @@ pub(crate) const fn built_in_metadata(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleExecutionMode {
     Workspace,
-    WorkspaceFileScan,
     DiagnosticPipeline,
     SourceFileScan,
     RouteIndex,
@@ -47,7 +47,6 @@ impl RuleExecutionMode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Workspace => "workspace",
-            Self::WorkspaceFileScan => "workspace-file-scan",
             Self::DiagnosticPipeline => "diagnostic-pipeline",
             Self::SourceFileScan => "source-file-scan",
             Self::RouteIndex => "route-index",

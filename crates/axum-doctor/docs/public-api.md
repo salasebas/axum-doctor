@@ -45,7 +45,7 @@ filters. An unparseable buffer produces [AXD0008](rules/AXD0008.md).
 | Changed input | Action |
 | --- | --- |
 | Unsaved buffers | Pass all current overlays to `check` |
-| Rust sources, ignore files, workspace Dockerfile or baseline | Call `check` again |
+| Rust sources, ignore files, container files or baseline | Call `check` again |
 | Manifests, lockfile, Cargo configuration, toolchain or targets | Reload with `EditorWorkspace::load` |
 | Doctor configuration, scan options or environment | Reload with `EditorWorkspace::load` |
 

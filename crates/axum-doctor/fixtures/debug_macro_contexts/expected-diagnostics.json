@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "expect": [
+    { "id": "AXD4004", "severity": "warn", "file_suffix": "src/main.rs", "line": 18 },
+    { "id": "AXD4004", "severity": "warn", "file_suffix": "src/admin.rs", "line": 2 },
+    { "id": "AXD4004", "severity": "warn", "file_suffix": "src/tests/mod.rs", "line": 2 }
+  ],
+  "allow_extra_diagnostics": false
+}

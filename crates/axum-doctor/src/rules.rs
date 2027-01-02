@@ -1,59 +1,80 @@
+mod authentication;
+mod body_limits;
 mod config;
+mod container_files;
 mod cors;
 mod deployment;
+mod empty_body;
+mod exits;
 mod handlers;
+mod health;
 mod helpers;
 mod inbound;
 mod middleware;
 mod observability;
+mod ordering;
+mod outbound;
 mod project;
 mod registry;
 mod routing;
 mod runtime;
 
+use std::cell::OnceCell;
+
 use crate::model::ProjectSnapshot;
+
+use inbound::{FunctionIndex, Inbound};
 
 pub(crate) use handlers::PANIC_IN_HANDLER;
 pub(crate) use project::UNPARSED_SOURCE;
+pub(crate) use registry::build_registry;
 pub use registry::built_in_rules;
 
-pub(crate) fn retired_rule(id: &str) -> Option<&'static str> {
-    match id {
-        "AXD0002" => Some(include_str!("../docs/rules/AXD0002.md")),
-        "AXD0005" => Some(include_str!("../docs/rules/AXD0005.md")),
-        "AXD1001" => Some(include_str!("../docs/rules/AXD1001.md")),
-        "AXD1004" => Some(include_str!("../docs/rules/AXD1004.md")),
-        "AXD4001" => Some(include_str!("../docs/rules/AXD4001.md")),
-        "AXD11002" => Some(include_str!("../docs/rules/AXD11002.md")),
-        "AXD12001" => Some(include_str!("../docs/rules/AXD12001.md")),
-        _ => None,
-    }
+pub(crate) struct RuleProject<'p> {
+    snapshot: &'p ProjectSnapshot,
+    internal_listeners: &'p [String],
+    functions: OnceCell<FunctionIndex<'p>>,
+    inbound: OnceCell<Inbound>,
 }
 
-pub(crate) struct RuleProject {
-    pub(crate) snapshot: ProjectSnapshot,
-    services: std::cell::OnceCell<Vec<inbound::Service>>,
-}
-
-impl RuleProject {
-    pub(crate) fn new(snapshot: ProjectSnapshot) -> Self {
+impl<'p> RuleProject<'p> {
+    pub(crate) const fn new(
+        snapshot: &'p ProjectSnapshot,
+        internal_listeners: &'p [String],
+    ) -> Self {
         Self {
             snapshot,
-            services: std::cell::OnceCell::new(),
+            internal_listeners,
+            functions: OnceCell::new(),
+            inbound: OnceCell::new(),
         }
     }
 
+    fn functions(&self) -> &FunctionIndex<'p> {
+        self.functions
+            .get_or_init(|| FunctionIndex::new(self.snapshot))
+    }
+
+    fn inbound(&self) -> &Inbound {
+        self.inbound.get_or_init(|| {
+            inbound::inbound(self.snapshot, self.functions(), self.internal_listeners)
+        })
+    }
+
     fn services(&self) -> &[inbound::Service] {
-        self.services
-            .get_or_init(|| inbound::inbound_services(&self.snapshot))
+        &self.inbound().services
+    }
+
+    fn applications(&self) -> &[inbound::Application] {
+        &self.inbound().applications
     }
 }
 
-impl std::ops::Deref for RuleProject {
+impl std::ops::Deref for RuleProject<'_> {
     type Target = ProjectSnapshot;
 
     fn deref(&self) -> &Self::Target {
-        &self.snapshot
+        self.snapshot
     }
 }
 
@@ -190,32 +211,29 @@ mod tests {
             ("AXD0006", RuleExecutionMode::Workspace),
             ("AXD0007", RuleExecutionMode::DiagnosticPipeline),
             ("AXD0008", RuleExecutionMode::SourceFileScan),
-            ("AXD1003", RuleExecutionMode::SourceFileScan),
-            ("AXD2001", RuleExecutionMode::RouteIndex),
+            ("AXD1005", RuleExecutionMode::HandlerBody),
             ("AXD2003", RuleExecutionMode::RouteIndex),
             ("AXD2006", RuleExecutionMode::RouteIndex),
-            ("AXD2007", RuleExecutionMode::RouteIndex),
             ("AXD2009", RuleExecutionMode::RouteIndex),
-            ("AXD2010", RuleExecutionMode::RouteTree),
             ("AXD2011", RuleExecutionMode::RouteTree),
-            ("AXD3001", RuleExecutionMode::SourceFileScan),
-            ("AXD3002", RuleExecutionMode::SourceFileScan),
-            ("AXD3003", RuleExecutionMode::SourceFileScan),
-            ("AXD3004", RuleExecutionMode::SourceFileScan),
-            ("AXD3005", RuleExecutionMode::SourceFileScan),
+            ("AXD2012", RuleExecutionMode::RouteIndex),
             ("AXD3006", RuleExecutionMode::SourceFileScan),
-            ("AXD4003", RuleExecutionMode::SourceFileScan),
+            ("AXD3007", RuleExecutionMode::SourceFileScan),
+            ("AXD3008", RuleExecutionMode::SourceFileScan),
+            ("AXD3009", RuleExecutionMode::SourceFileScan),
+            ("AXD3010", RuleExecutionMode::SourceFileScan),
             ("AXD4004", RuleExecutionMode::SourceFileScan),
             ("AXD5002", RuleExecutionMode::HandlerBody),
+            ("AXD5004", RuleExecutionMode::SourceFileScan),
             ("AXD6001", RuleExecutionMode::HandlerBody),
-            ("AXD6002", RuleExecutionMode::SourceFileScan),
-            ("AXD7002", RuleExecutionMode::HandlerBody),
-            ("AXD7003", RuleExecutionMode::SourceFileScan),
+            ("AXD6003", RuleExecutionMode::SourceFileScan),
             ("AXD8002", RuleExecutionMode::HandlerBody),
             ("AXD8003", RuleExecutionMode::HandlerBody),
             ("AXD8004", RuleExecutionMode::HandlerBody),
+            ("AXD8006", RuleExecutionMode::SourceFileScan),
             ("AXD9001", RuleExecutionMode::HandlerBody),
-            ("AXD11003", RuleExecutionMode::WorkspaceFileScan),
+            ("AXD9002", RuleExecutionMode::SourceFileScan),
+            ("AXD11004", RuleExecutionMode::Workspace),
         ]);
         let registry = built_in_rules();
 
@@ -331,40 +349,28 @@ mod tests {
                 remediation: "Remove stale suppressions or correct the rule ID or scope.",
             },
             ExpectedRule {
-                id: "AXD1003",
-                title: "Missing graceful shutdown",
+                id: "AXD1005",
+                title: "Blocking work on an async worker",
                 category: Category::Runtime,
                 severity: Severity::Warn,
                 confidence: Confidence::High,
-                mode: RuleExecutionMode::SourceFileScan,
-                tags: &["runtime", "shutdown"],
+                mode: RuleExecutionMode::HandlerBody,
+                tags: &["runtime", "performance"],
                 docs_url_present: true,
-                explanation: "Without graceful shutdown, stopping the server can interrupt requests in progress.",
-                remediation: "Pass a shutdown future to `.with_graceful_shutdown(...)` before awaiting `axum::serve`.",
-            },
-            ExpectedRule {
-                id: "AXD2001",
-                title: "Missing fallback handler",
-                category: Category::Router,
-                severity: Severity::Warn,
-                confidence: Confidence::Medium,
-                mode: RuleExecutionMode::RouteIndex,
-                tags: &["router"],
-                docs_url_present: true,
-                explanation: "Reports packages with routes but no detected `Router::fallback` call.",
-                remediation: "Use `Router::fallback` for a custom 404 unless a fallback service already handles unmatched paths.",
+                explanation: "Password hashing, child processes, thread sleeps and blocking HTTP calls in a handler hold a Tokio worker, which delays unrelated requests.",
+                remediation: "Move the blocking work into `tokio::task::spawn_blocking`, or use an async API.",
             },
             ExpectedRule {
                 id: "AXD2003",
-                title: "Duplicate route",
+                title: "Conflicting routes",
                 category: Category::Router,
                 severity: Severity::Error,
                 confidence: Confidence::High,
                 mode: RuleExecutionMode::RouteIndex,
                 tags: &["router"],
                 docs_url_present: true,
-                explanation: "Reports duplicate method and path pairs on one router, ignoring capture names.",
-                remediation: "Remove the duplicate or change a literal path segment. Use the same capture names across methods.",
+                explanation: "Axum panics when two registrations on one router repeat a method or match the same path in conflicting ways.",
+                remediation: "Register each method once per path and use the same capture name at each position. Change a literal segment to separate routes.",
             },
             ExpectedRule {
                 id: "AXD2006",
@@ -375,44 +381,20 @@ mod tests {
                 mode: RuleExecutionMode::RouteIndex,
                 tags: &["router", "deployment"],
                 docs_url_present: true,
-                explanation: "Reports packages where no route matches `detect.health_paths`.",
+                explanation: "Reports applications that run in a container without a health endpoint.",
                 remediation: "Add a liveness endpoint such as `/health` or list the existing path in `detect.health_paths`.",
             },
             ExpectedRule {
-                id: "AXD2007",
-                title: "Missing readiness endpoint",
-                category: Category::Router,
-                severity: Severity::Warn,
-                confidence: Confidence::Medium,
-                mode: RuleExecutionMode::RouteIndex,
-                tags: &["router", "deployment"],
-                docs_url_present: true,
-                explanation: "Reports missing readiness routes in containers and production-like profiles.",
-                remediation: "Add a readiness endpoint such as `/ready` or list the existing path in `detect.readiness_paths`.",
-            },
-            ExpectedRule {
                 id: "AXD2009",
-                title: "Legacy path capture syntax under Axum >= 0.8",
+                title: "Path capture syntax from another Axum version",
                 category: Category::Router,
                 severity: Severity::Warn,
                 confidence: Confidence::High,
                 mode: RuleExecutionMode::RouteIndex,
                 tags: &["router", "axum-0.8"],
                 docs_url_present: true,
-                explanation: "Axum 0.8 and later require braces around path captures.",
-                remediation: "Replace `:id` with `{id}` and `*path` with `{*path}`.",
-            },
-            ExpectedRule {
-                id: "AXD2010",
-                title: "Layer applied before later routes",
-                category: Category::Router,
-                severity: Severity::Warn,
-                confidence: Confidence::Medium,
-                mode: RuleExecutionMode::RouteTree,
-                tags: &["router", "middleware"],
-                docs_url_present: true,
-                explanation: "`Router::layer` and `Router::route_layer` apply only to routes already registered.",
-                remediation: "Move the layer after the last route it should wrap.",
+                explanation: "Axum 0.8 captures path segments with braces. Earlier versions use `:id` and `*path`.",
+                remediation: "Use `{id}` and `{*path}` with Axum 0.8 or later, and `:id` and `*path` with earlier versions.",
             },
             ExpectedRule {
                 id: "AXD2011",
@@ -427,88 +409,76 @@ mod tests {
                 remediation: "Register routes before calling `route_layer`. Use `Router::layer` to wrap a fallback.",
             },
             ExpectedRule {
-                id: "AXD3001",
-                title: "Missing TraceLayer",
-                category: Category::Middleware,
-                severity: Severity::Warn,
-                confidence: Confidence::High,
-                mode: RuleExecutionMode::SourceFileScan,
-                tags: &["middleware", "observability"],
-                docs_url_present: true,
-                explanation: "Reports packages with routes but no reference to `TraceLayer` or `tower_http::trace`.",
-                remediation: "Add `tower_http::trace::TraceLayer::new_for_http()` to the router.",
-            },
-            ExpectedRule {
-                id: "AXD3002",
-                title: "Missing request ID middleware",
-                category: Category::Middleware,
-                severity: Severity::Warn,
-                confidence: Confidence::Medium,
-                mode: RuleExecutionMode::SourceFileScan,
-                tags: &["middleware", "observability"],
-                docs_url_present: true,
-                explanation: "Reports packages with routes but no recognized request ID middleware.",
-                remediation: "Set and propagate request IDs, or disable this rule if an upstream service handles them.",
-            },
-            ExpectedRule {
-                id: "AXD3003",
-                title: "Missing request timeout",
-                category: Category::Middleware,
-                severity: Severity::Warn,
-                confidence: Confidence::Medium,
-                mode: RuleExecutionMode::SourceFileScan,
-                tags: &["middleware", "timeout"],
-                docs_url_present: true,
-                explanation: "Reports served or exported routes that can wait without a confirmed request timeout.",
-                remediation: "Apply `tower_http::timeout::TimeoutLayer` after the routes it should cover.",
-            },
-            ExpectedRule {
-                id: "AXD3004",
-                title: "Missing request body limit",
-                category: Category::Middleware,
-                severity: Severity::Warn,
-                confidence: Confidence::Medium,
-                mode: RuleExecutionMode::SourceFileScan,
-                tags: &["middleware", "security"],
-                docs_url_present: true,
-                explanation: "Reports routes where the default body limit is disabled without a replacement or coverage is uncertain.",
-                remediation: "Keep the default limit, set `DefaultBodyLimit::max(bytes)`, or apply `RequestBodyLimitLayer`.",
-            },
-            ExpectedRule {
-                id: "AXD3005",
-                title: "Permissive CORS in production",
-                category: Category::Middleware,
+                id: "AXD2012",
+                title: "Router panics while it is built",
+                category: Category::Router,
                 severity: Severity::Error,
                 confidence: Confidence::High,
-                mode: RuleExecutionMode::SourceFileScan,
-                tags: &["middleware", "security", "cors"],
+                mode: RuleExecutionMode::RouteIndex,
+                tags: &["router"],
                 docs_url_present: true,
-                explanation: "Reports CORS policies that allow all origins, methods, or headers in production-like profiles.",
-                remediation: "Allow only the origins, methods, and headers your browser clients need.",
+                explanation: "Axum panics on paths without a leading slash, merged routers that both have a fallback and, since 0.8, nesting at the root.",
+                remediation: "Start each path with `/`, keep one fallback per merged router and use `merge` instead of nesting at the root.",
             },
             ExpectedRule {
                 id: "AXD3006",
-                title: "CORS credentials with wildcard origin",
+                title: "CORS credentials with a wildcard",
                 category: Category::Middleware,
                 severity: Severity::Error,
                 confidence: Confidence::High,
                 mode: RuleExecutionMode::SourceFileScan,
                 tags: &["middleware", "security", "cors"],
                 docs_url_present: true,
-                explanation: "Browsers reject credentialed CORS responses with a wildcard origin.",
+                explanation: "tower-http panics when a policy combines credentials with any origin, method, request header or exposed header.",
                 remediation: "Disable credentials or use `CorsLayer::new()` with explicit origins, methods and headers.",
             },
             ExpectedRule {
-                id: "AXD4003",
-                title: "println/eprintln in server code",
-                category: Category::Observability,
-                severity: Severity::Info,
+                id: "AXD3008",
+                title: "Upload limit above the default body limit",
+                category: Category::Middleware,
+                severity: Severity::Warn,
+                confidence: Confidence::Medium,
+                mode: RuleExecutionMode::SourceFileScan,
+                tags: &["middleware", "uploads"],
+                docs_url_present: true,
+                explanation: "Reports multipart uploads whose own size limit exceeds the 2 MiB Axum still enforces.",
+                remediation: "Set `DefaultBodyLimit::max(bytes)` on the upload route to at least the size the handler accepts.",
+            },
+            ExpectedRule {
+                id: "AXD3009",
+                title: "Oversized upload reported as a bad request",
+                category: Category::Middleware,
+                severity: Severity::Warn,
+                confidence: Confidence::Medium,
+                mode: RuleExecutionMode::SourceFileScan,
+                tags: &["middleware", "uploads"],
+                docs_url_present: true,
+                explanation: "Reports handlers that turn every `MultipartError` into status 400, including the 413 for an oversized body.",
+                remediation: "Return the status from `MultipartError::status()` or convert the error with `into_response()`.",
+            },
+            ExpectedRule {
+                id: "AXD3007",
+                title: "Rejecting layer outside CORS",
+                category: Category::Middleware,
+                severity: Severity::Warn,
                 confidence: Confidence::High,
                 mode: RuleExecutionMode::SourceFileScan,
-                tags: &["observability"],
+                tags: &["middleware", "cors"],
                 docs_url_present: true,
-                explanation: "Reports println! or eprintln! calls in handlers and at server startup or shutdown.",
-                remediation: "Replace the print with a structured tracing event.",
+                explanation: "Responses from a layer outside `CorsLayer` have no CORS headers, so browsers hide their status.",
+                remediation: "Apply `CorsLayer` after these layers, or list it before them in `ServiceBuilder`.",
+            },
+            ExpectedRule {
+                id: "AXD3010",
+                title: "Router call without effect",
+                category: Category::Middleware,
+                severity: Severity::Warn,
+                confidence: Confidence::High,
+                mode: RuleExecutionMode::SourceFileScan,
+                tags: &["router", "middleware"],
+                docs_url_present: true,
+                explanation: "Reports path normalization applied after routing and 405 fallbacks set before their routes.",
+                remediation: "Wrap the finished router in `NormalizePathLayer`. Call `method_not_allowed_fallback` after the last route.",
             },
             ExpectedRule {
                 id: "AXD4004",
@@ -535,6 +505,18 @@ mod tests {
                 remediation: "Create the pool at startup and share it across handlers.",
             },
             ExpectedRule {
+                id: "AXD5004",
+                title: "Remote call inside a transaction",
+                category: Category::Database,
+                severity: Severity::Warn,
+                confidence: Confidence::Medium,
+                mode: RuleExecutionMode::SourceFileScan,
+                tags: &["database", "http-client"],
+                docs_url_present: true,
+                explanation: "Reports HTTP and mail calls made while a database transaction is open.",
+                remediation: "Make the remote call before `begin()` or after `commit()`.",
+            },
+            ExpectedRule {
                 id: "AXD6001",
                 title: "reqwest Client created inside handler",
                 category: Category::HttpClient,
@@ -547,51 +529,27 @@ mod tests {
                 remediation: "Create the reqwest client at startup and share it across handlers.",
             },
             ExpectedRule {
-                id: "AXD6002",
-                title: "reqwest client without timeout",
+                id: "AXD6003",
+                title: "Upstream response status not checked",
                 category: Category::HttpClient,
                 severity: Severity::Warn,
                 confidence: Confidence::Medium,
                 mode: RuleExecutionMode::SourceFileScan,
                 tags: &["http-client", "reqwest"],
                 docs_url_present: true,
-                explanation: "Reports async `reqwest` clients built without a visible total timeout.",
-                remediation: "Set `ClientBuilder::timeout` for the client or `RequestBuilder::timeout` for each request.",
-            },
-            ExpectedRule {
-                id: "AXD7002",
-                title: "Environment variable read inside handler",
-                category: Category::Config,
-                severity: Severity::Warn,
-                confidence: Confidence::High,
-                mode: RuleExecutionMode::HandlerBody,
-                tags: &["config"],
-                docs_url_present: true,
-                explanation: "Reports environment variable reads inside route handlers.",
-                remediation: "Read the environment at startup and pass typed settings to handlers.",
-            },
-            ExpectedRule {
-                id: "AXD7003",
-                title: "Hardcoded secret-like value",
-                category: Category::Config,
-                severity: Severity::Error,
-                confidence: Confidence::Medium,
-                mode: RuleExecutionMode::SourceFileScan,
-                tags: &["config", "security", "secrets"],
-                docs_url_present: true,
-                explanation: "Reports possible hardcoded secrets without showing their values.",
-                remediation: "Use environment variables, a secret manager, or untracked local settings.",
+                explanation: "Reports `reqwest` responses that are read or treated as a success without checking the HTTP status.",
+                remediation: "Call `error_for_status()` on the response, or check `status()` before you use it.",
             },
             ExpectedRule {
                 id: "AXD8002",
-                title: "unwrap/expect in handler",
+                title: "Awaited call unwrapped in handler",
                 category: Category::Errors,
                 severity: Severity::Warn,
                 confidence: Confidence::High,
                 mode: RuleExecutionMode::HandlerBody,
                 tags: &["errors"],
                 docs_url_present: true,
-                explanation: "Reports unwrap or expect calls inside route handlers.",
+                explanation: "Reports `unwrap` and `expect` on awaited calls that can fail while a handler runs.",
                 remediation: "Handle the failure or return a structured error.",
             },
             ExpectedRule {
@@ -619,28 +577,52 @@ mod tests {
                 remediation: "Return a typed error or a fallback response.",
             },
             ExpectedRule {
+                id: "AXD8006",
+                title: "Body in a 204 or 304 response",
+                category: Category::Errors,
+                severity: Severity::Warn,
+                confidence: Confidence::High,
+                mode: RuleExecutionMode::SourceFileScan,
+                tags: &["errors", "http"],
+                docs_url_present: true,
+                explanation: "Reports 204 and 304 responses that are built with a body.",
+                remediation: "Return only the status, or use a status that allows a body.",
+            },
+            ExpectedRule {
                 id: "AXD9001",
-                title: "Mutating route without auth marker",
+                title: "Mutating routes without authentication",
                 category: Category::Security,
                 severity: Severity::Warn,
                 confidence: Confidence::Medium,
                 mode: RuleExecutionMode::HandlerBody,
                 tags: &["security", "auth"],
                 docs_url_present: true,
-                explanation: "Reports mutating routes without recognized authentication outside `detect.public_paths`.",
-                remediation: "Add authentication or register existing markers in `detect.auth_extractors` or `detect.auth_middleware`.",
+                explanation: "Reports applications that change data and have no recognized authentication in their source.",
+                remediation: "Add authentication. If it exists, register its names in `detect.auth_extractors` or `detect.auth_middleware`, or list intentional public routes in `detect.public_paths`.",
             },
             ExpectedRule {
-                id: "AXD11003",
-                title: "Dockerfile runs debug build",
+                id: "AXD9002",
+                title: "Secret with a fallback in the source",
+                category: Category::Security,
+                severity: Severity::Error,
+                confidence: Confidence::High,
+                mode: RuleExecutionMode::SourceFileScan,
+                tags: &["security", "secrets"],
+                docs_url_present: true,
+                explanation: "Reports environment secrets that fall back to a string in the source.",
+                remediation: "Fail at startup when the variable is missing, or generate a random value.",
+            },
+            ExpectedRule {
+                id: "AXD11004",
+                title: "Release profile aborts on panic",
                 category: Category::Deployment,
                 severity: Severity::Warn,
                 confidence: Confidence::High,
-                mode: RuleExecutionMode::WorkspaceFileScan,
-                tags: &["deployment", "docker"],
+                mode: RuleExecutionMode::Workspace,
+                tags: &["deployment", "panic"],
                 docs_url_present: true,
-                explanation: "Reports Dockerfiles that build debug artifacts.",
-                remediation: "Build production images with `cargo build --release`.",
+                explanation: "With `panic = \"abort\"`, a panic in one request stops the server and every other request in progress.",
+                remediation: "Remove `panic = \"abort\"` from `[profile.release]`. If another binary needs it, set it in a custom profile for that binary.",
             },
         ]
     }

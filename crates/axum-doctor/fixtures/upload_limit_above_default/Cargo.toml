@@ -1,0 +1,10 @@
+[package]
+name = "upload-limit-above-default"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = { version = "0.8", features = ["multipart"] }
+
+[workspace]
+resolver = "2"

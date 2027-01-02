@@ -1,4 +1,5 @@
 mod calls;
+mod select;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
@@ -13,28 +14,24 @@ use syn::{Block, Expr, FnArg, Local, Macro, Pat, Stmt, Token};
 use super::functions::{Function, FunctionIndex};
 use super::known_calls::{describe, last_segment};
 use super::production_code::{production_arms, production_statements, visit_production_code};
-use super::value::{handed_over, Coverage, Route, Service, Value};
+use super::served::ServeCall;
+use super::value::{handed_over, Route, Service, Task, Value};
 
 const MAX_CALL_DEPTH: usize = 32;
 const MAX_INLINED_CALLS: usize = 10_000;
 
-#[derive(Clone, Copy)]
-pub(super) enum Exposure<'a> {
-    Inbound,
-    Clients(&'a BTreeSet<usize>),
+pub(super) struct Exposed {
+    pub(super) services: Vec<Service>,
+    pub(super) calls: BTreeMap<usize, BTreeSet<usize>>,
+    pub(super) serve_calls: Vec<ServeCall>,
 }
 
-impl Exposure<'_> {
-    fn tracks_clients(self) -> bool {
-        matches!(self, Self::Clients(_))
-    }
-}
-
-pub(super) fn exposed_services(index: &FunctionIndex<'_>, exposure: Exposure<'_>) -> Vec<Service> {
+pub(super) fn exposed_services(index: &FunctionIndex<'_>) -> Exposed {
     let mut evaluator = Evaluator {
         index,
-        exposure,
-        standalone_calls: BTreeMap::new(),
+        calls: BTreeMap::new(),
+        serve_calls: Vec::new(),
+        suspended: None,
         standalone_results: BTreeMap::new(),
         called: BTreeSet::new(),
         inlined: BTreeSet::new(),
@@ -51,7 +48,6 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>, exposure: Exposure<'_>
 
     let mut services = Vec::new();
     let mut factories = Vec::new();
-    let mut roots = Vec::new();
     for (id, function) in index.functions.iter().enumerate() {
         let Some(value) = evaluator.standalone_results.remove(&id) else {
             continue;
@@ -68,20 +64,11 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>, exposure: Exposure<'_>
                         || (function.signature.receiver().is_some() && (local || function.exported))
                 });
         let value = if may_have_caller {
-            value.unresolved(&format!("a caller of `{name}`"))
+            value.unresolved()
         } else {
             value
         };
-        if let Exposure::Clients(escaped) = exposure {
-            if !evaluator.called.contains(&id) || may_have_caller || escaped.contains(&id) {
-                roots.push(id);
-                collect_services(index, exposure, value, &mut |service| {
-                    services.push(service)
-                });
-            }
-            continue;
-        }
-        collect_services(index, exposure, value, &mut |service| {
+        collect_services(value, &mut |service| {
             if evaluator.called.contains(&id) {
                 if function.exported || evaluator.indirect.contains(&id) {
                     factories.push((id, service));
@@ -92,23 +79,6 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>, exposure: Exposure<'_>
                 factories.push((id, service));
             }
         });
-    }
-    if exposure.tracks_clients() {
-        let mut reachable = BTreeSet::new();
-        while let Some(root) = roots.pop() {
-            if reachable.insert(root) {
-                if let Some(calls) = evaluator.standalone_calls.remove(&root) {
-                    roots.extend(calls);
-                }
-            }
-        }
-        services.extend(
-            evaluator
-                .exposed
-                .into_iter()
-                .filter_map(|(root, service)| reachable.contains(&root).then_some(service)),
-        );
-        return services;
     }
     let inlined = evaluator.inlined;
     services.extend(
@@ -124,9 +94,7 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>, exposure: Exposure<'_>
             index.functions[id].site(),
             index.functions[caller].site(),
             start,
-            route
-                .handler
-                .map(|site| index.functions[site.handler].site()),
+            route.handler.map(|id| index.functions[id].site()),
         )
     };
     let mounted = services
@@ -143,33 +111,19 @@ pub(super) fn exposed_services(index: &FunctionIndex<'_>, exposure: Exposure<'_>
             services.push(service);
         }
     }
-    services
+    Exposed {
+        services,
+        calls: evaluator.calls,
+        serve_calls: evaluator.serve_calls,
+    }
 }
 
-fn collect_services(
-    index: &FunctionIndex<'_>,
-    exposure: Exposure<'_>,
-    value: Value,
-    emit: &mut impl FnMut(Service),
-) {
+fn collect_services(value: Value, emit: &mut impl FnMut(Service)) {
     match value {
         Value::Service(service) if !service.routes.is_empty() => emit(service),
-        Value::MethodRouter(routes) if exposure.tracks_clients() => {
-            if let Some((site, span)) = routes
-                .iter()
-                .find_map(|route| Some((route.handler?, route.span.clone())))
-            {
-                emit(Service {
-                    package: index.functions[site.caller].file.package.clone(),
-                    span,
-                    routes,
-                    handed_over: false,
-                });
-            }
-        }
         Value::Tuple(values) => {
             for value in values {
-                collect_services(index, exposure, value, emit);
+                collect_services(value, emit);
             }
         }
         _ => {}
@@ -200,8 +154,9 @@ impl Frame {
 
 struct Evaluator<'p> {
     index: &'p FunctionIndex<'p>,
-    exposure: Exposure<'p>,
-    standalone_calls: BTreeMap<usize, BTreeSet<usize>>,
+    calls: BTreeMap<usize, BTreeSet<usize>>,
+    serve_calls: Vec<ServeCall>,
+    suspended: Option<BTreeSet<Task>>,
     standalone_results: BTreeMap<usize, Value>,
     called: BTreeSet<usize>,
     inlined: BTreeSet<usize>,
@@ -233,7 +188,9 @@ impl<'p> Evaluator<'p> {
         if let Some(value) = self.standalone_results.get(&id) {
             return value.clone();
         }
+        let suspended = self.suspended.take();
         let value = self.run(id, id, Vec::new());
+        self.suspended = suspended;
         self.standalone_results.insert(id, value.clone());
         value
     }
@@ -245,26 +202,83 @@ impl<'p> Evaluator<'p> {
             || self.active.len() > MAX_CALL_DEPTH
             || (affects_callee && self.inlined_calls == MAX_INLINED_CALLS);
         if !known && exhausted {
-            let name = self.index.functions[id].signature.ident.to_string();
-            let value = self.hand_over(args, &format!("`{name}`"));
             self.indirect.insert(id);
-            return value;
+            return handed_over(args);
         }
         self.called.insert(id);
+        let is_async = self.index.functions[id].signature.asyncness.is_some();
         let mut value = if affects_callee {
             self.inlined.insert(id);
             self.inlined_calls += 1;
-            self.run(id, self.frame.entry_function, args)
-        } else {
-            if self.exposure.tracks_clients() {
-                self.standalone_calls
-                    .entry(self.frame.entry_function)
-                    .or_default()
-                    .insert(id);
+            let root = self.frame.entry_function;
+            if is_async {
+                self.suspend(|evaluator| evaluator.run(id, root, args))
+            } else {
+                self.run(id, root, args)
             }
-            self.standalone(id)
+        } else {
+            let call = BTreeSet::from([self.task(id)]);
+            let value = self.standalone(id);
+            if is_async {
+                self.future(call, value)
+            } else {
+                self.poll(call);
+                value
+            }
         };
         value.returned_by(id);
+        value
+    }
+
+    fn task(&self, callee: usize) -> Task {
+        Task::Call {
+            caller: self.frame.entry_function,
+            callee,
+        }
+    }
+
+    fn poll(&mut self, tasks: BTreeSet<Task>) {
+        if let Some(suspended) = &mut self.suspended {
+            suspended.extend(tasks);
+            return;
+        }
+        for task in tasks {
+            match task {
+                Task::Call { caller, callee } => {
+                    self.calls.entry(caller).or_default().insert(callee);
+                }
+                Task::Serve(call) => self.serve_calls[call].polled = true,
+            }
+        }
+    }
+
+    fn awaited(&mut self, value: Value) -> Value {
+        match value {
+            Value::Future { runs, output } => {
+                self.poll(runs);
+                *output
+            }
+            value => value,
+        }
+    }
+
+    fn unpolled<T>(&mut self, evaluate: impl FnOnce(&mut Self) -> T) -> (T, BTreeSet<Task>) {
+        let outer = self.suspended.replace(BTreeSet::new());
+        let value = evaluate(self);
+        let tasks = mem::replace(&mut self.suspended, outer).unwrap_or_default();
+        (value, tasks)
+    }
+
+    fn suspend(&mut self, evaluate: impl FnOnce(&mut Self) -> Value) -> Value {
+        let (value, tasks) = self.unpolled(evaluate);
+        self.future(tasks, value)
+    }
+
+    fn future(&mut self, runs: BTreeSet<Task>, value: Value) -> Value {
+        if value.is_unknown() {
+            return Value::future(runs, value);
+        }
+        self.poll(runs);
         value
     }
 
@@ -275,7 +289,13 @@ impl<'p> Evaluator<'p> {
         let mut args = args.into_iter();
         for input in &function.signature.inputs {
             if let FnArg::Typed(input) = input {
-                self.bind(&input.pat, args.next().unwrap_or(Value::Opaque));
+                let value = match args.next() {
+                    None | Some(Value::Opaque) if is_unix_listener(&input.ty) => {
+                        Value::UnixListener
+                    }
+                    value => value.unwrap_or(Value::Opaque),
+                };
+                self.bind(&input.pat, value);
             }
         }
         let tail = self.block(function.block);
@@ -366,7 +386,7 @@ impl<'p> Evaluator<'p> {
     }
 
     fn discard(&mut self, value: Value) {
-        collect_services(self.index, self.exposure, value, &mut |service| {
+        collect_services(value, &mut |service| {
             if service.handed_over {
                 self.exposed.push((self.frame.entry_function, service));
             }
@@ -374,19 +394,9 @@ impl<'p> Evaluator<'p> {
     }
 
     fn expose(&mut self, value: Value) {
-        collect_services(self.index, self.exposure, value, &mut |service| {
+        collect_services(value, &mut |service| {
             self.exposed.push((self.frame.entry_function, service));
         });
-    }
-
-    fn hand_over(&mut self, args: Vec<Value>, callee: &str) -> Value {
-        if self.exposure.tracks_clients() {
-            for arg in args {
-                self.expose(arg.unresolved(callee));
-            }
-            return Value::Opaque;
-        }
-        handed_over(args, callee)
     }
 
     fn eval(&mut self, expr: &Expr) -> Value {
@@ -401,39 +411,42 @@ impl<'p> Evaluator<'p> {
                         };
                     }
                 }
-                self.indirect_call(&path.path);
+                let candidates = self.referenced(&path.path);
+                self.indirect.extend(candidates);
                 Value::Opaque
             }
             Expr::Call(call) => self.call(call),
+            Expr::Struct(value) => self.struct_literal(value),
             Expr::MethodCall(_) => self.method_chain(expr),
             Expr::Paren(expr) => self.eval(&expr.expr),
             Expr::Group(expr) => self.eval(&expr.expr),
             Expr::Try(expr) => self.eval(&expr.expr),
-            Expr::Await(expr) => self.eval(&expr.base),
+            Expr::Await(expr) => {
+                let value = self.eval(&expr.base);
+                self.awaited(value)
+            }
             Expr::Reference(expr) => match self.peek(&expr.expr).cloned() {
                 Some(value) if value.holds_service() => {
                     if expr.mutability.is_some() {
                         self.mutably_borrowed(&expr.expr);
                     }
-                    if self.exposure.tracks_clients() {
-                        value
-                    } else {
-                        Value::Opaque
-                    }
+                    Value::Opaque
                 }
                 Some(value) => value,
                 None => self.eval(&expr.expr),
             },
             Expr::Tuple(tuple) => {
-                Value::Tuple(tuple.elems.iter().map(|expr| self.eval(expr)).collect())
+                Value::tuple(tuple.elems.iter().map(|expr| self.eval(expr)).collect())
             }
             Expr::Block(block) => self.block(&block.block),
             Expr::Unsafe(block) => self.block(&block.block),
-            Expr::Async(block) => self.deferred(|evaluator| evaluator.block(&block.block)),
+            Expr::Async(block) => self
+                .suspend(|evaluator| evaluator.deferred(|evaluator| evaluator.block(&block.block))),
             Expr::Closure(closure) => {
                 let value = self.closure(closure);
-                self.expose(value.unresolved("a closure"));
-                Value::Opaque
+                let futures = value.futures();
+                self.expose(value.unresolved());
+                futures
             }
             Expr::If(branch) => self.if_else(branch),
             Expr::Match(expr) => {
@@ -478,12 +491,18 @@ impl<'p> Evaluator<'p> {
                 };
                 match variable.and_then(|name| self.variable(&name)) {
                     Some(variable) => *variable = value,
-                    None => self.expose(value.unresolved("an assignment")),
+                    None => self.expose(value.unresolved()),
                 }
                 Value::Opaque
             }
             Expr::Macro(expr) if last_segment(&expr.mac.path) == "routes" => {
                 self.routes_macro(&expr.mac)
+            }
+            Expr::Macro(expr) if last_segment(&expr.mac.path) == "pin" => {
+                match expr.mac.parse_body::<Expr>() {
+                    Ok(future) => self.eval(&future),
+                    Err(_) => Value::Opaque,
+                }
             }
             Expr::Macro(expr) => {
                 self.macro_call(&expr.mac);
@@ -513,13 +532,29 @@ impl<'p> Evaluator<'p> {
             .insert(package);
     }
 
-    fn indirect_call(&mut self, path: &syn::Path) {
+    fn calls_method(&mut self, name: &str) -> BTreeSet<Task> {
+        let methods = self
+            .index
+            .methods_named(name, &self.function().file.package);
+        let (suspended, called) = methods
+            .into_iter()
+            .partition::<Vec<_>, _>(|id| self.index.functions[*id].signature.asyncness.is_some());
+        self.poll(called.into_iter().map(|id| self.task(id)).collect());
+        suspended.into_iter().map(|id| self.task(id)).collect()
+    }
+
+    fn referenced(&self, path: &syn::Path) -> Vec<usize> {
         let caller = self.function();
-        if let Some(id) = self.index.nested(caller, path) {
-            self.indirect.insert(id);
-        } else {
-            self.indirect.extend(self.index.candidates(caller, path));
+        match self.index.nested(caller, path) {
+            Some(id) => vec![id],
+            None => self.index.candidates(caller, path),
         }
+    }
+
+    fn indirect_call(&mut self, path: &syn::Path) {
+        let candidates = self.referenced(path);
+        self.poll(candidates.iter().map(|id| self.task(*id)).collect());
+        self.indirect.extend(candidates);
     }
 
     fn peek(&mut self, expr: &Expr) -> Option<&Value> {
@@ -534,7 +569,7 @@ impl<'p> Evaluator<'p> {
         let name = describe(expr).unwrap_or_default();
         if let Some(variable) = self.variable(&name) {
             let value = mem::replace(variable, Value::Opaque);
-            *variable = value.unresolved(&format!("`&mut {name}`"));
+            *variable = value.unresolved();
         }
     }
 
@@ -643,22 +678,26 @@ impl<'p> Evaluator<'p> {
             self.frame.diverged = true;
             return;
         }
+        if self.select(item) {
+            return;
+        }
         let Ok(args) = item.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) else {
             self.unparsed_macro(item);
             return;
         };
+        let polls = matches!(last_segment(&item.path).as_str(), "join" | "try_join");
         for arg in &args {
-            if self.exposure.tracks_clients()
-                || !matches!(arg, Expr::Path(_))
-                || item.path.is_ident("vec")
-            {
+            if polls {
+                let value = self.eval(arg);
+                let value = self.awaited(value);
+                self.expose(value.unresolved());
+            } else if !matches!(arg, Expr::Path(_)) || item.path.is_ident("vec") {
                 self.visit_expr(arg);
             }
         }
     }
 
     fn unparsed_macro(&mut self, item: &Macro) {
-        let reason = format!("`{}!`", last_segment(&item.path));
         if let Ok(references) = item.parse_body_with(macro_references) {
             for reference in references {
                 let path = match reference {
@@ -671,7 +710,7 @@ impl<'p> Evaluator<'p> {
                 if let Some(name) = path.get_ident() {
                     if let Some(variable) = self.variable(&name.to_string()) {
                         let value = mem::replace(variable, Value::Moved);
-                        self.expose(value.unresolved(&reason));
+                        self.expose(value.unresolved());
                         continue;
                     }
                 }
@@ -731,7 +770,7 @@ impl<'ast> Visit<'ast> for Evaluator<'_> {
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
         let value = self.eval(expr);
-        self.expose(value.unresolved("code the analyzer does not follow"));
+        self.expose(value.unresolved());
     }
 
     fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
@@ -750,11 +789,17 @@ fn join_return(previous: Option<Value>, value: Value) -> Value {
 
 fn affects_callee(arg: &Value) -> bool {
     match arg {
-        Value::Service(_) | Value::MethodRouter(_) => true,
+        Value::Service(_) | Value::MethodRouter(_) | Value::UnixListener | Value::Future { .. } => {
+            true
+        }
         Value::Tuple(values) => values.iter().any(affects_callee),
-        Value::Component(layer) | Value::Builder(layer) => layer.timeout != Coverage::Missing,
+        Value::Component(layer) | Value::Builder(layer) => !layer.order.is_empty(),
         Value::Opaque | Value::Moved => false,
     }
+}
+
+fn is_unix_listener(ty: &syn::Type) -> bool {
+    matches!(ty, syn::Type::Path(ty) if last_segment(&ty.path) == "UnixListener")
 }
 
 fn join_scopes(left: Scope, right: Scope) -> Scope {

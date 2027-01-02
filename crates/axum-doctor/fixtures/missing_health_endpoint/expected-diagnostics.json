@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD2006",
+      "severity": "warn",
+      "file_suffix": "src/main.rs",
+      "line": 8,
+      "message_contains": "serves no health endpoint"
+    }
+  ],
+  "allow_extra_diagnostics": false
+}

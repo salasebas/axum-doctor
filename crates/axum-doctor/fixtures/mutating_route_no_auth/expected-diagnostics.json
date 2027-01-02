@@ -5,8 +5,8 @@
       "id": "AXD9001",
       "severity": "warn",
       "file_suffix": "src/main.rs",
-      "line": 4,
-      "message_contains": "no visible auth"
+      "line": 8,
+      "message_contains": "No authentication found"
     }
   ],
   "allow_extra_diagnostics": true

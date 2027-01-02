@@ -1,18 +1,8 @@
 {
   "version": 1,
   "expect": [
-    {
-      "id": "AXD2003",
-      "severity": "error",
-      "line": 15,
-      "message_contains": "registers `GET /v1//users/{}/` 2 times"
-    },
-    { "id": "AXD2006" },
-    { "id": "AXD2010", "severity": "warn", "line": 27 },
-    { "id": "AXD2010", "severity": "warn", "line": 28 },
-    { "id": "AXD2011", "severity": "error", "line": 44 },
-    { "id": "AXD3004", "severity": "info", "line": 25 },
-    { "id": "AXD3004", "severity": "info", "line": 36 }
+    { "id": "AXD2003", "severity": "error", "line": 15, "message_contains": "registers `GET /v1//users/{}/` 2 times" },
+    { "id": "AXD2011", "severity": "error", "line": 44 }
   ],
   "allow_extra_diagnostics": false
 }

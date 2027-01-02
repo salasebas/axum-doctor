@@ -14,8 +14,6 @@ use crate::{
 pub struct OutputConfig {
     /// The caller selects the renderer based on this format.
     pub format: OutputFormat,
-    /// Reserved for callers that support colored output. Core renderers emit plain text.
-    pub color: ColorChoice,
     pub show_confidence: bool,
     pub show_rule_docs: bool,
 }
@@ -24,20 +22,10 @@ impl Default for OutputConfig {
     fn default() -> Self {
         Self {
             format: OutputFormat::Human,
-            color: ColorChoice::Auto,
             show_confidence: true,
             show_rule_docs: true,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum ColorChoice {
-    Always,
-    #[default]
-    Auto,
-    Never,
 }
 
 /// Human-only rendering controls that depend on runtime state, not config files.
@@ -95,7 +83,8 @@ fn rule_json<M: std::fmt::Display>(rule: &RuleMetadata<M>) -> serde_json::Value 
         "id": rule.id,
         "title": rule.title,
         "category": rule.category.as_str(),
-        "enabled_by_default": rule.enabled_by_default,
+        "enabled_by_default": rule.enabled_by_default(),
+        "runs_when": rule.runs_when.as_str(),
         "default_severity": rule.default_severity.as_str(),
         "default_confidence": rule.default_confidence,
         "execution_mode": rule.execution_mode.to_string(),
@@ -407,7 +396,7 @@ fn sarif_rule_from_metadata<M>(metadata: &RuleMetadata<M>) -> serde_json::Value 
     let mut descriptor = json!({
         "id": metadata.id,
         "name": metadata.title,
-        "defaultConfiguration": { "enabled": metadata.enabled_by_default },
+        "defaultConfiguration": { "enabled": metadata.enabled_by_default() },
         "shortDescription": { "text": metadata.title },
         "fullDescription": { "text": metadata.explanation },
         "help": { "text": metadata.remediation }

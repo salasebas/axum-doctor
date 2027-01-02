@@ -276,7 +276,7 @@ pub(super) fn auth_markers(expr: &Expr, config: &DoctorConfig, file: &SourceFile
         .collect()
 }
 
-pub(super) fn method_span(file: &SourceFile, method_call: &ExprMethodCall) -> SourceSpan {
+pub(crate) fn method_span(file: &SourceFile, method_call: &ExprMethodCall) -> SourceSpan {
     let start = span_start(method_call.method.span());
     file.span_at(start.line, start.column + 1)
 }
@@ -316,7 +316,7 @@ pub(super) fn expr_reference(expr: &Expr, file: &SourceFile) -> String {
     }
 }
 
-pub(super) fn join_paths(prefix: &str, path: &str) -> String {
+pub(crate) fn join_paths(prefix: &str, path: &str) -> String {
     if prefix.is_empty() {
         path.to_owned()
     } else if prefix.ends_with('/') {

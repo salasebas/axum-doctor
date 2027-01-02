@@ -12,11 +12,10 @@ readme = "README.md"
 all-features = true
 
 [features]
-rust-rules = ["dep:proc-macro2", "dep:semver", "dep:syn"]
+rust-rules = ["dep:proc-macro2", "dep:syn"]
 
 [dependencies]
 proc-macro2 = { workspace = true, optional = true }
-semver = { workspace = true, optional = true }
 syn = { workspace = true, optional = true }
 camino.workspace = true
 serde.workspace = true

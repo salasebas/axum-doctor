@@ -4,16 +4,12 @@
     reason = "each test parses its own source text"
 )]
 
-use std::collections::BTreeSet;
-
 use camino::Utf8Path;
 use syn::spanned::Spanned;
 use web_doctor_core::rust_rules::{
-    dbg_macro, debug_prints, docker_debug_build, docker_latest, duplicate_runtime_crates,
-    hardcoded_bind, hardcoded_secret,
+    dbg_macro,
     missing_lockfile::{self, Lockfile},
-    missing_tracing_subscriber, reqwest_client_without_timeout, suppression_missing_reason,
-    unparsed_source, unused_suppression, workspace_resolver, HandlerRule, Source, TestCode,
+    suppression_missing_reason, unparsed_source, unused_suppression, HandlerRule, Source, TestCode,
 };
 use web_doctor_core::{RuleMetadata, RuleMetadataSpec, SourceSpan, Suppression, SuppressionConfig};
 
@@ -44,13 +40,6 @@ fn source_checks_use_the_callers_ids_paths_and_in_memory_text(
         diagnostic.docs_url.as_deref(),
         Some("https://example.org/server/docs/rules/APP01.md")
     );
-
-    let bind = metadata(hardcoded_bind::spec("APP02"));
-    assert_eq!(
-        hardcoded_bind::check(&bind, source(r#"TcpListener::bind("127.0.0.1:9000")"#)).len(),
-        1
-    );
-    assert!(hardcoded_bind::check(&bind, source("TcpListener::bind(settings.address)")).is_empty());
     Ok(())
 }
 
@@ -104,25 +93,6 @@ fn masking_test_code_keeps_mixed_cfg_conditions() -> Result<(), Box<dyn std::err
     let syntax = syn::parse_file(text)?;
     assert_eq!(TestCode::find(&syntax).mask(text), text);
     Ok(())
-}
-
-#[test]
-fn hardcoded_bind_skips_port_zero_and_reports_the_first_remaining_bind_per_line() {
-    let rule = metadata(hardcoded_bind::spec("APP02"));
-    let file = source(
-        r#"TcpListener::bind("0.0.0.0:0");
-TcpListener::bind("127.0.0.1:0"); TcpListener::bind("127.0.0.1:8080"); TcpListener::bind("0.0.0.0:80");
-SocketAddr::from(([0, 0, 0, 0], 0));
-SocketAddr::from(([127, 0, 0, 1], 0u16));
-SocketAddr::from(([0, 0, 0, 0], 8080u16));
-SocketAddr::from(([127, 0, 0, 1], 0 + port));"#,
-    );
-    let findings = hardcoded_bind::check(&rule, file);
-    assert_eq!(
-        findings.into_iter().map(|d| d.span).collect::<Vec<_>>(),
-        [(2, 35), (5, 1), (6, 1)]
-            .map(|(line, column)| Some(SourceSpan::new(file.path, line, column)))
-    );
 }
 
 #[test]
@@ -226,133 +196,49 @@ fn debug_macros_are_reported_only_where_production_code_invokes_them(
 }
 
 #[test]
-fn prints_are_reported_only_in_the_ranges_the_analyzer_marks_as_server_code(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let rule = metadata(debug_prints::spec("PRINT"));
-    let file = source(
-        r#"fn cli() {
-    println!("result");
-}
-fn serve() {
-    println!("listening"); eprintln!("ready");
-    std::eprintln! { "failed" }
-    print_table("println!(example)");
-    dbg!(state);
-    #[cfg(test)]
-    println!("test");
-}"#,
-    );
-    let syntax = syn::parse_file(file.text)?;
-    assert!(debug_prints::check(&rule, file, &syntax, &[]).is_empty());
-    let server = syntax.items[1].span();
-    let findings = debug_prints::check(&rule, file, &syntax, &[server.start()..server.end()]);
-    assert_eq!(
-        findings.into_iter().map(|d| d.span).collect::<Vec<_>>(),
-        [(5, 5), (5, 28), (6, 5)]
-            .map(|(line, column)| Some(SourceSpan::new(file.path, line, column)))
-    );
-    Ok(())
-}
-
-#[test]
-fn secret_diagnostics_preserve_source_lines_and_redact_values(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let rule = metadata(hardcoded_secret::spec("APP03"));
-    let file = source("fn main() {\n    let password = \"sentinel-value\";\n}");
-    let findings = hardcoded_secret::check(&rule, file, &syn::parse_file(file.text)?);
-    assert_eq!(findings.len(), 1);
-    assert_eq!(findings[0].span, Some(SourceSpan::new(file.path, 2, 20)));
-    let json = serde_json::to_string(&findings)?;
-    assert!(json.contains("APP03 hardcoded secret-like value"));
-    assert!(!json.contains("sentinel-value"));
-    let file = source(r#"fn main() { let password = "first"; let password = "second"; }"#);
-    let findings = hardcoded_secret::check(&rule, file, &syn::parse_file(file.text)?);
-    assert_eq!(findings.len(), 2);
-    assert_ne!(findings[0].fingerprint, findings[1].fingerprint);
-    Ok(())
-}
-
-#[test]
-fn secret_checks_skip_only_explicit_test_contexts() -> Result<(), Box<dyn std::error::Error>> {
-    let rule = metadata(hardcoded_secret::spec("APP03"));
+fn debug_checks_skip_only_explicit_test_contexts() -> Result<(), Box<dyn std::error::Error>> {
+    let rule = metadata(dbg_macro::spec("APP03"));
     let file = source(
         r#"#[cfg(test)]
 mod fixtures {
-    mod inner { const SECRET: &str = "nested"; }
-    fn setup() { let password = "local"; }
+    mod inner { const SECRET: u8 = dbg!(1); }
+    fn setup() { let password = dbg!(1); }
 }
-#[test] fn sync() { credentials.token = "sync"; }
+#[test] fn sync() { credentials.token = dbg!(1); }
 #[tokio::test(flavor = "current_thread")]
-async fn asynchronous() { let _ = Auth { api_key: "async" }; }
-#[cfg(test)] static TOKEN: &str = "static";
-#[cfg(test)] fn helper() { let password = "helper"; }
-#[cfg(test)] impl Auth { fn stub() { let token = "stub"; } }
-#[cfg(any(test, feature = "server"))] const API_KEY: &str = "mixed";
-#[cfg(not(test))] const PASSWORD: &str = "production";
-#[other::test] fn unknown() { let token = "unknown"; }
-mod tests { const TOKEN: &str = "name-only"; }
-#[cfg(all(test, feature = "server"))] mod mocks { const SECRET: &str = "test"; }
+async fn asynchronous() { let _ = Auth { api_key: dbg!(1) }; }
+#[cfg(test)] static TOKEN: u8 = dbg!(1);
+#[cfg(test)] fn helper() { let password = dbg!(1); }
+#[cfg(test)] impl Auth { fn stub() { let token = dbg!(1); } }
+#[cfg(any(test, feature = "server"))] const API_KEY: u8 = dbg!(1);
+#[cfg(not(test))] const PASSWORD: u8 = dbg!(1);
+#[other::test] fn unknown() { let token = dbg!(1); }
+mod tests { const TOKEN: u8 = dbg!(1); }
+#[cfg(all(test, feature = "server"))] mod mocks { const SECRET: u8 = dbg!(1); }
 fn configure() {
-    #[cfg(test)] { let token = "test"; }
-    #[cfg(test)] settings.password = "test";
-    let _ = Auth { #[cfg(test)] token: "test", password: "production" };
-    #[cfg(test)] configure(Auth { token: "test" });
+    #[cfg(test)] { let token = dbg!(1); }
+    #[cfg(test)] settings.password = dbg!(1);
+    let _ = Auth { #[cfg(test)] token: dbg!(1), password: dbg!(1) };
+    #[cfg(test)] configure(Auth { token: dbg!(1) });
     match input {
-        #[cfg(test)] 1 => { let password = "test"; }
+        #[cfg(test)] 1 => { let password = dbg!(1); }
         _ => {}
     }
 }
-#[cfg(test,)] const SECRET: &str = "test";
+#[cfg(test,)] const SECRET: u8 = dbg!(1);
 async fn setup() {
-    #[cfg(test)] configure(Auth { token: "test" }).await;
-    #[cfg(test)] configure(Auth { password: "test" })?;
+    #[cfg(test)] configure(Auth { token: dbg!(1) }).await;
+    #[cfg(test)] configure(Auth { password: dbg!(1) })?;
 }"#,
     );
-    let findings = hardcoded_secret::check(&rule, file, &syn::parse_file(file.text)?);
+    let findings = dbg_macro::check(&rule, file, &syn::parse_file(file.text)?);
     assert_eq!(
         findings.into_iter().map(|d| d.span).collect::<Vec<_>>(),
-        [(12, 61), (13, 42), (14, 43), (15, 33), (20, 58)]
+        [(12, 59), (13, 40), (14, 43), (15, 31), (20, 59)]
             .map(|(line, column)| Some(SourceSpan::new(file.path, line, column)))
     );
-    let file = source("#![cfg(test)]\nconst SECRET: &str = \"crate\";");
-    assert!(hardcoded_secret::check(&rule, file, &syn::parse_file(file.text)?).is_empty());
-    Ok(())
-}
-
-#[test]
-fn secret_checks_require_both_metadata_role_and_matching_value(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let rule = metadata(hardcoded_secret::spec("APP03"));
-    let count = |name: &str, value: &str| -> syn::Result<usize> {
-        let text = format!(r#"const {name}: &str = "{value}";"#);
-        Ok(hardcoded_secret::check(&rule, source(&text), &syn::parse_file(&text)?).len())
-    };
-    for (name, value) in [
-        ("AUTH_TOKEN_HEADER", "x-client-auth-token"),
-        ("TOKEN_HEADER_NAME", "X-Upload-Token"),
-        ("token_url", "https://login.invalid/v1/token"),
-        ("TOKEN_URL", "http://localhost:8080/token"),
-        ("TOKEN_PREFIX", "qrx"),
-        ("ACCESS_TOKEN_PREFIX", "dev_"),
-        ("TOKEN_ERROR", "Invalid access token format."),
-        (
-            "TOKEN_FORMAT_ERROR",
-            "The access token has an invalid format.",
-        ),
-    ] {
-        assert_eq!(count(name, value)?, 0, "{name}");
-        assert_eq!(count(name, "SYNTHETIC_7vL92")?, 1, "{name}");
-        assert_eq!(count("ACCESS_TOKEN", value)?, 1, "{name}");
-    }
-    for (name, value) in [
-        ("TOKEN_URL", "https://user:password@login.invalid/token"),
-        ("TOKEN_URL", "https://login.invalid/token?key=synthetic"),
-        ("TOKEN_HEADER", "x-A78_z-token"),
-        ("TOKEN_PREFIX", "a9k"),
-        ("TOKEN_FORMAT_ERROR", "SYNTHETIC 78"),
-    ] {
-        assert_eq!(count(name, value)?, 1, "{name}");
-    }
+    let file = source("#![cfg(test)]\nconst SECRET: u8 = dbg!(1);");
+    assert!(dbg_macro::check(&rule, file, &syn::parse_file(file.text)?).is_empty());
     Ok(())
 }
 
@@ -384,15 +270,14 @@ async fn query() {
         .connect("postgres://private").await;
     vars::var("private")
         .expect ("private");
-    result.unwrap().unwrap();
+    load().await.expect ("private").unwrap();
     if false { core::unimplemented!("private"); }
     std::panic! ["private"];
 }"#;
     for (rule, positions) in [
         (HandlerRule::DatabasePool, vec![(8, 10)]),
         (HandlerRule::HttpClient, vec![(5, 5)]),
-        (HandlerRule::Environment, vec![(9, 5)]),
-        (HandlerRule::Unwrap, vec![(10, 10), (11, 12), (11, 21)]),
+        (HandlerRule::Unwrap, vec![(11, 18)]),
         (HandlerRule::Placeholder, vec![(12, 16)]),
         (HandlerRule::Panic, vec![(13, 5)]),
     ] {
@@ -424,18 +309,17 @@ fn query() {
     const EXAMPLE: () = panic!();
     #[cfg(test)] let _ = reqwest::Client::new();
     #[cfg(test)] panic!("test");
-    #[cfg(test)] { std::env::var("PORT").unwrap(); }
+    #[cfg(test)] { load(std::env::var("PORT")).await.unwrap(); }
     stringify!(todo!());
     quote::quote!(panic!());
     custom::todo!();
     custom::panic!();
-    format!("{}", { #[cfg(test)] result.unwrap(); 1 });
+    format!("{}", { #[cfg(test)] load().await.unwrap(); 1 });
     "todo!() .unwrap() panic!( Client::new()"
 }"#;
     for rule in [
         HandlerRule::DatabasePool,
         HandlerRule::HttpClient,
-        HandlerRule::Environment,
         HandlerRule::Unwrap,
         HandlerRule::Placeholder,
         HandlerRule::Panic,
@@ -450,12 +334,12 @@ fn handler_calls_inside_macros_keep_their_locations() -> Result<(), Box<dyn std:
     let text = r#"mod todo {}
 use crate::models::panic;
 fn query() {
-    json!({ "port": std::env::var("PORT").unwrap() });
+    json!({ "port": std::env::var("PORT").unwrap(), "user": read().await.unwrap() });
     tokio::join!(async { reqwest::Client::builder().build() }, async { todo!() });
     tracing::info!("{}", std::env::var("MODE").unwrap());
     tokio::select! { _ = ready() => panic!("failed") }
-    vec![read().unwrap(); std::env::var("N").unwrap().len()];
-    debug_assert!(read().unwrap());
+    vec![read().await.unwrap(); std::env::var("N").unwrap().len()];
+    debug_assert!(read().await.unwrap());
     json!({ "example": stringify!(panic!()) });
     macro_rules! todo { () => { "custom" } }
     todo!();
@@ -463,8 +347,7 @@ fn query() {
 }"#;
     for (rule, lines) in [
         (HandlerRule::HttpClient, vec![5]),
-        (HandlerRule::Environment, vec![4, 6, 8]),
-        (HandlerRule::Unwrap, vec![4, 6, 8, 8, 9]),
+        (HandlerRule::Unwrap, vec![4, 8, 9]),
         (HandlerRule::Placeholder, vec![5, 13]),
         (HandlerRule::Panic, vec![7]),
     ] {
@@ -485,7 +368,7 @@ mod api {
     macro_rules! run { ($e:expr) => { $e } }
     fn query() {
         todo!();
-        run!(std::env::var("IN").unwrap());
+        run!(load(std::env::var("IN")).await.unwrap());
         external!(let var = item);
         var("OUT");
         std::todo!();
@@ -499,7 +382,6 @@ mod api {
     let handler = items.last().ok_or("missing handler")?.span();
     let handlers = [handler.start()..handler.end()];
     for (rule, expected) in [
-        (HandlerRule::Environment, vec![7, 9]),
         (HandlerRule::Unwrap, vec![7]),
         (HandlerRule::Placeholder, vec![10]),
     ] {
@@ -515,36 +397,8 @@ mod api {
 }
 
 #[test]
-fn local_values_hide_environment_imports_only_in_scope() -> Result<(), Box<dyn std::error::Error>> {
-    let text = r#"use std::env::{var as lookup, *};
-fn var(_: &str) {}
-fn query() {
-    var("local");
-    let _ = |lookup: fn(&str)| lookup("local");
-    match source { Some(lookup) => lookup("local"), None => () }
-    {
-        let lookup = lookup("real").map(|_| |_: &str| ()).unwrap();
-        lookup("local");
-    }
-    #[cfg(test)] let lookup = mock;
-    lookup("real");
-    if let Some(lookup) = source { lookup("local"); } else { lookup("real"); }
-    for lookup in sources { lookup("local"); }
-    while let Some(lookup) = sources.pop() { lookup("local"); }
-    lookup("real");
-}"#;
-    let findings = handler_findings(HandlerRule::Environment, text)?;
-    let lines = findings
-        .into_iter()
-        .filter_map(|d| d.span.map(|s| s.line))
-        .collect::<Vec<_>>();
-    assert_eq!(lines, [8, 12, 13, 16]);
-    Ok(())
-}
-
-#[test]
 fn handlers_require_evidence_for_the_callee() -> Result<(), Box<dyn std::error::Error>> {
-    use HandlerRule::{DatabasePool, Environment, HttpClient, Panic, Placeholder, Unwrap};
+    use HandlerRule::{DatabasePool, HttpClient, Panic, Placeholder, Unwrap};
     for (rule, body, expected) in [
         (DatabasePool, "use sqlx::{postgres::*, *}; PgPool::connect(url);", 1),
         (HttpClient, "use reqwest::{blocking::*, *}; Client::new();", 0),
@@ -587,25 +441,27 @@ fn handlers_require_evidence_for_the_callee() -> Result<(), Box<dyn std::error::
             1,
         ),
         (
-            Environment,
-            "use std::env::{var as read, var_os, vars, vars_os};
-             read(key); var_os(key); vars(); vars_os();",
-            4,
-        ),
-        (
-            Environment,
-            "env::var(key); other::env::var(key); std::env::var;",
+            Unwrap,
+            "load().await.unwrap_or(1); load().await.unwrap(1); load().await.expect();",
             0,
         ),
         (
             Unwrap,
-            "value.unwrap_or(1); value.unwrap(1); value.expect();",
-            0,
-        ),
-        (
-            Unwrap,
-            r#"println!("{}", async { result.unwrap() }.await);"#,
+            r#"println!("{}", async { load().await.unwrap() }.await);"#,
             1,
+        ),
+        (
+            Unwrap,
+            r#"store.get(id).await.map_err(wrap).unwrap(); (file.read(buf).await).expect("read");"#,
+            2,
+        ),
+        (
+            Unwrap,
+            "value.unwrap(); task.await.unwrap(); tokio::spawn(run()).await.unwrap();
+             state.lock().await.unwrap(); state.write().await.unwrap();
+             permits.acquire().await.unwrap(); tasks.join_next().await.unwrap();
+             tokio::spawn(async { load().await.unwrap() });",
+            0,
         ),
         (
             Placeholder,
@@ -650,23 +506,13 @@ fn handler_selection_requires_the_exact_function_span() -> Result<(), Box<dyn st
     Ok(())
 }
 
-fn untimed_client_lines(text: &str) -> syn::Result<Vec<usize>> {
-    let meta = metadata(reqwest_client_without_timeout::spec("CLIENT"));
-    let syntax = syn::parse_file(text)?;
-    let findings = reqwest_client_without_timeout::check(&meta, source(text), &syntax);
-    Ok(findings
-        .into_iter()
-        .filter_map(|finding| finding.span.map(|span| span.line))
-        .collect())
-}
-
-fn untimed_clients_in(items: &str, body: &str) -> syn::Result<usize> {
-    let body = body.replace("NEW", "reqwest::Client::builder()");
-    Ok(untimed_client_lines(&format!("{items}\nfn run() {{ {body} }}"))?.len())
+fn clients_in(items: &str, body: &str) -> Result<usize, Box<dyn std::error::Error>> {
+    let text = format!("{items}\nfn run() {{ {body} }}");
+    Ok(handler_findings(HandlerRule::HttpClient, &text)?.len())
 }
 
 #[test]
-fn client_timeouts_resolve_reqwest_names() -> Result<(), Box<dyn std::error::Error>> {
+fn clients_resolve_reqwest_names() -> Result<(), Box<dyn std::error::Error>> {
     let build = "Client::builder().build();";
     for (items, body) in [
         ("", "reqwest::Client::builder().build();"),
@@ -698,12 +544,8 @@ fn client_timeouts_resolve_reqwest_names() -> Result<(), Box<dyn std::error::Err
             "#[cfg(test)] use fake::Client; #[cfg(not(test))] use reqwest::Client;",
             build,
         ),
-        (
-            "mod inner { use reqwest::Client; fn run() { Client::builder().build(); } }",
-            "",
-        ),
     ] {
-        assert_eq!(untimed_clients_in(items, body)?, 1, "{items} {body}");
+        assert_eq!(clients_in(items, body)?, 1, "{items} {body}");
     }
     for (items, body) in [
         ("struct OtherClient;", "OtherClient::builder().build();"),
@@ -718,26 +560,6 @@ fn client_timeouts_resolve_reqwest_names() -> Result<(), Box<dyn std::error::Err
             "struct Client; Client::builder().build();",
         ),
         (
-            "use reqwest::Client; fn f<Client: Widget>() { Client::builder().build(); }",
-            "",
-        ),
-        (
-            "use reqwest::Client; impl<Client: Widget> App<Client> { fn f() { Client::builder().build(); } }",
-            "",
-        ),
-        (
-            "use reqwest::Client; impl App { fn f<Client: Widget>() { Client::builder().build(); } }",
-            "",
-        ),
-        (
-            "use reqwest::Client; trait Connect<Client: Widget> { fn f() { Client::builder().build(); } }",
-            "",
-        ),
-        (
-            "use reqwest::Client; trait Connect { fn f<Client: Widget>() { Client::builder().build(); } }",
-            "",
-        ),
-        (
             "type Web = local::Client;",
             "use reqwest as local; Web::builder().build();",
         ),
@@ -749,205 +571,20 @@ fn client_timeouts_resolve_reqwest_names() -> Result<(), Box<dyn std::error::Err
             "#[cfg(a)] use reqwest::Client; #[cfg(not(a))] use fake::Client;",
             build,
         ),
-        (
-            "use reqwest::Client; mod inner { fn run() { Client::builder().build(); } }",
-            "",
-        ),
-        ("", "reqwest::blocking::Client::builder().build();"),
-        ("use reqwest::blocking::Client;", build),
     ] {
-        assert_eq!(untimed_clients_in(items, body)?, 0, "{items} {body}");
+        assert_eq!(clients_in(items, body)?, 0, "{items} {body}");
     }
     Ok(())
 }
 
 #[test]
-fn client_timeouts_follow_each_builder() -> Result<(), Box<dyn std::error::Error>> {
-    for body in [
-        "NEW.connect_timeout(limit).read_timeout(limit).build();",
-        "NEW.build()?.get(url).timeout(limit);",
-        "let _ = Some(NEW.build());",
-        "dbg!(NEW.build());",
-        "let slow = NEW; let fast = NEW.timeout(limit); fast.build(); slow.build();",
-        "let b = NEW; if let Ok(b) = b.build() {}",
-        "let b = NEW; if let Some(b) = existing { b } else { b.build() }",
-        "let b = NEW; let b = match proxy { Some(p) => b.proxy(p), None => b }; b.build();",
-        "let mut b = NEW; for cert in certs { b = b.add_root_certificate(cert); } b.build();",
-        "let b = NEW; let f = |b: Url| b.host(); b.build();",
-        "let b = NEW; stringify!(b.timeout(limit)); b.build();",
-        "let b; if fast { b = NEW.timeout(limit); } else { b = NEW; } b.build();",
-        "let b = if fast { NEW.timeout(limit) } else { NEW }; b.build();",
-        "let mut b = NEW; b = NEW.no_proxy(); b.build();",
-        "let mut b; if fast { b = NEW; } else { b = NEW; b = b.timeout(limit); } b.build();",
-        "let mut b = NEW.timeout(limit); if fast { b = NEW; } else { b = b.timeout(limit); } b.build();",
-        "let mut b = NEW; match mode { A => b = NEW, B => b = b.timeout(limit) } b.build();",
-        "let mut b = NEW; if fast { b = NEW.timeout(limit); } b.build();",
-        "let b = NEW; { let mut b = other; b = NEW.timeout(limit); b.build(); } b.build();",
-        "let b = NEW; eprintln!(\"{:?}\", b); log(&b); b.build();",
-        "(if fast { NEW.timeout(limit) } else { NEW }).build();",
-        "let b; #[cfg(unix)] { b = NEW; } #[cfg(not(unix))] { b = NEW.timeout(limit); } b.build();",
-        "let b; #[cfg(unix)] b = NEW; #[cfg(not(unix))] b = NEW.timeout(limit); b.build();",
-        "#[cfg(unix)] let b = NEW; #[cfg(not(unix))] let b = NEW.timeout(limit); b.build();",
-        "let mut b = NEW; let Some(p) = proxy else { b = NEW.timeout(limit); return b.build(); }; b.proxy(p).build();",
-        "let mut b = NEW.timeout(limit); for e in all { let Some(p) = e else { b = NEW; break; }; b = b.proxy(p); } b.build();",
-        "let mut b = NEW.timeout(limit); for e in all { let Some(p) = e else { b = NEW; continue; }; b = b.proxy(p); } b.build();",
-        "let b = NEW; b.build(); #[cfg(extra)] let b = NEW; #[cfg(extra)] let c = b.timeout(limit).build();",
-        "let mut b = NEW; b.build(); #[cfg(extra)] { b = NEW; } #[cfg(extra)] let c = b.timeout(limit).build();",
-        "#[cfg(a)] let b = NEW; #[cfg(a)] let c = b.build(); #[cfg(not(a))] let b = NEW; #[cfg(not(a))] let c = b.timeout(limit).build();",
-    ] {
-        assert_eq!(untimed_clients_in("", body)?, 1, "{body}");
-    }
-    for body in [
-        "NEW;",
-        "NEW.timeout(limit).build();",
-        "configure(NEW).build();",
-        "let mut b = NEW; b = configure(b); b.build();",
-        "let mut b = NEW; if slow { b = configure(b); } b.build();",
-        "let b = NEW; let b = match limit { Some(t) => configure(b, t), None => b }; b.build();",
-        "let mut b = NEW; for hook in hooks { b = hook.apply(b); } b.build();",
-        "let mut b = NEW; if slow { b = b.timeout(limit); } b.build();",
-        "let b = NEW; let b = match limit { Some(t) => b.timeout(t), None => b }; b.build();",
-        "let mut b = NEW; if fast { b = NEW.timeout(a); } else { b = NEW.timeout(c); } b.build();",
-        "let mut b = NEW; configure(&mut b); b.build();",
-        "let b = NEW; #[cfg(unix)] let b = b.timeout(limit); b.build();",
-        "let b = NEW; match limit { Some(t) => b.timeout(t).build(), None => b.build() };",
-        "let b = NEW; match limit { None => b.build(), Some(t) => b.timeout(t).build() };",
-        "let b = NEW; #[cfg(a)] let c = b.build(); #[cfg(not(a))] let c = b.timeout(limit).build();",
-        "let b = NEW; #[cfg(a)] let c = b.timeout(limit).build(); #[cfg(not(a))] let c = b.build();",
-        "let b = NEW; let f = |b: Widget| b.build();",
-        "stringify!(NEW.build());",
-        "std::stringify!(NEW.build());",
-        "// NEW.build()\n",
-        "let text = \"NEW.build()\";",
-    ] {
-        assert_eq!(untimed_clients_in("", body)?, 0, "{body}");
-    }
-    Ok(())
-}
-
-#[test]
-fn client_timeouts_cover_production_items_only() -> Result<(), Box<dyn std::error::Error>> {
-    let build = "{ reqwest::Client::builder().build(); }";
-    let text = format!(
-        "static CLIENT: LazyLock<Client> = LazyLock::new(|| {build});
-        impl App {{
-            fn new() {build}
-            const NEW: fn() = || {build};
-            #[cfg(test)] fn fake() {build}
-            #[cfg(test)] const FAKE: fn() = || {build};
-        }}
-        trait Connect {{
-            fn connect() {build}
-            const CONNECT: fn() = || {build};
-            #[cfg(test)] fn fake() {build}
-            #[cfg(test)] const FAKE: fn() = || {build};
-        }}
-        fn run() {{
-            #[cfg(test)] let client = {build};
-            #[cfg(test)] assert!({build});
-            App {{ #[cfg(test)] client: {build} }};
-            App {{ client: {build} }};
-            match mode {{ #[cfg(test)] Mode::Test => {build} }}
-        }}
-        #[test] fn case() {build}
-        #[cfg(test)] mod tests {{ fn helper() {build} }}"
-    );
-    assert_eq!(untimed_client_lines(&text)?, [1, 3, 4, 9, 10, 18]);
-    assert!(untimed_client_lines(&format!("#![cfg(test)]\nfn run() {build}"))?.is_empty());
-
-    let meta = metadata(reqwest_client_without_timeout::spec("CLIENT"));
-    let text = "fn run() { reqwest::Client::builder().build(); }";
-    let findings =
-        reqwest_client_without_timeout::check(&meta, source(text), &syn::parse_file(text)?);
-    assert_eq!(findings.len(), 1);
-    assert_eq!(
-        findings[0].span,
-        Some(SourceSpan::new("src/main.rs", 1, 12))
-    );
-    Ok(())
-}
-
-#[test]
-fn deployment_checks_distinguish_debug_and_release_images() {
-    let image = metadata(docker_latest::spec("IMAGE"));
-    let build = metadata(docker_debug_build::spec("BUILD"));
-    let text = "FROM rust:latest\nRUN cargo build";
-    let release = "FROM rust:1.91\nRUN cargo build --release";
-    for file in [
-        "Dockerfile",
-        "services/api/Dockerfile",
-        "services/web/Dockerfile",
-    ] {
-        let path = Utf8Path::new(file);
-        let tags = docker_latest::check(&image, path, text);
-        let builds = docker_debug_build::check(&build, path, text);
-        assert_eq!(tags.len(), 1);
-        assert_eq!(builds.len(), 1);
-        assert_eq!(tags[0].span, Some(SourceSpan::new(path, 1, 1)));
-        assert_eq!(builds[0].span, Some(SourceSpan::new(path, 2, 1)));
-        assert_eq!(tags[0].fingerprint, format!("IMAGE:{file}:1"));
-        assert_eq!(builds[0].fingerprint, format!("BUILD:{file}:2"));
-        assert!(docker_latest::check(&image, path, release).is_empty());
-        assert!(docker_debug_build::check(&build, path, release).is_empty());
-    }
-}
-
-#[test]
-fn docker_debug_build_reports_each_offending_source_line_once() {
-    let build = metadata(docker_debug_build::spec("BUILD"));
-    let path = Utf8Path::new("api/Dockerfile");
-    let text = r#"RUN cargo build --release && \
-    cargo build && cargo build --profile dev
-RUN echo 'skip && cargo build' # && cargo build
-RUN cargo build # --release
-RUN cargo build --profile \
-    release
-RUN cargo build&&cargo build -r
-"#;
-    let builds = docker_debug_build::check(&build, path, text);
-    assert_eq!(
-        builds
-            .iter()
-            .map(|d| d.fingerprint.as_str())
-            .collect::<Vec<_>>(),
-        [
-            "BUILD:api/Dockerfile:2",
-            "BUILD:api/Dockerfile:4",
-            "BUILD:api/Dockerfile:7"
-        ]
-    );
-}
-
-#[test]
-fn cargo_checks_accept_application_and_dependency_facts_from_any_analyzer() {
+fn missing_lockfile_is_reported_for_each_application() {
     let lock = metadata(missing_lockfile::spec("LOCK"));
     assert_eq!(
         missing_lockfile::check(&lock, Lockfile::Missing, ["api", "worker"]).len(),
         2
     );
     assert!(missing_lockfile::check(&lock, Lockfile::Present, ["api"]).is_empty());
-    let resolver = metadata(workspace_resolver::spec("RESOLVER"));
-    assert_eq!(workspace_resolver::check(&resolver, None).len(), 1);
-    assert!(workspace_resolver::check(&resolver, Some("3")).is_empty());
-    let versions = metadata(duplicate_runtime_crates::spec("VERSIONS"));
-    let mixed = BTreeSet::from(["1.0.0".into(), "2.0.0".into()]);
-    let compatible = BTreeSet::from(["1.0.0".into(), "1.1.0".into()]);
-    let results =
-        duplicate_runtime_crates::check(&versions, [("runtime", &mixed), ("library", &compatible)]);
-    assert_eq!(results.len(), 1);
-    assert!(results[0].message.contains("`runtime`"));
-}
-
-#[test]
-fn tracing_checks_all_sources_of_the_selected_package() {
-    let meta = metadata(missing_tracing_subscriber::spec("TRACE"));
-    assert!(missing_tracing_subscriber::check(&meta, "api", ["fn main() {}"]).is_some());
-    assert!(missing_tracing_subscriber::check(
-        &meta,
-        "api",
-        ["fn main() {}", "tracing_subscriber::fmt::init();"]
-    )
-    .is_none());
 }
 
 #[test]

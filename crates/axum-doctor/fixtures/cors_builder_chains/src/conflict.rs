@@ -1,6 +1,6 @@
 pub fn policies() {
     let private = CorsLayer::new().allow_origin(exact).allow_credentials(true);
-    let _ = Router::new()
+    let app = Router::new()
         .layer(
             tower_http::cors::CorsLayer::permissive()
                 .allow_credentials(false)

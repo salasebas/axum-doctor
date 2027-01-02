@@ -6,13 +6,15 @@ use syn::visit::Visit;
 use syn::{Block, Expr, ExprPath, Item, ItemFn, Stmt, Type};
 
 use crate::model::{
-    Confidence, HttpMethod, RouteInfo, RouterTopology, SourceFile, SourceSpan, SourceTarget,
-    UnresolvedRouteReference, UnresolvedRouteReferenceKind, UseImport,
+    BuildPanic, Confidence, HttpMethod, PathRegistration, RouteInfo, RouterTopology, SourceFile,
+    SourceSpan, SourceTarget, UnresolvedRouteReference, UnresolvedRouteReferenceKind, UseImport,
 };
 use crate::source_index::imports_of;
 
 use super::paths::{path_segments, rooted_segments, rooted_target, ABSOLUTE};
 use super::symbols::{Caller, FunctionSymbolIndex};
+
+const MAX_NESTED_OPERATIONS: usize = 4_096;
 
 #[derive(Debug, Default)]
 pub(super) struct ExtractedTopology {
@@ -20,6 +22,8 @@ pub(super) struct ExtractedTopology {
     pub(super) routers: Vec<RouterTopology>,
     pub(super) unresolved_references: Vec<UnresolvedRouteReference>,
     pub(super) handler_keys: BTreeSet<FunctionSymbolKey>,
+    pub(super) registrations: Vec<Vec<PathRegistration>>,
+    pub(super) build_panics: Vec<BuildPanic>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -35,6 +39,35 @@ pub(super) struct RouterSummary {
     pub(super) span: SourceSpan,
     pub(super) operations: Vec<RouterCall>,
     pub(super) initial_confidence: Confidence,
+}
+
+impl RouterSummary {
+    /// Rejects routers that hold so many copies of each other that every level doubles them.
+    pub(super) fn can_be_nested(&self) -> bool {
+        self.total_operations() <= MAX_NESTED_OPERATIONS
+    }
+
+    fn total_operations(&self) -> usize {
+        let nested = self.operations.iter().map(|call| {
+            let router = match &call.operation {
+                RouterOperation::Nest(nest) => &nest.router,
+                RouterOperation::Merge(merge) => &merge.router,
+                _ => return 1,
+            };
+            1 + router
+                .summary
+                .as_ref()
+                .map_or(0, |child| child.total_operations())
+        });
+        nested.sum()
+    }
+
+    pub(super) fn conditional_if(mut self, is_conditional: bool) -> Self {
+        for call in &mut self.operations {
+            call.conditional |= is_conditional;
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,18 +89,18 @@ pub(super) struct BlockScope {
     pub(super) imports: Vec<UseImport>,
     pub(super) types: BTreeMap<String, LocalType>,
     pub(super) values: BTreeSet<String>,
-    pub(super) variables: BTreeSet<String>,
+    pub(super) variables: BTreeMap<String, Option<Rc<HandlerReference>>>,
 }
 
 impl BlockScope {
     pub(super) fn binds_value(&self, name: &str) -> bool {
-        self.variables.contains(name) || self.values.contains(name)
+        self.variables.contains_key(name) || self.values.contains(name)
     }
 }
 
 impl<'ast> Visit<'ast> for BlockScope {
     fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
-        self.variables.insert(pat.ident.to_string());
+        self.variables.insert(pat.ident.to_string(), None);
         syn::visit::visit_pat_ident(self, pat);
     }
 }
@@ -184,6 +217,27 @@ impl Scope {
         }
     }
 
+    pub(super) fn bind_alias(&mut self, name: String, target: HandlerReference) {
+        if let Some(block) = self.blocks.last_mut() {
+            Rc::make_mut(block)
+                .variables
+                .insert(name, Some(Rc::new(target)));
+        }
+    }
+
+    fn alias(&self, name: &str) -> Option<&HandlerReference> {
+        for block in self.blocks.iter().rev() {
+            if let Some(variable) = block.variables.get(name) {
+                return variable.as_deref();
+            }
+            let may_import = |import: &UseImport| import.is_glob || import.alias == name;
+            if block.values.contains(name) || block.imports.iter().any(may_import) {
+                return None;
+            }
+        }
+        None
+    }
+
     pub(super) fn is_axum_router(
         &self,
         name: &str,
@@ -220,16 +274,19 @@ impl Scope {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RouterCall {
     pub(super) file: FileId,
+    pub(super) conditional: bool,
     pub(super) operation: RouterOperation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum RouterOperation {
     Route(Rc<RouteCall>),
-    Service,
+    Service(ServiceCall),
     Nest(NestCall),
     Merge(MergeCall),
     Fallback(FallbackCall),
+    FallbackService,
+    ResetFallback,
     RouteLayer(LayerCall),
     RouterLayer(LayerCall),
     State(StateCall),
@@ -240,6 +297,13 @@ pub(super) enum RouterOperation {
 pub(super) struct RouteCall {
     pub(super) path: String,
     pub(super) methods: Vec<MethodRouterCall>,
+    pub(super) span: SourceSpan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ServiceCall {
+    pub(super) path: Option<String>,
+    pub(super) is_nested: bool,
     pub(super) span: SourceSpan,
 }
 
@@ -339,6 +403,11 @@ impl HandlerReference {
         }
         let segments = path_segments(&path.path)?;
         let display_name = segments.last()?.clone();
+        if let ([name], None) = (segments.as_slice(), path.path.leading_colon) {
+            if let Some(target) = scope.alias(name) {
+                return Some(target.clone());
+            }
+        }
         Some(Self {
             display_name,
             source_path: segments.join("::"),

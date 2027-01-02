@@ -13,7 +13,6 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const DEBUG_MACRO: &str = "AXD4004";
 const LEGACY_ROUTE: &str = "AXD2009";
 const MISSING_LOCKFILE: &str = "AXD0003";
-const DOCKER_DEBUG_BUILD: &str = "AXD11003";
 
 const LOCKED_APP: &str = "version = 4\n\n\
     [[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"axum\",\n]\n\n\
@@ -128,10 +127,6 @@ fn load_error(options: &ScanOptions) -> TestResult<DoctorError> {
 #[test]
 fn each_check_sees_current_overlays_and_files() -> TestResult {
     let project = Project::new()?;
-    project.write(
-        "axum-doctor.toml",
-        &format!("[rules]\n{DOCKER_DEBUG_BUILD}.enabled = true\n"),
-    )?;
     let options = project.options();
     let workspace = EditorWorkspace::load(&options)?;
     let check = |overlays: &[FileOverlay], expected: &[&str], case: &str| {
@@ -159,11 +154,6 @@ fn each_check_sees_current_overlays_and_files() -> TestResult {
     check(&[], &[DEBUG_MACRO], "module no longer ignored")?;
     fs::remove_file(project.root.join("src/admin.rs"))?;
     check(&[], &[], "deleted module")?;
-
-    project.write("Dockerfile", "FROM rust\nRUN cargo build\n")?;
-    check(&[], &[DOCKER_DEBUG_BUILD], "new Dockerfile")?;
-    fs::remove_file(project.root.join("Dockerfile"))?;
-    check(&[], &[], "deleted Dockerfile")?;
     Ok(())
 }
 

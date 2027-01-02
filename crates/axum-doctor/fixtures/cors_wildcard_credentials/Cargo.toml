@@ -1,0 +1,10 @@
+[package]
+name = "cors-wildcard-credentials"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = "0.8"
+tower-http = "0.6"
+
+[workspace]

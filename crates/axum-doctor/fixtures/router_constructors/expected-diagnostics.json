@@ -1,9 +1,7 @@
 {
   "version": 1,
-  "expect": [
-    { "id": "AXD2010", "severity": "warn", "line": 8 },
-    { "id": "AXD2010", "severity": "warn", "line": 16 },
-    { "id": "AXD2010", "severity": "warn", "line": 24 }
+  "absent": [
+    { "id": "AXD2011" }
   ],
   "allow_extra_diagnostics": true
 }

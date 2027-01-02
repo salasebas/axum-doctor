@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{Confidence, RuleMetadata, Severity};
+use crate::{Confidence, Profile, RuleMetadata, RunsWhen, Severity};
 
 /// Suppression configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,11 +113,12 @@ impl RuleConfig {
     }
 }
 
-/// Rule overrides resolved against the defaults of a rule catalog.
+/// Rule overrides resolved against the catalog and the profile.
 #[derive(Debug, Clone)]
 pub struct RuleSettings<'a> {
     overrides: &'a BTreeMap<String, RuleConfig>,
-    off_by_default: BTreeSet<&'static str>,
+    runs_when: BTreeMap<&'static str, RunsWhen>,
+    profile: Profile,
 }
 
 impl<'a> RuleSettings<'a> {
@@ -128,21 +129,32 @@ impl<'a> RuleSettings<'a> {
     ) -> Self {
         Self {
             overrides,
-            off_by_default: catalog
+            runs_when: catalog
                 .iter()
-                .filter(|rule| !rule.enabled_by_default)
-                .map(|rule| rule.id)
+                .map(|rule| (rule.id, rule.runs_when))
                 .collect(),
+            profile: Profile::default(),
         }
     }
 
-    /// Reports whether a rule runs. IDs missing from the catalog are on by default.
+    #[must_use]
+    pub fn with_profile(mut self, profile: Profile) -> Self {
+        self.profile = profile;
+        self
+    }
+
+    /// Reports whether a rule runs. An override wins over the profile.
+    /// IDs missing from the catalog always run.
     #[must_use]
     pub fn is_enabled(&self, rule_id: &str) -> bool {
         self.overrides
             .get(rule_id)
             .and_then(RuleConfig::enabled_override)
-            .unwrap_or_else(|| !self.off_by_default.contains(rule_id))
+            .unwrap_or_else(|| {
+                self.runs_when
+                    .get(rule_id)
+                    .is_none_or(|runs_when| runs_when.includes(self.profile))
+            })
     }
 
     pub(crate) fn get(&self, rule_id: &str) -> Option<&'a RuleConfig> {

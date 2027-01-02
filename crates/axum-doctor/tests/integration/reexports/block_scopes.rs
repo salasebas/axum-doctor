@@ -77,7 +77,7 @@ fn a_let_binding_shadows_only_subsequent_uses_in_its_scope(
     assert_eq!(
         routes,
         [
-            ("/after", None),
+            ("/after", Some("users::list")),
             ("/before", Some("admins::list")),
             ("/inner", Some("users::list"))
         ]
@@ -88,14 +88,62 @@ fn a_let_binding_shadows_only_subsequent_uses_in_its_scope(
 #[test]
 fn a_shadowed_handler_does_not_trigger_body_rules() -> Result<(), Box<dyn std::error::Error>> {
     let source = r#"
-        mod admins { pub async fn list() { let _ = std::env::var("PORT"); } }
+        mod admins { pub async fn list() { todo!(); } }
         fn app() -> axum::Router {
             use crate::admins::list as selected;
             let selected = || async {};
             axum::Router::new().route("/", axum::routing::get(selected))
         }"#;
     let (_temp, options) = project(&[("src/lib.rs", source)])?;
-    assert!(finding_files(&options, "AXD7002")?.is_empty());
+    assert!(finding_files(&options, "AXD8003")?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_bare_handler_prefers_local_values_and_follows_renamed_functions(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cases = [
+        ("list: H", "", None),
+        ("", "let list = || async {};", None),
+        ("", "let list = users::list;", Some("users::list")),
+        (
+            "",
+            "let first = users::list; let list: fn() -> _ = first;",
+            Some("users::list"),
+        ),
+        ("", "let list = list;", Some("list")),
+        ("", "let list = users::list; let list = wrap(list);", None),
+        ("users: H", "let list = users;", None),
+        ("", "let mut list = users::list; list = other;", None),
+        (
+            "",
+            "let list = users::list; use admins::list as other; { let list = || async {}; }",
+            Some("users::list"),
+        ),
+    ]
+    .map(|(params, bindings, expected)| {
+        let source = format!(
+            "{HANDLERS} pub async fn list() {{}}
+            fn app<H>({params}) -> axum::Router {{
+                {bindings}
+                axum::Router::new().route(\"/\", axum::routing::get(list))
+            }}"
+        );
+        (source, expected)
+    });
+    assert_crate_handlers(&cases)
+}
+
+#[test]
+fn a_renamed_handler_keeps_its_body_findings() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"
+        mod admins { pub async fn list() { todo!() } }
+        fn app() -> axum::Router {
+            let selected = admins::list;
+            axum::Router::new().route("/", axum::routing::get(selected))
+        }"#;
+    let (_temp, options) = project(&[("src/lib.rs", source)])?;
+    assert_eq!(finding_files(&options, "AXD8003")?, ["src/lib.rs"]);
     Ok(())
 }
 

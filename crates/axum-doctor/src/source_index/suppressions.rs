@@ -1,7 +1,6 @@
 use camino::Utf8Path;
 
 use crate::model::Suppression;
-use crate::rules::retired_rule;
 
 pub(super) fn parse_suppressions(path: &Utf8Path, text: &str) -> Vec<Suppression> {
     const MARKERS: [&str; 2] = ["web-doctor:", "axum-doctor:"];
@@ -266,9 +265,6 @@ fn raw_string_hashes_close(bytes: &[u8], quote_index: usize, hash_count: usize) 
 
 fn parse_rule_and_reason(rest: &str) -> Option<(String, Option<String>)> {
     let rule_id = rest.split_whitespace().next()?;
-    if retired_rule(rule_id).is_some() {
-        return None;
-    }
     let reason = rest
         .split("reason=")
         .nth(1)
@@ -286,24 +282,24 @@ mod tests {
         let suppressions = parse_suppressions(
             Utf8Path::new("src/lib.rs"),
             r#"
-// web-doctor: ignore AXD7003 reason="accepted line"
-const JWT_SECRET: &str = "AXUM_DOCTOR_TEST_SENTINEL_DO_NOT_USE";
+// web-doctor: ignore AXD4004 reason="accepted line"
+fn run() { dbg!(1); }
 
-/* axum-doctor: begin-ignore AXD7002 reason="accepted block" */
+/* axum-doctor: begin-ignore AXD8003 reason="accepted block" */
 fn handler() {}
-/* axum-doctor: end-ignore AXD7002 */
+/* axum-doctor: end-ignore AXD8003 */
 "#,
         );
 
         assert_eq!(suppressions.len(), 2);
         assert!(suppressions.iter().any(|suppression| {
-            suppression.rule_id == "AXD7003"
+            suppression.rule_id == "AXD4004"
                 && suppression.start_line == 2
                 && suppression.end_line == 3
                 && suppression.reason.as_deref() == Some("accepted line")
         }));
         assert!(suppressions.iter().any(|suppression| {
-            suppression.rule_id == "AXD7002"
+            suppression.rule_id == "AXD8003"
                 && suppression.start_line == 5
                 && suppression.end_line == 7
                 && suppression.reason.as_deref() == Some("accepted block")
@@ -314,7 +310,7 @@ fn handler() {}
     fn the_first_marker_wins_when_the_reason_mentions_another_tool() {
         for (tool, other) in [("axum-doctor", "web-doctor"), ("web-doctor", "axum-doctor")] {
             let reason = format!("see {other}: tracking issue");
-            let comment = format!(r#"// {tool}: ignore AXD7003 reason="{reason}""#);
+            let comment = format!(r#"// {tool}: ignore AXD4004 reason="{reason}""#);
             let suppressions = parse_suppressions(Utf8Path::new("src/lib.rs"), &comment);
             assert_eq!(suppressions.len(), 1);
             assert_eq!(suppressions[0].reason.as_deref(), Some(reason.as_str()));
@@ -326,13 +322,13 @@ fn handler() {}
         let suppressions = parse_suppressions(
             Utf8Path::new("src/lib.rs"),
             r###"
-const FROM_STRING: &str = "axum-doctor: ignore AXD7003 reason=\"not a comment\"";
-const FROM_RAW_STRING: &str = r#"axum-doctor: ignore AXD7003 reason="not a comment""#;
-fn axum_doctor_ignore_axd7003() {}
+const FROM_STRING: &str = "axum-doctor: ignore AXD4004 reason=\"not a comment\"";
+const FROM_RAW_STRING: &str = r#"axum-doctor: ignore AXD4004 reason="not a comment""#;
+fn axum_doctor_ignore_axd4004() {}
 macro_rules! marker {
     ($($tokens:tt)*) => {};
 }
-marker!(axum-doctor: ignore AXD7003 reason = "not a comment");
+marker!(axum-doctor: ignore AXD4004 reason = "not a comment");
 "###,
         );
 

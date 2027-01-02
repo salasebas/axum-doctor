@@ -2,11 +2,11 @@ use std::collections::HashMap;
 
 use camino::Utf8Path;
 use proc_macro2::LineColumn;
-use web_doctor_core::rust_rules::{unused_suppression, CONSTRUCTOR, IDENTIFIER};
+use web_doctor_core::rust_rules::{unused_suppression, IDENTIFIER};
 
 use crate::config::DoctorConfig;
 use crate::model::{
-    Baseline, Diagnostic, DoctorReport, Evidence, ProjectSnapshot, RouteInfo, SourceFile,
+    Baseline, Diagnostic, DoctorReport, Evidence, HttpMethod, ProjectSnapshot, SourceFile,
     SourceRange, Suppression,
 };
 use crate::rule::{built_in_metadata, RuleExecutionMode, RuleMetadata};
@@ -94,13 +94,8 @@ fn stable_fingerprint(diagnostic: &Diagnostic, files: &FilesByPath<'_>) -> Strin
         .unwrap_or_else(|| "workspace".to_string());
     let mut anchor = stable_anchor(diagnostic, files);
     for fact in &diagnostic.evidence {
-        match fact.kind.as_str() {
-            IDENTIFIER => anchor.push_str(&format!(":identifier-{}", fact.value)),
-            CONSTRUCTOR => anchor.push_str(&format!(
-                ":constructor-{}",
-                normalize_identifier_part(&fact.value)
-            )),
-            _ => {}
+        if fact.kind == IDENTIFIER {
+            anchor.push_str(&format!(":identifier-{}", fact.value));
         }
     }
     let kind = match diagnostic.id.as_str() {
@@ -132,11 +127,11 @@ fn diagnostic_package(diagnostic: &Diagnostic, files: &FilesByPath<'_>) -> Strin
 
 const ROUTE_PREFIX: &str = "route-";
 
-pub(crate) fn route_anchor(route: &RouteInfo) -> String {
+pub(crate) fn route_anchor(method: HttpMethod, canonical_path: &str) -> String {
     format!(
         "{ROUTE_PREFIX}{}-{}",
-        route.method.as_str(),
-        normalize_route_path(&route.canonical_path)
+        method.as_str(),
+        normalize_route_path(canonical_path)
     )
 }
 
@@ -288,7 +283,7 @@ mod tests {
         let file = "route-services/api:route-v1/src/lib.rs";
         let route = format!("AXD2009:route-api:{file}:route-GET-/users:legacy-path");
         let findings = [
-            format!("AXD3005:route-api:{file}:symbol-app:permissive-cors"),
+            format!("AXD3006:route-api:{file}:symbol-app:permissive-cors"),
             route.clone(),
             format!("{route}:occurrence-2"),
             format!("{route}:suppressed"),
@@ -315,10 +310,10 @@ mod tests {
         let in_changed_range = diagnostic("AXDTEST", "src/main.rs", 12, "new-in-range");
         let outside_changed_range = diagnostic("AXDTEST", "src/main.rs", 40, "new-out-of-range");
         let route_outside_changed_range = diagnostic(
-            "AXD3005",
+            "AXD3006",
             "src/routes.rs",
             80,
-            "AXD3005:app:src/routes.rs:route-get-/new:missing-route-middleware",
+            "AXD3006:app:src/routes.rs:route-get-/new:missing-route-middleware",
         );
         let report = report(vec![
             in_changed_range,
@@ -342,7 +337,7 @@ mod tests {
             .collect::<BTreeSet<_>>();
         assert!(fingerprints.contains("new-in-range"));
         assert!(fingerprints
-            .contains("AXD3005:app:src/routes.rs:route-get-/new:missing-route-middleware"));
+            .contains("AXD3006:app:src/routes.rs:route-get-/new:missing-route-middleware"));
         assert!(!fingerprints.contains("new-out-of-range"));
         let diff = report.diff().ok_or("diff metadata should be present")?;
         assert_eq!(diff.scoped_out_diagnostic_count, 1);

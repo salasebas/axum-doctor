@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "expect": [
+    { "id": "AXD6003", "severity": "warn", "file_suffix": "src/lib.rs", "line": 11, "message_contains": "`.json()`" },
+    { "id": "AXD6003", "severity": "warn", "file_suffix": "src/lib.rs", "line": 22, "message_contains": "`.bytes()`" },
+    { "id": "AXD6003", "severity": "warn", "file_suffix": "src/lib.rs", "line": 35, "message_contains": "success" }
+  ],
+  "allow_extra_diagnostics": false
+}

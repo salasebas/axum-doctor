@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "expect": [
+    { "id": "AXD9002", "severity": "error", "file_suffix": "src/lib.rs", "line": 7, "message_contains": "ADMIN_TOKEN" },
+    { "id": "AXD9002", "severity": "error", "file_suffix": "src/lib.rs", "line": 14, "message_contains": "JWT_SECRET" }
+  ],
+  "allow_extra_diagnostics": false
+}

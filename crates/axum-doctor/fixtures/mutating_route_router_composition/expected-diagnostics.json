@@ -1,8 +1,5 @@
 {
   "version": 1,
-  "expect": [
-    { "id": "AXD9001", "file_suffix": "src/items.rs", "line": 4, "message_contains": "POST /open/new" },
-    { "id": "AXD9001", "file_suffix": "src/lib.rs", "line": 19, "message_contains": "DELETE /branches" }
-  ],
+  "absent": [{ "id": "AXD9001" }],
   "allow_extra_diagnostics": false
 }

@@ -128,9 +128,9 @@ fn rebinding_keeps_one_router_with_its_calls_in_order() -> TestResult {
     let covered = app
         .router_layers
         .iter()
-        .map(|layer| (layer.routes_before, layer.routes_after))
+        .map(|layer| layer.routes_before)
         .collect::<Vec<_>>();
-    assert_eq!(covered, [(1, 2), (2, 1)]);
+    assert_eq!(covered, [1, 2]);
     assert_eq!(index.routers.len(), 2);
     Ok(())
 }

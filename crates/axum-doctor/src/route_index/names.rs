@@ -109,7 +109,7 @@ impl<'a> NameResolver<'a> {
     ) -> Binding<'a> {
         if let [name] = path {
             for (depth, block) in blocks.iter().enumerate().rev() {
-                if block.variables.contains(name) {
+                if block.variables.contains_key(name) {
                     return Binding::Unresolved;
                 }
                 let binding = self.lookup_local(from, name, Namespace::Function, &blocks[..=depth]);

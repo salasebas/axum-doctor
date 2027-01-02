@@ -1,0 +1,12 @@
+[package]
+name = "remote-call-in-transaction"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = "0.8"
+reqwest = "0.13"
+sqlx = { version = "0.8", features = ["postgres"] }
+
+[workspace]
+resolver = "2"

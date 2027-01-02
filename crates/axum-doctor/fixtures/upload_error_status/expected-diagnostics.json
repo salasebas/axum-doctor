@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "expect": [
+    {
+      "id": "AXD3009",
+      "severity": "warn",
+      "file_suffix": "src/lib.rs",
+      "line": 13
+    }
+  ],
+  "allow_extra_diagnostics": false
+}

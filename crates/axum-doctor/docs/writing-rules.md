@@ -4,19 +4,18 @@ Describe the failure, the runtime behavior that causes it and a similar case
 that should pass. Identify evidence the scanner can collect without building
 or running the project.
 
-Check the [rule catalog](rules.md) and `docs/rules/` for active and retired IDs.
+Check the [rule catalog](rules.md) and `docs/rules/` for the IDs in use.
 `AXD0007` belongs to unused suppressions. Reserve unassigned IDs starting at
 `AXD7004` for config validation.
 
 ## Choose the evidence
 
-A check takes `&RuleContext<'_>` and `&RuleMetadata` and returns `Vec<Diagnostic>`.
+A check takes `&RuleContext<'_, '_>` and `&RuleMetadata` and returns `Vec<Diagnostic>`.
 Keep it deterministic and free of side effects. Choose one `RuleExecutionMode`.
 
 | Evidence | Mode |
 | --- | --- |
 | Cargo metadata, workspace facts or suppressions | `Workspace` |
-| Non-Rust files such as Dockerfiles | `WorkspaceFileScan` |
 | Rust source patterns | `SourceFileScan` |
 | Registered routes | `RouteIndex` |
 | Router topology and layer order | `RouteTree` |
@@ -24,7 +23,7 @@ Keep it deterministic and free of side effects. Choose one `RuleExecutionMode`.
 | Diagnostics emitted during post-processing | `DiagnosticPipeline` |
 
 Prefer parsed syntax and indexed facts. Extend the scanner if a fact is missing.
-Use raw text only in file scan modes when structured facts cannot express the
+Use raw text only in `SourceFileScan` when structured facts cannot express the
 pattern. Give each finding a stable fingerprint and a concrete fix. For secrets,
 report only safe identifiers and value classes. Omit excerpts, values and prefixes.
 
@@ -32,14 +31,11 @@ report only safe identifiers and value classes. Omit excerpts, values and prefix
 
 Describe the general trigger in `explanation` and the specific finding in
 `message`. Put the fix in `remediation` and reuse it for `help` when it applies.
-If coverage is uncertain, tell the reader what to verify. See
-[AXD3003](rules/AXD3003.md) for both outcomes.
+If coverage is uncertain, tell the reader what to verify.
 
 ## Rule page template
 
-Use [AXD2003](rules/AXD2003.md) as an example. For retired IDs, keep the
-title, retirement reason and migration advice. The CLI displays that page
-verbatim.
+Use [AXD2003](rules/AXD2003.md) as an example.
 
 ```markdown
 # <ID> - <Catalog title>
@@ -69,9 +65,16 @@ Consider a table when comparing outcomes.
    catalog metadata.
 2. Add `docs/rules/<ID>.md` or record why local docs are unavailable. Update
    `expected_rule_catalog()` and `built_in_rule_modes_match_expected_ids()` in `src/rules.rs`.
-3. If the pattern is often intentional or depends on unseen policy, call
-   `.opt_in()` and update `OFF_BY_DEFAULT` in `tests/integration/fixtures.rs` and the
-   [opt-in list](rules.md).
+3. Choose when the rule runs. Rules run in every profile unless you call one of
+   these methods. Add the rule to the matching table in [Rules](rules.md).
+
+   | Method | Use it when |
+   | --- | --- |
+   | `.before_release()` | The pattern is normal during development but should not ship. |
+   | `.opt_in()` | The pattern is often intentional or depends on unseen policy. |
+
+   For `.opt_in()`, also update `OFF_BY_DEFAULT` in
+   `tests/integration/fixtures.rs`.
 4. Add [fixtures](https://github.com/salasebas/web-doctor/tree/main/crates/axum-doctor/fixtures)
    for the failure and a valid case. Add focused tests for complex logic.
 

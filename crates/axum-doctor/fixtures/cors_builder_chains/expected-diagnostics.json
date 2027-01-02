@@ -11,7 +11,21 @@
       "id": "AXD3006",
       "severity": "error",
       "file_suffix": "src/very_permissive.rs",
-      "line": 3
+      "line": 4
+    },
+    {
+      "id": "AXD3006",
+      "severity": "error",
+      "file_suffix": "src/explicit_origin.rs",
+      "line": 4,
+      "message_contains": "any method, request header, exposed header"
+    },
+    {
+      "id": "AXD3006",
+      "severity": "error",
+      "file_suffix": "src/exposed_headers.rs",
+      "line": 6,
+      "message_contains": "any exposed header"
     }
   ],
   "allow_extra_diagnostics": false

@@ -17,7 +17,7 @@ use crate::path_filter::PathFilter;
 use crate::report_schema::JsonReport;
 use crate::route_index::build_route_index;
 use crate::rule::RuleContext;
-use crate::rules::{built_in_rules, RuleProject, UNPARSED_SOURCE};
+use crate::rules::{build_registry, RuleProject, UNPARSED_SOURCE};
 use crate::source_index::build_source_index_with_overlays;
 use crate::workspace::{DiscoverOptions, Discovery};
 use crate::{DoctorError, DoctorResult};
@@ -63,13 +63,13 @@ pub(crate) struct CheckRun {
 
 /// Runs the currently registered diagnostics.
 pub fn run(options: &CheckOptions) -> DoctorResult<DoctorReport> {
-    let (run, _) = run_with_config(options, |_| {})?;
+    let (run, _) = run_with_config(options)?;
     Ok(run.report)
 }
 
 /// Runs diagnostics for editor integrations using the same scanner and rules as `check`.
 pub fn run_editor(options: &CheckOptions) -> DoctorResult<DoctorReport> {
-    let (snapshot, config) = build_snapshot_with_warnings(options, |_| {})?;
+    let (snapshot, config) = snapshot_for_scan(options)?;
     analyze_for_editor(options, snapshot, config)
 }
 
@@ -84,7 +84,7 @@ pub(crate) struct LoadedWorkspace {
 impl LoadedWorkspace {
     pub fn load(options: CheckOptions) -> DoctorResult<Self> {
         let discovery = Discovery::new(discover_options(&options))?;
-        let (config, include_base) = load_config(&options, &discovery, |_| {})?;
+        let (config, include_base) = load_config(&options, &discovery)?;
         let workspace = discovery.workspace()?;
         validate_path_globs(&workspace, &config, include_base)?;
         Ok(Self {
@@ -125,11 +125,8 @@ fn analyze_for_editor(
 }
 
 /// Runs diagnostics for the baseline commands, which need every finding.
-pub(crate) fn run_for_baseline(
-    options: &CheckOptions,
-    on_retired_rule: fn(&str),
-) -> DoctorResult<CheckRun> {
-    let (snapshot, config) = build_snapshot_with_warnings(options, on_retired_rule)?;
+pub(crate) fn run_for_baseline(options: &CheckOptions) -> DoctorResult<CheckRun> {
+    let (snapshot, config) = snapshot_for_scan(options)?;
     analyze_for_baseline(options, snapshot, config)
 }
 
@@ -137,7 +134,6 @@ pub(crate) fn run_for_baseline(
 pub(crate) fn run_against_baseline(
     options: &CheckOptions,
     path: &Utf8Path,
-    on_retired_rule: fn(&str),
 ) -> DoctorResult<(Utf8PathBuf, Baseline, CheckRun)> {
     let absolute_baseline = path
         .is_absolute()
@@ -149,7 +145,7 @@ pub(crate) fn run_against_baseline(
         Some(baseline) => baseline,
         None => read_baseline(&path)?,
     };
-    let (snapshot, config) = build_snapshot(options, &discovery, on_retired_rule, GraphUse::Skip)?;
+    let (snapshot, config) = build_snapshot(options, &discovery, GraphUse::Skip)?;
     let run = analyze_for_baseline(options, snapshot, config)?;
     Ok((path, baseline, run))
 }
@@ -171,21 +167,12 @@ fn analyze_for_baseline(
     analyze(options, snapshot, config, None)
 }
 
-pub(crate) fn run_with_config(
-    options: &CheckOptions,
-    on_retired_rule: fn(&str),
-) -> DoctorResult<(CheckRun, Duration)> {
+pub(crate) fn run_with_config(options: &CheckOptions) -> DoctorResult<(CheckRun, Duration)> {
     let discovery = Discovery::new(discover_options(options))?;
-    with_snapshot(
-        options,
-        &discovery,
-        on_retired_rule,
-        GraphUse::Skip,
-        |snapshot, config| {
-            let baseline = configured_baseline(options, &config)?;
-            analyze(options, snapshot, config, baseline.as_ref())
-        },
-    )
+    with_snapshot(options, &discovery, GraphUse::Skip, |snapshot, config| {
+        let baseline = configured_baseline(options, &config)?;
+        analyze(options, snapshot, config, baseline.as_ref())
+    })
 }
 
 /// Lists each file that failed to parse with its position and parser message.
@@ -222,19 +209,18 @@ fn configured_baseline(
 
 fn analyze(
     options: &CheckOptions,
-    snapshot: ProjectSnapshot,
+    mut snapshot: ProjectSnapshot,
     config: DoctorConfig,
     baseline: Option<&Baseline>,
 ) -> DoctorResult<CheckRun> {
-    let registry = built_in_rules();
-    let project = RuleProject::new(snapshot);
-    let context = RuleContext {
-        project: &project,
-        config: &config,
-    };
     let settings = config.rule_settings();
-    let raw_diagnostics = registry.run(&context, &settings);
-    let mut snapshot = project.snapshot;
+    let raw_diagnostics = build_registry().run(
+        &RuleContext {
+            project: &RuleProject::new(&snapshot, &config.detect.internal_listeners),
+            config: &config,
+        },
+        &settings,
+    );
     let stats = crate::model::RunStats {
         packages_selected: snapshot.workspace.selected_packages.len(),
         source_files_scanned: snapshot.source_index.distinct_files().count(),
@@ -338,15 +324,12 @@ pub fn build_project_snapshot(
     options: &CheckOptions,
 ) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
     let discovery = Discovery::new(discover_options(options))?;
-    build_snapshot(options, &discovery, |_| {}, GraphUse::Always)
+    build_snapshot(options, &discovery, GraphUse::Always)
 }
 
-pub(crate) fn resolve_dependencies(
-    options: &CheckOptions,
-    on_retired_rule: fn(&str),
-) -> DoctorResult<DependencyIndex> {
+pub(crate) fn resolve_dependencies(options: &CheckOptions) -> DoctorResult<DependencyIndex> {
     let discovery = Discovery::new(discover_options(options))?;
-    let (config, include_base) = load_config(options, &discovery, on_retired_rule)?;
+    let (config, include_base) = load_config(options, &discovery)?;
     let (workspace, dependencies) = discovery.resolved()?;
     validate_path_globs(&workspace, &config, include_base)?;
     Ok(dependencies)
@@ -364,12 +347,11 @@ fn validate_path_globs(
 }
 
 /// Builds the snapshot for the enabled rules.
-pub(crate) fn build_snapshot_with_warnings(
+pub(crate) fn snapshot_for_scan(
     options: &CheckOptions,
-    on_retired_rule: fn(&str),
 ) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
     let discovery = Discovery::new(discover_options(options))?;
-    build_snapshot(options, &discovery, on_retired_rule, GraphUse::Skip)
+    build_snapshot(options, &discovery, GraphUse::Skip)
 }
 
 fn discover_options(options: &CheckOptions) -> DiscoverOptions {
@@ -394,30 +376,23 @@ enum GraphUse {
 fn build_snapshot(
     options: &CheckOptions,
     discovery: &Discovery,
-    on_retired_rule: fn(&str),
     graph_use: GraphUse,
 ) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
-    let (snapshot, _) = with_snapshot(
-        options,
-        discovery,
-        on_retired_rule,
-        graph_use,
-        |snapshot, config| Ok((snapshot, config)),
-    )?;
+    let (snapshot, _) = with_snapshot(options, discovery, graph_use, |snapshot, config| {
+        Ok((snapshot, config))
+    })?;
     Ok(snapshot)
 }
 
 fn load_config(
     options: &CheckOptions,
     discovery: &Discovery,
-    on_retired_rule: fn(&str),
 ) -> DoctorResult<(DoctorConfig, IncludeBase)> {
     let (mut config, include_base) = DoctorConfig::load_with_include_base(
         discovery.root(),
         options.config_path.as_deref(),
         options.profile,
         options.format,
-        on_retired_rule,
     )?;
     apply_check_option_overrides(&mut config, options);
     Ok((config, include_base))
@@ -426,11 +401,10 @@ fn load_config(
 fn with_snapshot<T>(
     options: &CheckOptions,
     discovery: &Discovery,
-    on_retired_rule: fn(&str),
     graph_use: GraphUse,
     finish: impl Fn(ProjectSnapshot, DoctorConfig) -> DoctorResult<T>,
 ) -> DoctorResult<(T, Duration)> {
-    let (config, include_base) = load_config(options, discovery, on_retired_rule)?;
+    let (config, include_base) = load_config(options, discovery)?;
     let needs_graph = match graph_use {
         #[cfg(feature = "unstable-api")]
         GraphUse::Always => true,
