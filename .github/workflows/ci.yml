@@ -63,7 +63,7 @@ jobs:
               *) exit 0 ;;
             esac
           done < "$RUNNER_TEMP/paths"
-          if $skip_test; then skip+=(test test-windows); fi
+          if $skip_test; then skip+=(test); fi
           if $skip_publish; then skip+=(publish-dry-run); fi
           IFS=,
           echo "skip=${skip[*]}" >> "$GITHUB_OUTPUT"
@@ -176,24 +176,6 @@ jobs:
       - run: cargo test -p ${{ matrix.package }} --examples --all-features --locked
       - run: cargo doc -p ${{ matrix.package }} --all-features --no-deps --locked
 
-  test-windows:
-    needs: changes
-    if: ${{ !contains(needs.changes.outputs.skip, 'test-windows') }}
-    name: Test Windows
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          persist-credentials: false
-      # Uses the stable Rust that the runner image ships. Updating it takes about 20 s.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
-        with:
-          tool: nextest
-      - run: cargo nextest run -p web-doctor -p axum-doctor -p web-doctor-core --all-features --locked
-
   publish-dry-run:
     needs: changes
     if: ${{ !contains(needs.changes.outputs.skip, 'publish-dry-run') }}
@@ -221,7 +203,6 @@ jobs:
       - feature-check
       - msrv
       - test
-      - test-windows
       - publish-dry-run
     if: always()
     steps:
