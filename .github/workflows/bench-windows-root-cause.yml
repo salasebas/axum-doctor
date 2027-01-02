@@ -16,14 +16,13 @@ env:
 
 jobs:
   bench:
-    name: ${{ matrix.part }} on ${{ matrix.os }}
+    name: Trace on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
-        part: [causes, suite]
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -37,11 +36,10 @@ jobs:
         with:
           shared-key: ${{ matrix.os == 'windows-latest' && 'test-windows' || 'test' }}
           save-if: false
-      - if: matrix.part == 'suite'
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: nextest
+      - if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update -qq && sudo apt-get install -yqq bpftrace
       - shell: bash
-        env:
-          PART: ${{ matrix.part }}
-        run: benchmarks/windows-root-cause/run.sh "$PART"
+        run: benchmarks/windows-root-cause/run.sh

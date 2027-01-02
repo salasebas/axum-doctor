@@ -1,31 +1,13 @@
-# Temporary benchmark helpers: describe | snapshot | cpu <cargo> <trivial>
-param([string]$Mode, [string]$Cargo, [string]$Trivial)
+# Temporary benchmark helpers: describe | snapshot | trace-start | trace-stop | profile-start | profile-stop
+param([string]$Mode, [string]$Directory)
 $ErrorActionPreference = 'Stop'
-
-function Show([string]$Name, [scriptblock]$Read) {
-  try { "== ${Name}: " + ((& $Read | Out-String).Trim() -replace '\s*\r?\n\s*', ' | ') }
-  catch { "== ${Name}: unavailable ($($_.Exception.Message))" }
-}
+$xperf = 'C:\Program Files (x86)\Windows Kits\10\Windows Performance Toolkit\xperf.exe'
 
 switch ($Mode) {
   'describe' {
-    Show 'CPU' { (Get-CimInstance Win32_Processor).Name }
-    Show 'Defender' {
-      Get-MpComputerStatus | Format-List AMRunningMode, RealTimeProtectionEnabled,
-        OnAccessProtectionEnabled, BehaviorMonitorEnabled, IoavProtectionEnabled
-    }
-    Show 'Defender exclusions' { (Get-MpPreference).ExclusionPath }
-    Show 'Filter drivers' { fltmc filters }
-    Show 'Virtualization-based security' {
-      Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard Win32_DeviceGuard |
-        Format-List VirtualizationBasedSecurityStatus, SecurityServicesRunning,
-          CodeIntegrityPolicyEnforcementStatus, UsermodeCodeIntegrityPolicyEnforcementStatus
-    }
-    Show 'Volumes' {
-      Get-Volume | Where-Object DriveLetter |
-        Format-Table DriveLetter, FileSystemType, Size -HideTableHeaders
-    }
-    Show 'TEMP' { $env:TEMP }
+    "CPU: " + (Get-CimInstance Win32_Processor).Name
+    "xperf: " + (Test-Path $xperf)
+    "git: " + ((Get-Command git -All).Source -join ', ')
   }
   'snapshot' {
     # The raw counters are 100 ns ticks, averaged over the processors.
@@ -34,37 +16,28 @@ switch ($Mode) {
     "user`t{0:F2}" -f ($total.PercentUserTime * $scale)
     "kernel`t{0:F2}" -f ($total.PercentPrivilegedTime * $scale)
     "idle`t{0:F2}" -f ($total.PercentIdleTime * $scale)
-    Get-Process | Where-Object { $_.Id -ne $PID -and $_.Name -ne 'Idle' } |
-      Group-Object Name | ForEach-Object {
-        # Protected processes have no readable CPU time, which counts as zero.
-        $seconds = 0.0
-        foreach ($process in $_.Group) { $seconds += [double]$process.CPU }
-        "{0}`t{1:F2}" -f $_.Name, $seconds
-      }
   }
-  'cpu' {
-    "program`twall ms`tuser ms`tkernel ms"
-    $runs = 100
-    foreach ($case in @(
-        @('trivial', $Trivial, ''),
-        @('cargo --version', $Cargo, '--version'),
-        @('cargo metadata --no-deps of this repo', $Cargo, 'metadata --no-deps --format-version=1'))) {
-      $user = 0.0
-      $kernel = 0.0
-      $clock = [Diagnostics.Stopwatch]::StartNew()
-      for ($i = 0; $i -lt $runs; $i++) {
-        $start = [Diagnostics.ProcessStartInfo]::new($case[1], $case[2])
-        $start.RedirectStandardOutput = $true
-        $start.UseShellExecute = $false
-        $process = [Diagnostics.Process]::Start($start)
-        [void]$process.StandardOutput.ReadToEnd()
-        $process.WaitForExit()
-        $user += $process.UserProcessorTime.TotalMilliseconds
-        $kernel += $process.PrivilegedProcessorTime.TotalMilliseconds
-        $process.Dispose()
-      }
-      "{0}`t{1:F2}`t{2:F2}`t{3:F2}" -f $case[0], ($clock.Elapsed.TotalMilliseconds / $runs),
-        ($user / $runs), ($kernel / $runs)
-    }
+  'trace-start' {
+    # 0x10 selects process events. Their stop event has the CPU cycles of the process.
+    logman start wrc-processes -p Microsoft-Windows-Kernel-Process 0x10 5 -o "$Directory\processes.etl" -ets | Out-Null
+    # Only the kernel logger has command lines.
+    logman start 'NT Kernel Logger' -p 'Windows Kernel Trace' '(process)' -o "$Directory\commands.etl" -ets | Out-Null
+  }
+  'trace-stop' {
+    logman stop wrc-processes -ets | Out-Null
+    logman stop 'NT Kernel Logger' -ets | Out-Null
+    Get-WinEvent -Path "$Directory\processes.etl" -Oldest |
+      ForEach-Object { $_.ToXml() -replace '\r?\n', ' ' } |
+      Set-Content "$Directory\processes.xml"
+    (Get-CimInstance Win32_Processor).MaxClockSpeed | Set-Content "$Directory\processes.xml.hz"
+    tracerpt "$Directory\commands.etl" -o "$Directory\commands.csv" -of CSV -y | Out-Null
+  }
+  'profile-start' {
+    if (-not (Test-Path $xperf)) { exit 3 }
+    & $xperf -on PROC_THREAD+LOADER+PROFILE -f "$Directory\profile.etl" | Out-Null
+  }
+  'profile-stop' {
+    & $xperf -stop | Out-Null
+    & $xperf -i "$Directory\profile.etl" -o "$Directory\profile.txt" -a profile -detail
   }
 }

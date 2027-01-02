@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
-# Temporary benchmark. Usage: run.sh causes | run.sh suite
+# Temporary benchmark: measures the causes, the suite and every process of it on one machine.
 set -euo pipefail
 
 packages=(-p web-doctor -p axum-doctor -p web-doctor-core --all-features --locked)
-test_targets=(--lib --bins --tests)
-system=$(cd "$(dirname "$0")" && pwd)/system.ps1
+here=$(cd "$(dirname "$0")" && pwd)
 out=target/bench
 mkdir -p "$out" target/tmp
-summary=${GITHUB_STEP_SUMMARY:-$out/summary.md}
 
 windows=false
 exe=
@@ -16,75 +14,37 @@ if [[ ${OS:-} == Windows_NT ]]; then
   exe=.exe
 fi
 native() { if $windows; then cygpath -wa "$1"; else echo "$PWD/$1"; fi; }
+system() { pwsh -NoProfile -File "$here/system.ps1" "$@"; }
 
 export RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-stable}
 REAL_CARGO=$(rustup which cargo)
 export REAL_CARGO
 
-# Prints a TSV file in the log and as a Markdown table in the job summary.
-report() {
-  echo "== $1"
+align() {
   awk -F'\t' '
     NR == FNR { for (i = 1; i <= NF; i++) if (length($i) > width[i]) width[i] = length($i); next }
     { for (i = 1; i < NF; i++) printf "%-" width[i] + 2 "s", $i; print $NF }
-  ' "$2" "$2"
-  {
-    echo "### $1 on ${RUNNER_OS:-local}"
-    echo
-    awk -F'\t' '{ gsub(/\t/, " | "); print "| " $0 " |" }
-      NR == 1 { gsub(/[^|]+/, " --- "); print "|" $0 "|" }' "$2"
-    echo
-  } >> "$summary"
+  ' "$1" "$1"
 }
 
 causes() {
   echo 'fn main() {}' > "$out/trivial.rs"
   rustc -O -o "$out/trivial$exe" "$out/trivial.rs"
-  if $windows; then
-    rustc -O -C target-feature=+crt-static -o "$out/trivial_static$exe" "$out/trivial.rs"
-  else
-    cp "$out/trivial" "$out/trivial_static"
-  fi
-  cargo build -p axum-doctor --all-features --locked --bins --example windows_root_cause
-
+  cp "$out/trivial$exe" "$out/trivial_static$exe"
   TRIVIAL=$(native "$out/trivial$exe")
   TRIVIAL_STATIC=$(native "$out/trivial_static$exe")
   BENCH_TARGET=$(native target/tmp)
-  if $windows; then
-    BENCH_DIRS="$(cygpath -wa "$TEMP");$BENCH_TARGET;C:\\bench;D:\\bench"
-    pwsh -NoProfile -File "$system" describe
-  else
-    BENCH_DIRS="${TMPDIR:-/tmp}:$BENCH_TARGET"
-  fi
-  export TRIVIAL TRIVIAL_STATIC BENCH_TARGET BENCH_DIRS
+  export TRIVIAL TRIVIAL_STATIC BENCH_TARGET
+  export BENCH_DIRS=$BENCH_TARGET BENCH_N=${BENCH_N:-30}
+  echo "== Causes"
   "target/debug/examples/windows_root_cause$exe" > "$out/causes.tsv"
-  report "Causes" "$out/causes.tsv"
-
-  if $windows; then
-    pwsh -NoProfile -File "$system" cpu "$REAL_CARGO" "$TRIVIAL" > "$out/cpu.tsv"
-    report "CPU time of one process" "$out/cpu.tsv"
-    if command -v objdump > /dev/null; then
-      for file in "$REAL_CARGO" "$TRIVIAL" target/debug/cargo-axum-doctor.exe; do
-        echo "== DLLs of $file, $(stat -c %s "$file") bytes"
-        objdump -p "$file" | sed -n 's/.*DLL Name: //p' | sort -fu | paste -sd' ' - || true
-      done
-    fi
-  else
-    grep -m1 'model name' /proc/cpuinfo 2> /dev/null || true
-    TIMEFORMAT='%R wall, %U user, %S system'
-    echo "== seconds for 100 runs of cargo metadata --no-deps of this repo"
-    time for ((i = 0; i < 100; i++)); do
-      "$REAL_CARGO" metadata --no-deps --format-version=1 > /dev/null
-    done
-    echo "== seconds for 100 runs of the trivial exe"
-    time for ((i = 0; i < 100; i++)); do "$TRIVIAL"; done
-  fi
+  align "$out/causes.tsv"
 }
 
 # Writes the CPU seconds that all processors have spent so far.
 cpu_state() {
   if $windows; then
-    pwsh -NoProfile -File "$system" snapshot > "$1"
+    system snapshot > "$1"
   elif [[ -r /proc/stat ]]; then
     awk '$1 == "cpu" {
       printf "user\t%.2f\nkernel\t%.2f\nidle\t%.2f\n", ($2 + $3) / 100, ($4 + $7 + $8) / 100, ($5 + $6) / 100
@@ -99,43 +59,72 @@ suite_run() {
   shift
   cpu_state "$out/before.tsv"
   start=$(date +%s%N)
-  if ! "$@" > "$out/run.log" 2>&1; then
-    tail -60 "$out/run.log"
-    printf '%s\tFAILED\t\t\t\t\n' "$name" >> "$out/suite.tsv"
-    return
-  fi
+  "$@" cargo nextest run "${packages[@]}" > "$out/run.log" 2>&1 || { tail -60 "$out/run.log"; return 1; }
   end=$(date +%s%N)
   cpu_state "$out/after.tsv"
-  grep -aE 'Summary|^test result' "$out/run.log" | sed "s/^ */$name: /"
   awk -F'\t' -v name="$name" -v ns=$((end - start)) '
     NR == FNR { before[$1] = $2; next }
-    { spent = $2 - before[$1] }
-    $1 == "user" || $1 == "kernel" || $1 == "idle" { cpu[$1] = spent; next }
-    spent >= 0.3 { others = others sprintf("%s %.1f, ", $1, spent) }
-    END { printf "%s\t%.2f\t%.1f\t%.1f\t%.1f\t%s\n", name, ns / 1e9, cpu["user"], cpu["kernel"], cpu["idle"], others }
+    { cpu[$1] = $2 - before[$1] }
+    END { printf "%s\t%.2f\t%.1f\t%.1f\t%.1f\n", name, ns / 1e9, cpu["user"], cpu["kernel"], cpu["idle"] }
   ' "$out/before.tsv" "$out/after.tsv" >> "$out/suite.tsv"
 }
 
-suite() {
-  local real_bin
-  cargo nextest run "${packages[@]}" --no-run
-  cargo test "${packages[@]}" --no-run "${test_targets[@]}"
-  cargo nextest run -p axum-doctor --all-features --locked \
-    --example windows_root_cause --no-capture 2>&1 | grep 'test env'
-  if $windows; then pwsh -NoProfile -File "$system" describe; fi
-
-  real_bin=$(dirname "$(if $windows; then cygpath -u "$REAL_CARGO"; else echo "$REAL_CARGO"; fi)")
-  printf 'run\twall s\tuser s\tkernel s\tidle s\tlong-lived processes, CPU s\n' > "$out/suite.tsv"
-  for round in 1 2; do
-    suite_run "$round nextest" cargo nextest run "${packages[@]}"
-    suite_run "$round nextest, toolchain bin first in PATH" \
-      env "PATH=$real_bin:$PATH" cargo nextest run "${packages[@]}"
-    suite_run "$round cargo test" cargo test "${packages[@]}" --no-fail-fast "${test_targets[@]}"
-  done
-  report "Suite" "$out/suite.tsv"
+traced_suite() {
+  local directory tracer
+  if $windows; then
+    directory=$(native "$out")
+    system trace-start "$directory"
+    suite_run "traced"
+    system trace-stop "$directory"
+    # These samples show the format if the summary below cannot read it.
+    touch "$out/commands.csv"
+    head -1 "$out/commands.csv"
+    grep -m1 '^ *Process, *Start' "$out/commands.csv" || true
+    grep -m1 'EventID[^<]*>2<' "$out/processes.xml" || head -2 "$out/processes.xml"
+    python "$here/processes.py" "$out/processes.xml" "$out/commands.csv"
+  elif command -v bpftrace > /dev/null; then
+    sudo bpftrace -o "$out/processes.tsv" "$here/processes.bt" &
+    tracer=$!
+    sleep 5
+    suite_run "traced"
+    sudo pkill -INT -x bpftrace
+    wait "$tracer" || true
+    sudo chmod a+r "$out/processes.tsv"
+    python3 "$here/processes.py" "$out/processes.tsv"
+  fi
 }
 
-case ${1:-} in
-  causes | suite) "$1" ;;
-  *) echo "usage: run.sh causes | suite" >&2 && exit 2 ;;
-esac
+# Samples the CPU, so kernel time can be split by driver. Needs the Windows Performance Toolkit.
+profiled_suite() {
+  local directory
+  directory=$(native "$out")
+  if ! system profile-start "$directory"; then return; fi
+  suite_run "profiled"
+  system profile-stop "$directory"
+  echo "== CPU samples by process and module"
+  head -150 "$out/profile.txt"
+}
+
+if $windows; then system describe; else grep -m1 'model name' /proc/cpuinfo || true; fi
+cargo nextest run "${packages[@]}" --no-run
+cargo build -p axum-doctor --all-features --locked --bins --example windows_root_cause
+causes
+
+printf 'run\twall s\tuser s\tkernel s\tidle s\n' > "$out/suite.tsv"
+if $windows; then
+  mkdir -p /d/suite-temp
+  # shellcheck disable=SC2016
+  env 'TEMP=D:\suite-temp' pwsh -NoProfile -Command '"== TEMP on D: gives $env:TEMP"'
+  on_d=(env 'TEMP=D:\suite-temp' 'TMP=D:\suite-temp')
+  suite_run "1 TEMP on C:"
+  suite_run "2 TEMP on D:" "${on_d[@]}"
+  suite_run "3 TEMP on D:" "${on_d[@]}"
+  suite_run "4 TEMP on C:"
+else
+  suite_run "1"
+  suite_run "2"
+fi
+traced_suite
+if $windows; then profiled_suite || echo "profiling failed"; fi
+echo "== Suite"
+align "$out/suite.tsv" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

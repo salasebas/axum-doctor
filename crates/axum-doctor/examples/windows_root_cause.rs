@@ -107,6 +107,16 @@ fn main() {
             "metadata, resolved, toolchain",
             piped(&real_cargo, &resolved),
         ),
+        (
+            "metadata, resolved, no rustc cache",
+            cold_target(&real_cargo, &resolved),
+        ),
+        ("git --version", piped("git", &version)),
+        ("git init, add, commit", git_commit(&[])),
+        (
+            "git init, add, commit, no maintenance",
+            git_commit(&["-c", "maintenance.auto=false", "-c", "gc.auto=0"]),
+        ),
         ("CLI --version", piped(&cli, &version)),
         (
             "CLI scan, one Cargo",
@@ -166,6 +176,7 @@ fn main() {
         let (times, total) = four_at_a_time(loops / 2, run);
         print_row("4 at a time", name, times, total);
     }
+    fresh_projects(loops, &real_cargo);
     for root in env::split_paths(&var("BENCH_DIRS")) {
         file_loops(&root);
     }
@@ -212,6 +223,85 @@ fn nulled(program: &OsStr) -> Run {
         command.stdout(Stdio::null()).stderr(Stdio::null());
         assert!(command.status().unwrap().success());
     })
+}
+
+/// Makes Cargo ask `rustc` for its version and target again.
+fn cold_target(cargo: &OsStr, args: &[OsString]) -> Run {
+    let (cargo, args) = (cargo.to_owned(), args.to_vec());
+    Box::new(move || {
+        let target = tempfile::tempdir().unwrap();
+        expect_success(command(&cargo, &args).env("CARGO_TARGET_DIR", target.path()));
+    })
+}
+
+fn git_commit(options: &'static [&str]) -> Run {
+    Box::new(move || {
+        let repository = tempfile::tempdir().unwrap();
+        fs::write(repository.path().join("main.rs"), MAIN).unwrap();
+        for args in [
+            &["init", "--quiet"][..],
+            &["add", "."],
+            &["commit", "--quiet", "--message", "Initial"],
+        ] {
+            let mut git = Command::new("git");
+            git.args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(options)
+                .args(args)
+                .current_dir(repository.path());
+            expect_success(&mut git);
+        }
+    })
+}
+
+/// Times the phases of a typical test, which scans a project of its own.
+fn fresh_projects(loops: usize, cargo: &OsStr) {
+    const PHASES: [&str; 4] = ["create", "metadata --no-deps", "scan, one Cargo", "delete"];
+
+    let next = AtomicUsize::new(0);
+    let phases = thread::scope(|scope| {
+        let workers = [(); 4].map(|()| {
+            scope.spawn(|| {
+                let mut runs = Vec::new();
+                while next.fetch_add(1, Ordering::Relaxed) < loops {
+                    let start = Instant::now();
+                    let project = tempfile::tempdir().unwrap();
+                    write_project(project.path(), "[dependencies]\naxum = '0.8'\n", MAIN);
+                    fs::write(project.path().join("Cargo.lock"), LOCK).unwrap();
+                    let created = Instant::now();
+                    let manifest = project.path().join("Cargo.toml");
+                    let args = [
+                        "metadata",
+                        "--format-version=1",
+                        "--no-deps",
+                        "--manifest-path",
+                    ];
+                    expect_success(Command::new(cargo).args(args).arg(&manifest));
+                    let read = Instant::now();
+                    let options = ScanOptions {
+                        manifest_path: Some(manifest.try_into().unwrap()),
+                        ..ScanOptions::default()
+                    };
+                    assert!(!run_check(&options).unwrap().diagnostics.is_empty());
+                    let scanned = Instant::now();
+                    project.close().unwrap();
+                    runs.push([
+                        created - start,
+                        read - created,
+                        scanned - read,
+                        scanned.elapsed(),
+                    ]);
+                }
+                runs
+            })
+        });
+        workers.map(|worker| worker.join().unwrap()).concat()
+    });
+    for (index, phase) in PHASES.into_iter().enumerate() {
+        let times = phases.iter().map(|run| run[index]).collect::<Vec<_>>();
+        let total = times.iter().sum();
+        print_row("4 fresh projects", phase, times, total);
+    }
 }
 
 /// Starts children without the console of the parent, and with a hidden console of their own.

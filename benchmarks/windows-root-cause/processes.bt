@@ -1,0 +1,15 @@
+// Prints one line per process exit: pid, parent pid, name, start, end and CPU time in ns.
+tracepoint:sched:sched_process_fork { @parent[args->child_pid] = pid; @start[args->child_pid] = nsecs; }
+tracepoint:sched:sched_switch {
+  if (@on[cpu]) { @cpu[pid] += nsecs - @on[cpu]; }
+  @on[cpu] = nsecs;
+}
+tracepoint:sched:sched_process_exit {
+  if (@on[cpu]) { @cpu[pid] += nsecs - @on[cpu]; }
+  @on[cpu] = nsecs;
+  if (pid == tid) {
+    printf("%d\t%d\t%s\t%lu\t%lu\t%lu\n", pid, @parent[pid], comm, @start[pid], nsecs, @cpu[pid]);
+    delete(@parent[pid]); delete(@start[pid]); delete(@cpu[pid]);
+  }
+}
+END { clear(@parent); clear(@start); clear(@cpu); clear(@on); }
