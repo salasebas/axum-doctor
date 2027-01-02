@@ -10,10 +10,11 @@ use syn::{Expr, Macro, Path, Token, Type};
 use web_doctor_core::SourceSpan;
 use web_doctor_engine::functions::{Function, FunctionIndex};
 use web_doctor_engine::model::{PackageInfo, Project, SourceFile, WorkspaceInfo};
-use web_doctor_engine::resolution::{last_segment, rooted_segments};
+use web_doctor_engine::resolution::rooted_segments;
 
 use super::calls::{constructor, Constructor};
 use super::macros::{method_attributes, scope_prefixes, MethodAttribute};
+use super::models::{macro_model, MacroArguments, MacroModel};
 use super::names::{path_start, ItemKind, Meanings, Name, Names, Namespace, ScopeId};
 use super::types::{self, Constant, TypeKey, Types};
 use crate::framework::ACTIX_WEB;
@@ -27,6 +28,7 @@ pub(crate) struct Sources<'a> {
     names: Names<'a>,
     types: Types<'a>,
     lists: HashMap<(&'a str, LineColumn), Vec<Expr>>,
+    arguments: HashMap<(&'a str, LineColumn), MacroArguments>,
     attributes: BTreeMap<usize, Vec<MethodAttribute>>,
     first_at_site: Vec<usize>,
 }
@@ -42,6 +44,7 @@ impl<'a> Sources<'a> {
             names,
             types,
             lists: HashMap::new(),
+            arguments: HashMap::new(),
             attributes: BTreeMap::new(),
             first_at_site: first_at_site(&functions.functions),
         };
@@ -58,6 +61,7 @@ impl<'a> Sources<'a> {
             let mut lists = Lists {
                 file: function.file,
                 found: &mut sources.lists,
+                arguments: &mut sources.arguments,
             };
             lists.visit_block(function.block);
         }
@@ -67,6 +71,11 @@ impl<'a> Sources<'a> {
     pub(super) fn list(&self, file: &'a SourceFile, call: &Macro) -> Option<&[Expr]> {
         let key = (file.relative_path.as_str(), call.bang_token.span.start());
         self.lists.get(&key).map(Vec::as_slice)
+    }
+
+    pub(super) fn arguments(&self, file: &'a SourceFile, call: &Macro) -> Option<&MacroArguments> {
+        let key = (file.relative_path.as_str(), call.bang_token.span.start());
+        self.arguments.get(&key)
     }
 
     pub(super) fn first_at_site(&self, function: usize) -> usize {
@@ -461,14 +470,28 @@ pub(super) fn source_text(syntax: &impl Spanned) -> String {
 struct Lists<'a, 'found> {
     file: &'a SourceFile,
     found: &'found mut HashMap<(&'a str, LineColumn), Vec<Expr>>,
+    arguments: &'found mut HashMap<(&'a str, LineColumn), MacroArguments>,
 }
 
 impl Visit<'_> for Lists<'_, '_> {
     fn visit_item(&mut self, _: &syn::Item) {}
 
     fn visit_macro(&mut self, call: &Macro) {
-        if !matches!(last_segment(&call.path).as_str(), "services" | "vec") {
-            return;
+        let key = (
+            self.file.relative_path.as_str(),
+            call.bang_token.span.start(),
+        );
+        match macro_model(call) {
+            Some(MacroModel::List) => {}
+            Some(MacroModel::Constant) | None => return,
+            Some(_) => {
+                let arguments = MacroArguments::of(call);
+                for argument in &arguments.expressions {
+                    self.visit_expr(argument);
+                }
+                self.arguments.insert(key, arguments);
+                return;
+            }
         }
         let members = Punctuated::<Expr, Token![,]>::parse_terminated.parse2(call.tokens.clone());
         let Ok(members) = members else {
@@ -477,10 +500,6 @@ impl Visit<'_> for Lists<'_, '_> {
         for member in &members {
             self.visit_expr(member);
         }
-        let key = (
-            self.file.relative_path.as_str(),
-            call.bang_token.span.start(),
-        );
         self.found.insert(key, members.into_iter().collect());
     }
 }

@@ -3,10 +3,10 @@ use std::collections::BTreeSet;
 use syn::visit::{self, Visit};
 use syn::{
     Arm, BinOp, Block, Expr, ExprAssign, ExprAsync, ExprClosure, ExprForLoop, ExprIf, ExprLet,
-    ExprMethodCall, ExprWhile, Item, Local, Macro, Pat, PatIdent,
+    ExprMethodCall, ExprWhile, Ident, Item, Local, Macro, Pat, PatIdent,
 };
 
-use super::models::{macro_model, only_reads, MacroModel, TokenEffects};
+use super::models::{macro_model, only_reads, MacroArguments, MacroModel, TokenEffects};
 
 #[derive(Default)]
 pub(super) struct Changes {
@@ -67,12 +67,20 @@ impl Changes {
     }
 
     fn declare(&mut self, pat: &Pat) {
-        self.locals.extend(names_of(pat));
+        let names = identifiers_of(pat).into_iter();
+        self.locals.extend(names.map(|name| name.to_string()));
     }
 
     fn match_on(&mut self, place: &Expr, pat: &Pat) {
         if borrows_mutably(pat) {
             self.replace(variable_of(place));
+        }
+    }
+
+    fn matched(&mut self, place: &Expr, is_bound: bool) {
+        match plain_variable(place) {
+            Some(name) if !is_bound => self.use_variable(Some(name), false),
+            _ => self.visit_expr(place),
         }
     }
 
@@ -169,7 +177,7 @@ impl<'ast> Visit<'ast> for Changes {
 
     fn visit_local(&mut self, local: &'ast Local) {
         if let Some(init) = &local.init {
-            self.visit_expr(&init.expr);
+            self.matched(&init.expr, binds_names(&local.pat));
             self.match_on(&init.expr, &local.pat);
             if let Some((_, otherwise)) = &init.diverge {
                 self.visit_expr(otherwise);
@@ -179,7 +187,7 @@ impl<'ast> Visit<'ast> for Changes {
     }
 
     fn visit_expr_let(&mut self, node: &'ast ExprLet) {
-        self.visit_expr(&node.expr);
+        self.matched(&node.expr, binds_names(&node.pat));
         self.match_on(&node.expr, &node.pat);
         self.declare(&node.pat);
     }
@@ -211,7 +219,8 @@ impl<'ast> Visit<'ast> for Changes {
     }
 
     fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
-        self.visit_expr(&node.expr);
+        let is_bound = node.arms.iter().any(|arm| binds_names(&arm.pat));
+        self.matched(&node.expr, is_bound);
         for arm in &node.arms {
             self.match_on(&node.expr, &arm.pat);
             self.visit_arm(arm);
@@ -229,18 +238,25 @@ impl<'ast> Visit<'ast> for Changes {
     }
 
     fn visit_macro(&mut self, call: &'ast Macro) {
-        let effects = TokenEffects::of(call.tokens.clone());
         let model = macro_model(call);
-        if model != Some(MacroModel::Reads) {
-            for name in &effects.names {
-                self.use_variable(Some(name.clone()), true);
+        let arguments = match model {
+            Some(MacroModel::Constant) => return,
+            Some(_) => MacroArguments::of(call),
+            None => MacroArguments {
+                rest: call.tokens.clone(),
+                ..MacroArguments::default()
+            },
+        };
+        for expr in &arguments.expressions {
+            if model == Some(MacroModel::List) || plain_variable(expr).is_none() {
+                self.visit_expr(expr);
             }
         }
-        let changed = match model {
-            Some(MacroModel::List | MacroModel::Reads) => effects.changed,
-            _ => effects.names,
-        };
-        for name in changed {
+        for name in TokenEffects::of(arguments.rest).names {
+            self.use_variable(Some(name.clone()), true);
+            self.replace(Some(name));
+        }
+        for name in arguments.assigned {
             self.replace(Some(name));
         }
     }
@@ -270,13 +286,13 @@ fn leaves(expr: &Expr) -> bool {
     jumps.0
 }
 
-fn names_of(pat: &Pat) -> Vec<String> {
-    struct Names(Vec<String>);
+pub(super) fn identifiers_of(pat: &Pat) -> Vec<Ident> {
+    struct Names(Vec<Ident>);
 
     impl<'ast> Visit<'ast> for Names {
         fn visit_pat_ident(&mut self, pat: &'ast PatIdent) {
             if is_binding(pat) {
-                self.0.push(pat.ident.to_string());
+                self.0.push(pat.ident.clone());
             }
             visit::visit_pat_ident(self, pat);
         }
@@ -290,7 +306,7 @@ fn names_of(pat: &Pat) -> Vec<String> {
 }
 
 pub(super) fn binds_names(pat: &Pat) -> bool {
-    !names_of(pat).is_empty()
+    !identifiers_of(pat).is_empty()
 }
 
 /// A name such as `None` or `MAX` in a pattern is a constant, as Rust warns about such variables.

@@ -17,9 +17,11 @@ use crate::routing::services::{Cause, Expression, Presence, Resolved, Service, U
 
 use super::bindings::{Binding, State};
 use super::calls::effect;
-use super::changes::{assigned_variables, is_assignment, plain_variable, Changes};
+use super::changes::{
+    assigned_variables, binds_names, is_assignment, plain_variable, variable_of, Changes,
+};
 use super::flow::Exits;
-use super::models::{macro_model, runs_every_part, MacroModel, TokenEffects};
+use super::models::{macro_model, runs_every_part, MacroModel};
 use super::ordered::Ordered;
 use super::paths::{constant_text, text, Variables};
 use super::sources::{source_text, Sources};
@@ -225,6 +227,9 @@ impl<'a> Evaluator<'a> {
                 function: self.function,
                 captured: Rc::from(self.capture(expr, false)),
             })),
+            Expr::Assign(node) if is_kept(&node.left, &node.right) => {
+                Some(Value::unknown(Cause::Value))
+            }
             Expr::Assign(node) => {
                 let value = self.evaluate(&node.right)?;
                 self.assign(&node.left, value, expr)?;
@@ -242,7 +247,7 @@ impl<'a> Evaluator<'a> {
                 None
             }
             Expr::Let(node) => {
-                let value = self.evaluate(&node.expr)?;
+                let value = self.matched(&node.expr, [&*node.pat])?;
                 let part = self.unknown(Cause::Value, &node.expr);
                 self.match_on(&node.expr, &node.pat, value, &part);
                 Some(Value::unknown(Cause::Value))
@@ -335,6 +340,18 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    pub(super) fn matched<'p>(
+        &mut self,
+        expr: &'a Expr,
+        patterns: impl IntoIterator<Item = &'p Pat>,
+    ) -> Option<Value<'a>> {
+        if patterns.into_iter().any(binds_names) {
+            self.evaluate(expr)
+        } else {
+            self.borrowed(expr)
+        }
+    }
+
     pub(super) fn is_awaited(&self, call: &'a Expr) -> bool {
         self.awaited.contains(&std::ptr::from_ref(call))
     }
@@ -397,8 +414,16 @@ impl<'a> Evaluator<'a> {
             return Some(self.unknown(Cause::Value, expr));
         }
         let gap = Gap::at(Cause::Value, expr);
-        if let Value::Config(_) | Value::Closure(_) | Value::Functions(_) = value {
-            return Some(value);
+        let borrowed = variable_of(&node.expr).filter(|name| self.state.get(name).is_some());
+        match (&value, borrowed) {
+            (Value::Config(_), _) | (Value::Closure(_) | Value::Functions(_), None) => {
+                return Some(value);
+            }
+            (Value::Closure(_) | Value::Functions(_), Some(name)) => {
+                self.lose_variable(&name, gap);
+                return Some(self.unknown(Cause::Value, expr));
+            }
+            _ => {}
         }
         if !is_variable {
             self.give_away(&value, gap);
@@ -552,14 +577,16 @@ impl<'a> Evaluator<'a> {
             cause: Cause::Macro,
             syntax: Syntax::Macro(call),
         };
-        match model {
-            Some(MacroModel::Panics) => return None,
-            None | Some(MacroModel::List) => self.assume_worst_of(call.tokens.clone(), gap),
-            Some(MacroModel::Reads | MacroModel::Returns | MacroModel::MayReturn) => {
-                self.read_tokens(call.tokens.clone(), gap);
-            }
+        let unread = match model {
+            Some(MacroModel::Constant) => TokenStream::new(),
+            None | Some(MacroModel::List) => call.tokens.clone(),
+            Some(_) => self.read_arguments(call, gap),
+        };
+        self.assume_worst_of(unread.clone(), gap);
+        if model == Some(MacroModel::Panics) {
+            return None;
         }
-        if creates_app(self.sources, self.current(), call) {
+        if creates_app(self.sources, self.current(), unread) {
             let unresolved = self.unresolved_at(gap);
             let span = unresolved.span.clone();
             self.record_hidden_app(unresolved, span);
@@ -579,23 +606,19 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    fn read_tokens(&mut self, tokens: TokenStream, gap: Gap<'_>) {
-        let effects = TokenEffects::of(tokens);
-        if effects.may_return {
-            self.may_return(Value::unknown(gap.cause));
+    fn read_arguments(&mut self, call: &'a Macro, gap: Gap<'_>) -> TokenStream {
+        let sources = self.sources;
+        let Some(arguments) = sources.arguments(self.current().file, call) else {
+            return call.tokens.clone();
+        };
+        for syntax in &arguments.expressions {
+            let value = self.maybe(|evaluator| evaluator.borrowed(syntax));
+            self.give_away(&value, gap);
         }
-        if effects.may_break {
-            self.may_break();
-        }
-        for name in &effects.names {
-            let value = self.state.get(name).filter(|value| value.runs_code());
-            if let Some(value) = value.cloned() {
-                self.give_away(&value, gap);
-            }
-        }
-        for name in &effects.changed {
+        for name in &arguments.assigned {
             self.may_change_variable(name, gap);
         }
+        arguments.rest.clone()
     }
 
     pub(super) fn record_hidden_app(&mut self, unresolved: Unresolved, span: SourceSpan) {
@@ -621,8 +644,16 @@ impl Variables for Evaluator<'_> {
     }
 }
 
-pub(super) fn creates_app(sources: &Sources<'_>, function: &Function<'_>, call: &Macro) -> bool {
-    let paths = paths_in(call.tokens.clone());
+fn is_kept(place: &Expr, value: &Expr) -> bool {
+    matches!(ungrouped_expression(place), Expr::Infer(_)) && plain_variable(value).is_some()
+}
+
+pub(super) fn creates_app(
+    sources: &Sources<'_>,
+    function: &Function<'_>,
+    tokens: TokenStream,
+) -> bool {
+    let paths = paths_in(tokens);
     paths.iter().any(|path| sources.creates_app(function, path))
 }
 

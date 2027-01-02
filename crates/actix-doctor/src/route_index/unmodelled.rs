@@ -84,14 +84,18 @@ impl<'a> Evaluator<'a> {
             Syntax::Macro(call) => macro_model(call).is_none(),
             _ => false,
         };
-        if may_hide_a_return || effects.may_return {
-            self.may_return(Value::unknown(gap.cause));
-        }
         if effects.may_break {
             self.may_break();
         }
         for name in &effects.names {
             self.lose_variable(name, gap);
+        }
+        if may_hide_a_return || effects.may_return {
+            let values = self.state.bindings().iter().map(|binding| &binding.value);
+            let apps: Vec<_> = values.filter(|value| value.holds_app()).cloned().collect();
+            for value in apps.into_iter().chain([Value::unknown(gap.cause)]) {
+                self.may_return(value);
+            }
         }
     }
 

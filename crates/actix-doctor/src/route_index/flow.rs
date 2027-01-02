@@ -5,6 +5,7 @@ use web_doctor_engine::functions::{is_test_statement, production_arms};
 use crate::routing::services::Cause;
 
 use super::bindings::State;
+use super::changes::{binds_names, identifiers_of, plain_variable};
 use super::evaluate::Evaluator;
 use super::values::{Group, Value};
 
@@ -108,7 +109,7 @@ impl<'a> Evaluator<'a> {
             let value = if is_conditional {
                 let value = self.maybe(|evaluator| evaluator.statement(statement));
                 if let Stmt::Local(local) = statement {
-                    self.join_hidden_function(&local.pat);
+                    self.join_outer_meanings(&local.pat);
                 }
                 value
             } else {
@@ -123,26 +124,26 @@ impl<'a> Evaluator<'a> {
         Some(Value::one_of(result))
     }
 
-    fn join_hidden_function(&mut self, pat: &Pat) {
-        let Pat::Ident(pat) = pat else {
-            return;
-        };
-        let name = pat.ident.to_string();
-        let declared = self
-            .state
-            .bindings()
-            .iter()
-            .filter(|binding| binding.name == name);
-        if declared.count() != 1 {
-            return;
-        }
-        if let Ok(functions) = self
-            .sources
-            .resolve(self.function, &pat.ident.clone().into())
-        {
+    fn join_outer_meanings(&mut self, pat: &Pat) {
+        for identifier in identifiers_of(pat) {
+            let name = identifier.to_string();
+            let bindings = self.state.bindings().iter();
+            if bindings.filter(|binding| binding.name == name).count() != 1 {
+                continue;
+            }
+            let path = identifier.into();
+            let outer = match self.sources.resolve(self.function, &path) {
+                Ok(functions) => Value::Functions(functions),
+                Err(Cause::CustomService)
+                    if self.sources.constants_in(self.function, &path).is_empty() =>
+                {
+                    continue;
+                }
+                Err(cause) => Value::unknown(cause),
+            };
             if let Some(variable) = self.state.get_mut(&name) {
                 let value = std::mem::replace(variable, Value::Failure);
-                *variable = Value::Functions(functions).join(value);
+                *variable = outer.join(value);
             }
         }
     }
@@ -191,13 +192,13 @@ impl<'a> Evaluator<'a> {
             self.bind(&local.pat, value.clone(), &value);
             return Some(());
         };
-        let value = self.evaluate(&init.expr)?;
+        let value = self.matched(&init.expr, [&local.pat])?;
         if let Some((_, otherwise)) = &init.diverge {
             let start = self.state.clone();
             self.evaluate(otherwise);
             self.state = start;
         }
-        if matches!(local.pat, Pat::Wild(_)) {
+        if !binds_names(&local.pat) && plain_variable(&init.expr).is_none() {
             self.record_apps(&value);
         }
         let value = self.with_written_type(value, &local.pat);
@@ -277,7 +278,7 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(super) fn match_expression(&mut self, node: &'a ExprMatch) -> Option<Value<'a>> {
-        let value = self.evaluate(&node.expr)?;
+        let value = self.matched(&node.expr, production_arms(node).map(|arm| &arm.pat))?;
         let part = self.unknown(Cause::Value, &node.expr);
         let mut fork = self.fork();
         for arm in production_arms(node) {

@@ -292,6 +292,14 @@ impl<'a> Value<'a> {
         }
     }
 
+    pub(super) fn in_wrapper(self) -> Self {
+        match self {
+            Self::Failure => Self::unknown(Cause::Value),
+            Self::OneOf(values) => Self::one_of(values.into_iter().map(Self::in_wrapper)),
+            value => value,
+        }
+    }
+
     pub(super) fn one_of(values: impl IntoIterator<Item = Self>) -> Self {
         let mut alternatives: Vec<Self> = Vec::new();
         for value in values {

@@ -302,7 +302,9 @@ impl<'a> Visit<'a> for CallVisitor<'a, '_> {
     fn visit_item(&mut self, _: &'a syn::Item) {}
 
     fn visit_macro(&mut self, call: &'a Macro) {
-        if self.is_production(&call.path) && creates_app(self.sources, self.function, call) {
+        if self.is_production(&call.path)
+            && creates_app(self.sources, self.function, call.tokens.clone())
+        {
             self.sites.creators.insert(self.id);
         }
     }

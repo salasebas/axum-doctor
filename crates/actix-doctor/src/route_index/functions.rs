@@ -103,9 +103,12 @@ impl<'a> Evaluator<'a> {
             }
             Some(CallModel::EmptyList) => return Some(Value::List(Ordered::default())),
             Some(CallModel::Wrapper) if arguments.len() == 1 => {
+                return arguments.pop().map(|argument| argument.value.in_wrapper());
+            }
+            Some(CallModel::Pointer) if arguments.len() == 1 => {
                 return arguments.pop().map(|argument| argument.value);
             }
-            Some(CallModel::Wrapper) | None => {}
+            Some(CallModel::Wrapper | CallModel::Pointer) | None => {}
         }
         match self.sources.resolve(self.function, path) {
             Ok(functions) => self.call_functions(&functions, arguments, expr),

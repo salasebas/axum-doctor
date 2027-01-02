@@ -286,7 +286,7 @@ fn a_reading_macro_can_still_change_a_variable() -> TestResult {
         cfg.service(all);
         assert!(check()? > 1);
         cfg.route(\"/x\", web::get().to(ok));",
-        ["? GET /a ok", "UNRESOLVED Macro all", "? GET /x ok"],
+        ["? GET /a ok", "UNRESOLVED Value all", "? GET /x ok"],
     )
 }
 
@@ -483,4 +483,212 @@ fn two_targets_with_one_module_give_one_app() -> TestResult {
         ],
         |index, _| assert_eq!(index.apps.len(), 1, "{:?}", index.apps),
     )
+}
+
+const REGISTRARS: &str =
+    "fn a(cfg: &mut web::ServiceConfig) { cfg.route(\"/a\", web::get().to(ok)); }
+    fn b(cfg: &mut web::ServiceConfig) { cfg.route(\"/b\", web::get().to(ok)); }\n";
+
+#[test]
+fn a_function_pointer_that_a_reference_may_replace_is_unknown() -> TestResult {
+    assert_configured(
+        &format!(
+            "{REGISTRARS}
+            let mut register: fn(&mut web::ServiceConfig) = a;
+            let slot = &mut register;
+            *slot = b;
+            cfg.configure(register);
+            let mut pair: (fn(&mut web::ServiceConfig), u8) = (a, 1);
+            let slot = &mut pair.0;
+            *slot = b;
+            cfg.configure(pair.0);"
+        ),
+        [
+            "UNRESOLVED Value register",
+            "UNRESOLVED Value pair.0",
+            "GET /a ok",
+            "GET /b ok",
+        ],
+    )
+}
+
+#[test]
+fn a_macro_without_a_model_may_return_an_app_that_exists() -> TestResult {
+    assert_routes(
+        "fn main() { HttpServer::new(|| {
+            let app = App::new().route(\"/a\", web::get().to(ok));
+            leave_if!(stop(), app);
+            app.route(\"/b\", web::get().to(ok))
+        }); }",
+        [
+            "? GET /a ok",
+            "UNRESOLVED Macro leave_if!(stop(), app)",
+            "? GET /b ok",
+        ],
+    )?;
+    assert_routes(
+        "fn main() { HttpServer::new(|| {
+            let app = App::new().route(\"/a\", web::get().to(ok));
+            macro_rules! leave { () => { if stop() { return app; } } }
+            leave!();
+            app.route(\"/b\", web::get().to(ok))
+        }); }",
+        ["GET /a ok", "? GET /b ok"],
+    )
+}
+
+#[test]
+fn nothing_inside_a_wrapper_is_not_a_failure_of_the_wrapper() -> TestResult {
+    for maybe in [
+        "Ok::<Option<Resource>, ()>(None).unwrap_or(Some(resource))",
+        "Ok::<Option<Resource>, ()>(if stop() { Some(resource) } else { None }).unwrap()",
+        "Some(web::resource(\"/other\")).map(|_| None).unwrap_or(Some(resource))",
+    ] {
+        let source = format!(
+            "fn stop() -> bool {{ true }}
+            fn main() {{ HttpServer::new(|| App::new().configure(|cfg| {{
+                {RESOURCE} {maybe}.map(|resource| {{ cfg.service(resource); }});
+            }})); }}"
+        );
+        with_routes(&source, move |index, _| {
+            let lines = certainty(&index.apps[0]);
+            let is_certain = lines.iter().any(|line| line.starts_with("GET /r"));
+            assert!(!is_certain, "{maybe}: {lines:?}");
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_argument_of_a_reading_macro_can_replace_a_variable() -> TestResult {
+    const ALL: &str = "let mut all = vec![web::resource(\"/a\").get(ok)];";
+    for change in [
+        "dbg!({ all = vec![]; all.len() });",
+        "tracing::info!(count = ?{ all = vec![]; 1 }, \"registering\");",
+        "tracing::info!(target: \"app\", user.id=%{ all = vec![]; 1 });",
+        "assert!(matches!({ all = vec![]; 1 }, 1 | 2));",
+        "let mut clear = || { let _ = vec![{ all = vec![]; 1 }]; }; clear();",
+        "for _ in 0..2 { println!(\"{count}\", count = { all = vec![]; 1 }); }",
+        "let mut clear = || { dbg!({ all = vec![]; 1 }); }; clear();",
+    ] {
+        let source = format!(
+            "fn main() {{ HttpServer::new(|| App::new().configure(|cfg| {{ {ALL} {change} cfg.service(all); }})); }}"
+        );
+        with_routes(&source, move |index, _| {
+            let lines = certainty(&index.apps[0]);
+            assert_eq!(
+                lines.first().map(String::as_str),
+                Some("? GET /a ok"),
+                "{change}"
+            );
+        })?;
+    }
+    assert_configured(
+        &format!("{ALL} json!({{ \"count\": {{ all = vec![]; 1 }} }}); cfg.service(all);"),
+        ["? GET /a ok", "UNRESOLVED Macro all"],
+    )
+}
+
+#[test]
+fn an_argument_of_a_reading_macro_registers() -> TestResult {
+    assert_configured(
+        "println!(\"{}\", { cfg.route(\"/x\", web::get().to(ok)); 1 });
+        stringify!({ cfg.route(\"/never\", web::get().to(ok)); });",
+        ["? GET /x ok"],
+    )
+}
+
+#[test]
+fn every_name_in_a_pattern_behind_cfg_keeps_its_outer_meaning() -> TestResult {
+    for binding in [
+        "let a: fn(&mut web::ServiceConfig) = b;",
+        "let (a, _) = (b, 1);",
+        "let (a, _): (fn(&mut web::ServiceConfig), u8) = (b, 1);",
+    ] {
+        assert_routes(
+            &format!(
+                "{REGISTRARS} fn main() {{ HttpServer::new(|| {{
+                    #[cfg(unix)] {binding}
+                    App::new().configure(a)
+                }}); }}"
+            ),
+            ["? GET /a ok", "? GET /b ok"],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_method_of_an_impl_behind_cfg_may_fall_back_to_the_trait() -> TestResult {
+    assert_routes(
+        "trait Module { fn add(&self, cfg: &mut web::ServiceConfig) { cfg.route(\"/default\", web::get().to(ok)); } }
+        struct Users;
+        #[cfg(unix)] impl Module for Users { fn add(&self, cfg: &mut web::ServiceConfig) { cfg.route(\"/users\", web::get().to(ok)); } }
+        #[cfg(not(unix))] impl Module for Users {}
+        fn main() { HttpServer::new(|| App::new().configure(|cfg| { let users = Users; users.add(cfg); })); }",
+        [
+            "UNRESOLVED UnknownMethod users.add(cfg)",
+            "GET /default ok",
+            "GET /users ok",
+        ],
+    )
+}
+
+#[test]
+fn an_extension_of_a_builder_behind_cfg_may_fall_back_to_the_trait() -> TestResult {
+    with_routes(
+        "trait Extra: Sized { fn extra(self) -> Self { self } }
+        #[cfg(unix)] impl Extra for Scope { fn extra(self) -> Self { self.route(\"/x\", web::get().to(ok)) } }
+        #[cfg(not(unix))] impl Extra for Scope {}
+        fn main() { HttpServer::new(|| App::new().service(web::scope(\"/s\").extra())); }",
+        |index, _| {
+            let lines = certainty(&index.apps[0]);
+            assert!(!lines.contains(&"GET /s/x ok".to_owned()), "{lines:?}");
+        },
+    )
+}
+
+#[test]
+fn a_list_in_a_tuple_keeps_what_it_receives() -> TestResult {
+    assert_configured(
+        "let mut queues: (Vec<Box<dyn FnMut()>>, u8) = (vec![], 1);
+        queues.0.push(Box::new(|| { cfg.route(\"/x\", web::get().to(ok)); }));
+        for run in &mut queues.0 { run(); }",
+        ["? GET /x ok"],
+    )?;
+    assert_routes(
+        "fn main() {
+            let mut apps = (vec![], 1);
+            apps.0.push(App::new().route(\"/x\", web::get().to(ok)));
+        }",
+        [
+            "GET /x ok",
+            "UNRESOLVED Value apps.0.push(App::new().route(\"/x\", web::get().to(ok)))",
+        ],
+    )
+}
+
+#[test]
+fn a_pattern_without_names_does_not_move_an_app() -> TestResult {
+    for look in [
+        "let _ = app;",
+        "let _: App<_> = app;",
+        "_ = app;",
+        "match app { _ => {} }",
+        "if let _ = app {}",
+        "let look = || match app { _ => {} }; look();",
+        "let look = || { let _ = app; }; look();",
+    ] {
+        assert_routes(
+            &format!(
+                "fn main() {{ HttpServer::new(|| {{
+                    let app = App::new().route(\"/a\", web::get().to(ok));
+                    {look}
+                    app.route(\"/b\", web::get().to(ok))
+                }}); }}"
+            ),
+            ["GET /a ok", "GET /b ok"],
+        )?;
+    }
+    Ok(())
 }

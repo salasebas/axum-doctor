@@ -51,7 +51,9 @@ impl<'a> Types<'a> {
                             let name = method.sig.ident.to_string();
                             members.functions.entry(name).or_default().push(id);
                             types.owners.insert(id, Rc::clone(&owner));
-                            if is_conditional(&method.attrs) {
+                            if is_conditional(&method.attrs)
+                                || is_conditional(&implementation.syntax.attrs)
+                            {
                                 members.conditional.insert(id);
                             }
                         }
@@ -102,6 +104,10 @@ impl<'a> Types<'a> {
         if is_trait(names, key) {
             return Vec::new();
         }
+        self.functions_or_defaults(members, name)
+    }
+
+    fn functions_or_defaults(&self, members: &Members<'_>, name: &str) -> Vec<usize> {
         let mut found = members.functions.get(name).cloned().unwrap_or_default();
         if found.iter().any(|id| !members.conditional.contains(id)) {
             return found;
@@ -123,9 +129,7 @@ impl<'a> Types<'a> {
             TypeKey::Item(..) => false,
         });
         members
-            .filter_map(|(_, members)| members.functions.get(name))
-            .flatten()
-            .copied()
+            .flat_map(|(_, members)| self.functions_or_defaults(members, name))
             .collect()
     }
 

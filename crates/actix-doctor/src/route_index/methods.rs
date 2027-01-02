@@ -107,7 +107,12 @@ impl<'a> Evaluator<'a> {
             value,
             presence: Presence::Always,
         };
-        self.call_value(closure.value, vec![builder], closure.syntax)
+        let value = self.call_value(closure.value, vec![builder], closure.syntax)?;
+        Some(if call.method == "map" {
+            value.in_wrapper()
+        } else {
+            value
+        })
     }
 
     fn alternative(
@@ -144,8 +149,11 @@ impl<'a> Evaluator<'a> {
             ("push", [_]) => {
                 let variable = plain_variable(&call.receiver);
                 let variable = variable.and_then(|name| self.state.get_mut(&name));
-                let is_list = matches!(variable, Some(Value::List(_)));
-                if let Some(argument) = arguments.pop().filter(|_| is_list) {
+                let argument = match variable {
+                    Some(Value::List(_)) => arguments.pop(),
+                    _ => None,
+                };
+                if let Some(argument) = argument {
                     let number = self.next_number();
                     let member = self.list_member(&argument);
                     let variable = plain_variable(&call.receiver);
@@ -165,7 +173,8 @@ impl<'a> Evaluator<'a> {
         if !only_reads(&name) {
             self.may_change(&call.receiver, gap);
         }
-        self.give_away_all(&arguments, Cause::Value, expr);
+        let passed = self.give_away_all(&arguments, Cause::Value, expr);
+        self.record_apps(&passed);
         self.unknown(Cause::Value, expr)
     }
 

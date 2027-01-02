@@ -18,6 +18,7 @@ pub(super) enum MacroModel {
     Returns,
     MayReturn,
     Reads,
+    Constant,
 }
 
 pub(super) fn macro_model(call: &Macro) -> Option<MacroModel> {
@@ -26,11 +27,12 @@ pub(super) fn macro_model(call: &Macro) -> Option<MacroModel> {
         "panic" | "todo" | "unimplemented" | "unreachable" => MacroModel::Panics,
         "bail" => MacroModel::Returns,
         "ensure" => MacroModel::MayReturn,
-        "assert" | "assert_eq" | "assert_ne" | "cfg" | "column" | "concat" | "dbg" | "debug"
-        | "debug_assert" | "debug_assert_eq" | "debug_assert_ne" | "env" | "eprint"
-        | "eprintln" | "error" | "file" | "format" | "format_args" | "include_bytes"
-        | "include_str" | "info" | "json" | "line" | "log" | "matches" | "module_path"
-        | "option_env" | "print" | "println" | "stringify" | "trace" | "warn" => MacroModel::Reads,
+        "assert" | "assert_eq" | "assert_ne" | "dbg" | "debug" | "debug_assert"
+        | "debug_assert_eq" | "debug_assert_ne" | "eprint" | "eprintln" | "error" | "format"
+        | "format_args" | "info" | "json" | "log" | "matches" | "print" | "println" | "trace"
+        | "warn" => MacroModel::Reads,
+        "cfg" | "column" | "concat" | "env" | "file" | "include_bytes" | "include_str" | "line"
+        | "module_path" | "option_env" | "stringify" => MacroModel::Constant,
         _ => return None,
     })
 }
@@ -41,6 +43,7 @@ pub(super) enum CallModel {
     Failure,
     EmptyList,
     Wrapper,
+    Pointer,
 }
 
 pub(super) fn call_model(path: &Path) -> Option<CallModel> {
@@ -55,7 +58,8 @@ pub(super) fn call_model(path: &Path) -> Option<CallModel> {
         (Some("process"), "abort" | "exit") => CallModel::ProcessExit,
         (None, "Err") => CallModel::Failure,
         (Some("Vec"), "new" | "with_capacity") => CallModel::EmptyList,
-        (_, "Ok" | "Some") | (Some("Arc" | "Box" | "Rc"), "new") => CallModel::Wrapper,
+        (_, "Ok" | "Some") => CallModel::Wrapper,
+        (Some("Arc" | "Box" | "Rc"), "new") => CallModel::Pointer,
         _ => return None,
     })
 }
@@ -137,9 +141,64 @@ pub(super) fn keeps_type(method: &str) -> bool {
 }
 
 #[derive(Default)]
+pub(super) struct MacroArguments {
+    pub(super) expressions: Vec<Expr>,
+    pub(super) assigned: Vec<String>,
+    pub(super) rest: TokenStream,
+}
+
+impl MacroArguments {
+    pub(super) fn of(call: &Macro) -> Self {
+        let has_pattern = last_segment(&call.path) == "matches";
+        let tokens: Vec<TokenTree> = call.tokens.clone().into_iter().collect();
+        let parts = tokens.split(|token| is_sign(token, ',') || is_sign(token, ';'));
+        let mut arguments = Self::default();
+        for (place, part) in parts.enumerate() {
+            let (name, value) = field_value(part);
+            arguments.assigned.extend(name);
+            match syn::parse2(value.iter().cloned().collect()) {
+                Ok(expr) if place == 0 || !has_pattern => arguments.expressions.push(expr),
+                _ => arguments.rest.extend(value.iter().cloned()),
+            }
+        }
+        arguments
+    }
+}
+
+fn field_value(tokens: &[TokenTree]) -> (Option<String>, &[TokenTree]) {
+    let is_path = |token: &TokenTree| matches!(token, TokenTree::Ident(_)) || is_sign(token, '.');
+    let end = tokens.iter().take_while(|token| is_path(token)).count();
+    let (name, value) = match (tokens.first(), &tokens[end..]) {
+        (Some(TokenTree::Ident(name)), [sign, value @ ..])
+            if is_sign(sign, '=') && !starts_with(value, &['=', '>']) =>
+        {
+            (Some(name.to_string()), value)
+        }
+        (Some(TokenTree::Ident(_)), [sign, value @ ..])
+            if is_sign(sign, ':') && !starts_with(value, &[':']) =>
+        {
+            (None, value)
+        }
+        _ => (None, tokens),
+    };
+    match value {
+        [sign, value @ ..] if is_sign(sign, '%') || is_sign(sign, '?') => (name, value),
+        value => (name, value),
+    }
+}
+
+fn starts_with(tokens: &[TokenTree], signs: &[char]) -> bool {
+    let first = tokens.first();
+    first.is_some_and(|token| signs.iter().any(|sign| is_sign(token, *sign)))
+}
+
+fn is_sign(token: &TokenTree, sign: char) -> bool {
+    matches!(token, TokenTree::Punct(punct) if punct.as_char() == sign)
+}
+
+#[derive(Default)]
 pub(super) struct TokenEffects {
     pub(super) names: Vec<String>,
-    pub(super) changed: Vec<String>,
     pub(super) may_return: bool,
     pub(super) may_break: bool,
 }
@@ -157,10 +216,6 @@ impl TokenEffects {
             let token = place.and_then(|place| tokens.get(place));
             matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == sign)
         };
-        let is_name = |place: Option<usize>, text: &str| {
-            let token = place.and_then(|place| tokens.get(place));
-            matches!(token, Some(TokenTree::Ident(name)) if name == text)
-        };
         for (place, token) in tokens.iter().enumerate() {
             let before = place.checked_sub(1);
             let follows_one =
@@ -170,23 +225,7 @@ impl TokenEffects {
                     "return" | "bail" | "ensure" => self.may_return = true,
                     "break" | "continue" => self.may_break = true,
                     _ if follows_one('.') || follows_one('&') => {}
-                    name => {
-                        let calls = match (tokens.get(place + 1), tokens.get(place + 2)) {
-                            (Some(TokenTree::Punct(dot)), Some(TokenTree::Ident(method))) => {
-                                let is_call =
-                                    matches!(tokens.get(place + 3), Some(TokenTree::Group(_)));
-                                dot.as_char() == '.'
-                                    && !(is_call && only_reads(&method.to_string()))
-                            }
-                            _ => false,
-                        };
-                        let is_borrowed =
-                            is_name(before, "mut") && is_punct(place.checked_sub(2), '&');
-                        if calls || is_borrowed {
-                            self.changed.push(name.to_owned());
-                        }
-                        self.names.push(name.to_owned());
-                    }
+                    name => self.names.push(name.to_owned()),
                 },
                 TokenTree::Punct(punct) if punct.as_char() == '?' => {
                     let previous = before.and_then(|place| tokens.get(place));
