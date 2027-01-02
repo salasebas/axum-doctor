@@ -646,6 +646,7 @@ fn handler_selection_requires_the_exact_function_span() -> Result<(), Box<dyn st
         Some(SourceSpan::new("src/main.rs", 1, 47))
     );
     assert!(check(selected.start()..module.span().end()).is_empty());
+    assert!(check(module.span().start()..selected.end()).is_empty());
     Ok(())
 }
 
