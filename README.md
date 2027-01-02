@@ -54,4 +54,5 @@ cargo laravel-doctor check '/archive/{year?}/{month?}'
 
 See the [contributor guide](CONTRIBUTING.md) for local checks and the
 [architecture](docs/design.md) for how analyzers share rules and reports
-through [web-doctor-core](crates/web-doctor-core).
+through [web-doctor-core](crates/web-doctor-core) and
+[web-doctor-engine](crates/web-doctor-engine).

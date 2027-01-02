@@ -17,9 +17,9 @@ find failures before the merge, build the packages locally:
 cargo publish --workspace --dry-run --locked
 ```
 
-If you edit `web-doctor-core` without changing its version, repeat the dry run
-with a fresh `--target-dir`. Cargo can reuse an older build from its temporary
-registry.
+If you edit `web-doctor-core` or `web-doctor-engine` without changing its version,
+repeat the dry run with a fresh `--target-dir`. Cargo can reuse an older build from
+its temporary registry.
 
 ## Noise sweep
 
@@ -100,6 +100,7 @@ first unpublished crate. Published versions cannot be overwritten.
 
 ```bash
 cargo publish --registry crates-io -p web-doctor-core --locked
+cargo publish --registry crates-io -p web-doctor-engine --locked
 cargo publish --registry crates-io -p axum-doctor --locked
 cargo publish --registry crates-io -p web-doctor --locked
 cargo publish --registry crates-io -p actix-doctor --locked
