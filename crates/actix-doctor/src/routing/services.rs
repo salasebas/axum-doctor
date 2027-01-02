@@ -149,6 +149,8 @@ pub(crate) struct Files {
 #[derive(Debug, Clone)]
 pub(crate) struct Resource<'a> {
     pub(crate) span: SourceSpan,
+    /// Where `service` names the handler, when a method attribute makes the resource.
+    pub(crate) attribute_registered_at: Option<SourceSpan>,
     pub(crate) presence: Presence,
     pub(crate) paths: Resolved<Vec<String>>,
     pub(crate) path_span: SourceSpan,
@@ -255,6 +257,7 @@ impl<'a> Resource<'a> {
         Self {
             path_span: span.clone(),
             span,
+            attribute_registered_at: None,
             presence: Presence::Always,
             paths,
             guards: Guards::none(),

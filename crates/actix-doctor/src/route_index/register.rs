@@ -486,7 +486,7 @@ impl<'a> Evaluator<'a> {
                 services
             }
             Value::Functions(functions) => {
-                let mut services = self.services_of_macros(&functions);
+                let mut services = self.services_of_macros(&functions, syntax);
                 if services.is_empty() {
                     let is_rewritten = functions
                         .iter()
@@ -515,12 +515,13 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn services_of_macros(&mut self, functions: &[usize]) -> Vec<Service<'a>> {
+    fn services_of_macros(&mut self, functions: &[usize], syntax: &'a Expr) -> Vec<Service<'a>> {
         let sources = self.sources;
+        let registered_at = self.start(syntax);
         let mut services = Vec::new();
         for &function in functions {
             for attribute in sources.method_attributes(function) {
-                let mut service = self.service_of_macro(function, attribute);
+                let mut service = self.service_of_macro(function, attribute, &registered_at);
                 if functions.len() > 1 || attribute.is_conditional {
                     service.make_conditional();
                 }
@@ -530,7 +531,12 @@ impl<'a> Evaluator<'a> {
         services
     }
 
-    fn service_of_macro(&mut self, function: usize, attribute: &'a MethodAttribute) -> Service<'a> {
+    fn service_of_macro(
+        &mut self,
+        function: usize,
+        attribute: &'a MethodAttribute,
+        registered_at: &SourceSpan,
+    ) -> Service<'a> {
         let span = self.sources.span(function, attribute.span);
         let route = Route {
             handler: Some(Handler {
@@ -542,6 +548,7 @@ impl<'a> Evaluator<'a> {
         let path = format!("{}{}", attribute.prefix, attribute.path.value());
         let mut resource = Resource::from_route(span, Resolved::Known(path), route);
         resource.path_span = self.sources.span(function, attribute.path.span());
+        resource.attribute_registered_at = Some(registered_at.clone());
         let caller = std::mem::replace(&mut self.function, function);
         resource.setup.app_data = attribute
             .app_data
