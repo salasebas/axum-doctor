@@ -5,7 +5,7 @@ use std::ops::Range;
 use proc_macro2::{LineColumn, Span};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
-use syn::{Block, Expr, ImplItem, Item, ItemFn, Path, Signature, TraitItem, Type};
+use syn::{Attribute, Block, Expr, ImplItem, Item, ItemFn, Path, Signature, TraitItem, Type};
 use web_doctor_core::rust_rules::is_test_only;
 
 use crate::model::{Project, SourceFile, SourceTarget, UseImport};
@@ -24,6 +24,7 @@ pub struct Function<'p> {
     pub owner: Option<String>,
     pub is_trait_default: bool,
     pub exported: bool,
+    pub attributes: &'p [Attribute],
     pub signature: &'p Signature,
     pub block: &'p Block,
     pub range: Range<LineColumn>,
@@ -137,6 +138,7 @@ impl<'p> FunctionIndex<'p> {
                         &function.block,
                         function.span(),
                     );
+                    self.functions[id].attributes = &function.attrs;
                     self.functions[id].exported = public.function(module, function);
                     self.free.insert(key, id);
                 }
@@ -178,6 +180,7 @@ impl<'p> FunctionIndex<'p> {
                             &method.block,
                             method.span(),
                         );
+                        self.functions[id].attributes = &method.attrs;
                         self.functions[id].exported = reachable
                             && public_trait
                                 .unwrap_or(matches!(method.vis, syn::Visibility::Public(_)));
@@ -202,6 +205,7 @@ impl<'p> FunctionIndex<'p> {
                                 block,
                                 method.span(),
                             );
+                            self.functions[id].attributes = &method.attrs;
                             self.functions[id].is_trait_default = true;
                             self.functions[id].exported =
                                 public.owner(file, module, &Path::from(item.ident.clone()));
@@ -273,6 +277,7 @@ impl<'p> FunctionIndex<'p> {
             owner,
             is_trait_default: false,
             exported: false,
+            attributes: &[],
             signature,
             block,
             range: span.start()..span.end(),
@@ -289,6 +294,7 @@ impl<'p> FunctionIndex<'p> {
                 &function.block,
                 function.span(),
             );
+            self.functions[nested].attributes = &function.attrs;
             self.functions[nested].enclosing = Some(id);
             self.functions[id]
                 .nested
