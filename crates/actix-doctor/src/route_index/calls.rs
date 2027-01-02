@@ -1,30 +1,18 @@
-//! What each Actix function and builder method registers.
-
-/// A function of Actix that starts a value the route index follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Constructor {
     App,
-    /// `HttpServer::new(factory)`.
     Server,
     Scope,
     Resource,
-    /// `web::route()`, or `web::get()` with its method.
     Route(Option<&'static str>),
-    /// `web::method(method)`.
     RouteForMethod,
-    /// `web::to(handler)`.
     RouteTo,
-    /// `web::service(paths)`.
     Service,
     Redirect,
     Files,
-    /// `utoipa_swagger_ui::SwaggerUi::new(path)`.
     SwaggerUi,
-    /// `guard::Get()` and the other methods.
     MethodGuard(&'static str),
-    /// `guard::Method(method)`.
     GuardForMethod,
-    /// `guard::Any(guard)` and `guard::All(guard)`.
     GuardGroup,
     CustomGuard,
 }
@@ -42,7 +30,6 @@ const METHODS: [(&str, &str, &str); 10] = [
     ("trace", "Trace", "TRACE"),
 ];
 
-/// The HTTP method of `web::get`, `Resource::get` or `#[get]`.
 pub(super) fn method_named(function: &str) -> Option<&'static str> {
     METHODS
         .iter()
@@ -57,7 +44,6 @@ fn method_of_guard(function: &str) -> Option<&'static str> {
         .map(|(.., method)| *method)
 }
 
-/// Finds a constructor by its path from the root of its crate.
 pub(super) fn constructor(path: &[&str]) -> Option<Constructor> {
     Some(match path {
         ["actix_web", "App", "new" | "default"] => Constructor::App,
@@ -88,26 +74,16 @@ pub(super) fn constructor(path: &[&str]) -> Option<Constructor> {
     })
 }
 
-/// Whether the last two names of a path can be a constructor, before it is resolved.
-pub(super) fn is_constructor_name(owner: &str, name: &str) -> bool {
-    match name {
-        "new" | "default" => matches!(
-            owner,
-            "App"
-                | "Files"
-                | "HttpServer"
-                | "Redirect"
-                | "Resource"
-                | "Route"
-                | "Scope"
-                | "SwaggerUi"
-        ),
-        "scope" | "resource" | "route" | "method" | "to" | "service" | "redirect" => true,
-        name => owner == "guard" || method_named(name).is_some(),
-    }
+pub(super) fn method_of_constant(path: &[&str]) -> Option<&'static str> {
+    let [.., "Method", name] = path else {
+        return None;
+    };
+    METHODS
+        .iter()
+        .map(|(.., method)| *method)
+        .find(|method| method == name)
 }
 
-/// A value whose methods register something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Receiver {
     App,
@@ -121,42 +97,41 @@ pub(super) enum Receiver {
     Guard,
 }
 
-/// What a method does to its receiver.
+impl Receiver {
+    pub(super) fn type_name(self) -> Option<&'static str> {
+        match self {
+            Self::App => Some("App"),
+            Self::Scope => Some("Scope"),
+            Self::Config => Some("ServiceConfig"),
+            Self::Resource => Some("Resource"),
+            Self::Route => Some("Route"),
+            Self::Files | Self::Service | Self::SwaggerUi | Self::Guard => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Effect {
-    /// `route(path, route)`.
     AddRoute,
-    /// `Resource::route(route)`.
     AddRouteEntry,
-    /// `Resource::to(handler)`, or `Resource::get(handler)` with its method.
     AddHandler(Option<&'static str>),
     AddService,
-    /// `UtoipaApp::openapi_service(|api| service)`.
     AddServiceFromClosure,
     Configure,
     SetDefaultService,
     AddData,
     AddLayer,
     AddGuard,
-    /// `Route::method(method)`.
     AddMethod,
-    /// `Route::to(handler)`.
     SetHandler,
-    /// `AnyGuard::or(guard)`.
     OrGuard,
-    /// `AllGuard::and(guard)`.
     AndGuard,
-    /// `map(|builder| builder)` of `utoipa_actix_web`.
     Map,
-    /// `SwaggerUi::url(path, api)`.
     AddDocument,
-    /// `UtoipaApp::split_for_parts()`, a pair with the app first.
     SplitApp,
-    /// Changes nothing that the route index follows.
     Keep,
 }
 
-/// Returns `None` for a method that Actix does not have.
 pub(super) fn effect(receiver: Receiver, method: &str) -> Option<Effect> {
     use Receiver::{App, Config, Files, Guard, Resource, Route, Scope, Service, SwaggerUi};
 

@@ -1,5 +1,3 @@
-//! The variables and `ServiceConfig` values of a running function, and how branches change them.
-
 use syn::Pat;
 
 use crate::routing::services::Cause;
@@ -27,33 +25,31 @@ impl<'a> State<'a> {
         self.bindings.push(Binding { name, value });
     }
 
-    /// Gives a variable another value. Text and lists are then unknown, as for `let mut`.
     pub(super) fn assign(&mut self, name: &str, value: Value<'a>) {
-        let value = if value.can_change_in_place() {
+        let value = if value.is_text() {
             Value::unknown(Cause::Value)
         } else {
             value
         };
-        let binding = self
-            .bindings
-            .iter_mut()
-            .rev()
-            .find(|binding| binding.name == name);
-        if let Some(binding) = binding {
-            binding.value = value;
+        if let Some(variable) = self.get_mut(name) {
+            *variable = value;
         }
     }
 
-    /// Binds the names of a pattern. A name that takes only a part of a value gets `part`.
-    ///
-    /// So does a `mut` name for text or a list, because nothing follows calls like `push_str`.
+    pub(super) fn get_mut(&mut self, name: &str) -> Option<&mut Value<'a>> {
+        let mut bindings = self.bindings.iter_mut().rev();
+        bindings
+            .find(|binding| binding.name == name)
+            .map(|binding| &mut binding.value)
+    }
+
     pub(super) fn bind_pattern(&mut self, pat: &Pat, value: Value<'a>, part: &Value<'a>) {
         match pat {
             Pat::Ident(pat) => {
                 if let Some((_, pat)) = &pat.subpat {
                     self.bind_pattern(pat, part.clone(), part);
                 }
-                let value = if pat.mutability.is_some() && value.can_change_in_place() {
+                let value = if pat.mutability.is_some() && value.is_text() {
                     part.clone()
                 } else {
                     value
@@ -64,11 +60,11 @@ impl<'a> State<'a> {
             Pat::Paren(pat) => self.bind_pattern(&pat.pat, value, part),
             Pat::Reference(pat) => self.bind_pattern(&pat.pat, value, part),
             Pat::TupleStruct(pat) if pat.elems.len() == 1 => {
-                self.bind_pattern(&pat.elems[0], value, part);
+                self.bind_pattern(&pat.elems[0], value.into_success(), part);
             }
             Pat::Tuple(pat) => match value {
                 Value::List(values) if values.len() == pat.elems.len() => {
-                    for (pat, value) in pat.elems.iter().zip(values) {
+                    for (pat, value) in pat.elems.iter().zip(values.into_values()) {
                         self.bind_pattern(pat, value, part);
                     }
                 }
@@ -94,17 +90,14 @@ impl<'a> State<'a> {
         &self.bindings
     }
 
-    /// Starts a function with these variables and returns the ones of its caller.
     pub(super) fn enter(&mut self, bindings: Vec<Binding<'a>>) -> Vec<Binding<'a>> {
         std::mem::replace(&mut self.bindings, bindings)
     }
 
-    /// Drops the variables that a block declared after the first `count`.
     pub(super) fn leave_block(&mut self, count: usize) {
         self.bindings.truncate(count);
     }
 
-    /// The state after any of these branches, or `None` when no branch goes on.
     pub(super) fn join(states: Vec<Self>) -> Option<Self> {
         states.into_iter().reduce(Self::join_two)
     }

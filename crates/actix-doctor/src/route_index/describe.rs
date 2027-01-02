@@ -1,5 +1,3 @@
-//! Lists routes as text, in the order of their registration.
-
 use std::fmt::Write;
 
 use web_doctor_core::SourceSpan;
@@ -7,8 +5,8 @@ use web_doctor_engine::route_line;
 
 use crate::routing::guards::Guards;
 use crate::routing::services::{
-    Answer, App, DefaultService, Fallback, Files, Presence, Resolved, Resource, RouteEntry,
-    Service, Unresolved,
+    Answer, App, DefaultServices, Files, Presence, Resolved, Resource, RouteEntry, Service,
+    Unresolved,
 };
 
 use super::sources::Sources;
@@ -25,7 +23,7 @@ pub(super) fn index(sources: &Sources<'_>, index: &RouteIndex<'_>) -> String {
     let mut partial: Vec<String> = Vec::new();
     for app in index.apps.iter().chain(&index.detached) {
         let package = package(app);
-        if !List::of(app).unresolved.is_empty() && !partial.contains(&package) {
+        if List::of(app).is_partial && !partial.contains(&package) {
             let _ = writeln!(text, "Route coverage is partial for package `{package}`.");
             partial.push(package);
         }
@@ -47,21 +45,18 @@ pub(super) fn index(sources: &Sources<'_>, index: &RouteIndex<'_>) -> String {
 }
 
 pub(super) fn registrations(app: &App<'_>) -> String {
-    let list = List::of(app);
-    [list.routes, list.fallbacks, list.unresolved]
-        .concat()
-        .concat()
+    List::of(app).text
 }
 
 pub(super) fn count_routes(app: &App<'_>) -> usize {
-    List::of(app).routes.len()
+    List::of(app).routes
 }
 
 #[derive(Default)]
 struct List {
-    routes: Vec<String>,
-    fallbacks: Vec<String>,
-    unresolved: Vec<String>,
+    text: String,
+    routes: usize,
+    is_partial: bool,
 }
 
 #[derive(Clone)]
@@ -107,7 +102,7 @@ impl List {
             presence: Presence::Always,
         };
         list.add_services(&app.services, &around);
-        list.add_default(app.default_service.as_ref(), &around);
+        list.add_defaults(&app.default_services, &around);
         list
     }
 
@@ -118,7 +113,7 @@ impl List {
                     let mut around = around.with(&scope.guards, scope.presence);
                     around.prefix = joined(&around.prefix, &scope.prefix);
                     self.add_services(&scope.services, &around);
-                    self.add_default(scope.default_service.as_ref(), &around);
+                    self.add_defaults(&scope.default_services, &around);
                 }
                 Service::Files(files) => self.add_files(files, around),
                 Service::Resource(resource) => self.add_resource(resource, around),
@@ -130,13 +125,7 @@ impl List {
     fn add_files(&mut self, files: &Files, around: &Around) {
         let around = around.with(&files.guards, files.presence);
         let path = joined(&around.prefix, &files.mount);
-        self.routes.push(route_line(
-            "FILES",
-            &path,
-            "-",
-            &around.details(),
-            &files.span,
-        ));
+        self.add_line("FILES", &path, "-", &around, &files.span);
     }
 
     fn add_resource(&mut self, resource: &Resource<'_>, around: &Around) {
@@ -148,50 +137,60 @@ impl List {
                 .collect(),
             Resolved::Unknown => vec![joined(&around.prefix, &Resolved::Unknown)],
         };
-        for path in &paths {
-            match &resource.answer {
-                Answer::Redirect => self.add_route(path, "redirect", &around, &resource.span),
-                Answer::Service => self.add_route(path, "service", &around, &resource.span),
-                Answer::Routes { routes, .. } => {
-                    for entry in routes {
-                        if let RouteEntry::Route(route) = entry {
-                            let around = around.with(&route.guards, route.presence);
-                            let handler = route.handler.as_ref();
-                            let name = handler.map_or("-", |handler| &handler.name);
-                            self.add_route(path, name, &around, &route.span);
-                        }
-                    }
-                }
-            }
-        }
-        let place = Around {
+        let all_paths = Around {
             prefix: paths.join(","),
             ..around.clone()
         };
-        if let Answer::Routes { routes, fallback } = &resource.answer {
-            for entry in routes {
-                if let RouteEntry::Unresolved(unresolved) = entry {
-                    self.add_unresolved(unresolved, &place);
+        match &resource.answer {
+            Answer::Redirect => self.add_route(&paths, "redirect", &around, &resource.span),
+            Answer::Service => self.add_route(&paths, "service", &around, &resource.span),
+            Answer::Routes {
+                routes,
+                default_services,
+            } => {
+                for entry in routes {
+                    match entry {
+                        RouteEntry::Route(route) => {
+                            let around = around.with(&route.guards, route.presence);
+                            let handler = route.handler.as_ref();
+                            let name = handler.map_or("-", |handler| &handler.name);
+                            self.add_route(&paths, name, &around, &route.span);
+                        }
+                        RouteEntry::Unresolved(unresolved) => {
+                            self.add_unresolved(unresolved, &all_paths);
+                        }
+                    }
                 }
-            }
-            if let Fallback::Custom(default) = fallback {
-                self.add_default(Some(default), &place);
+                self.add_defaults(default_services, &all_paths);
             }
         }
     }
 
-    fn add_route(&mut self, path: &str, handler: &str, around: &Around, span: &SourceSpan) {
-        let details = around.details();
-        for method in around.guards.method_names() {
-            self.routes
-                .push(route_line(method, path, handler, &details, span));
+    fn add_route(&mut self, paths: &[String], handler: &str, around: &Around, span: &SourceSpan) {
+        for path in paths {
+            for method in around.guards.method_names() {
+                self.add_line(method, path, handler, around, span);
+            }
         }
     }
 
-    fn add_default(&mut self, default: Option<&DefaultService>, around: &Around) {
-        if let Some(default) = default {
+    fn add_line(
+        &mut self,
+        kind: &str,
+        path: &str,
+        handler: &str,
+        around: &Around,
+        span: &SourceSpan,
+    ) {
+        self.routes += 1;
+        self.text
+            .push_str(&route_line(kind, path, handler, &around.details(), span));
+    }
+
+    fn add_defaults(&mut self, defaults: &DefaultServices, around: &Around) {
+        for default in defaults.iter() {
             let details = around.with(&Guards::none(), default.presence).details();
-            self.fallbacks.push(route_line(
+            self.text.push_str(&route_line(
                 "FALLBACK",
                 &place(&around.prefix),
                 &default.handler.name,
@@ -202,7 +201,8 @@ impl List {
     }
 
     fn add_unresolved(&mut self, unresolved: &Unresolved, around: &Around) {
-        self.unresolved.push(route_line(
+        self.is_partial = true;
+        self.text.push_str(&route_line(
             "UNRESOLVED",
             unresolved.cause.as_str(),
             &unresolved.source,

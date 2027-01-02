@@ -1,5 +1,3 @@
-//! Applies the calls that register services, routes, guards and handlers.
-
 use std::rc::Rc;
 
 use proc_macro2::Span;
@@ -7,20 +5,22 @@ use syn::visit::{self, Visit};
 use syn::{Expr, ExprCall, ExprMethodCall, Path};
 use web_doctor_core::rust_rules::is_test_only_expr;
 use web_doctor_core::SourceSpan;
-use web_doctor_engine::resolution::last_segment;
 use web_doctor_engine::source_index::ungrouped_expression;
 
 use crate::routing::guards::Guards;
 use crate::routing::services::{
-    Cause, DefaultService, Expression, Files, Handler, Presence, Resolved, Resource, Route,
-    RouteEntry, Service, Unresolved,
+    Cause, DefaultService, DefaultServices, Expression, Files, Handler, Presence, Resolved,
+    Resource, Route, RouteEntry, Service, Unresolved,
 };
 
-use super::calls::{Constructor, Effect};
+use super::calls::{method_of_constant, Constructor, Effect};
 use super::evaluate::{Argument, Evaluator};
-use super::macros::{has_other_macro, MethodAttribute};
+use super::functions::one_for_each_parameter;
+use super::macros::{can_be_rewritten, MethodAttribute};
+use super::names::Namespace;
+use super::ordered::{Ordered, Registered};
 use super::sources::source_text;
-use super::values::{Arguments, Endpoint, Group, Ordered, Registered, Value};
+use super::values::{Arguments, Endpoint, Group, Value};
 
 impl<'a> Evaluator<'a> {
     pub(super) fn construct(
@@ -30,8 +30,8 @@ impl<'a> Evaluator<'a> {
         expr: &'a Expr,
     ) -> Option<Value<'a>> {
         let span = self.start(expr);
-        let mut arguments = self.arguments(&call.args)?.into_iter();
-        let first = arguments.next();
+        let arguments = one_for_each_parameter(self.arguments(&call.args)?);
+        let first = arguments.into_iter().next();
         let path_span = first
             .as_ref()
             .map_or_else(|| span.clone(), |first| self.start(first.syntax));
@@ -58,14 +58,14 @@ impl<'a> Evaluator<'a> {
                 guards: Guards::none(),
                 routes: Ordered::default(),
                 setup: Arguments::default(),
-                default_service: None,
+                default_services: DefaultServices::default(),
             }),
             Constructor::Route(method) => route(Route::new(
                 span,
                 method.map_or_else(Guards::none, Guards::method),
             )),
             Constructor::RouteForMethod => {
-                let guards = first.map_or_else(Guards::custom, |first| method_guard(first.syntax));
+                let guards = self.method_guard(first);
                 route(Route::new(span, guards))
             }
             Constructor::RouteTo => route(Route {
@@ -98,17 +98,14 @@ impl<'a> Evaluator<'a> {
                 Value::SwaggerUi(vec![swagger_resource(span, path, path_span)])
             }
             Constructor::MethodGuard(method) => Value::Guard(Guards::method(method)),
-            Constructor::GuardForMethod => {
-                Value::Guard(first.map_or_else(Guards::custom, |first| method_guard(first.syntax)))
-            }
+            Constructor::GuardForMethod => Value::Guard(self.method_guard(first)),
             Constructor::GuardGroup => Value::Guard(guards_of(first)),
             Constructor::CustomGuard => Value::Guard(Guards::custom()),
         })
     }
 
-    /// Records the app that the factory of a server makes, even when it cannot be read.
     fn serve(&mut self, factory: Argument<'a>, expr: &'a Expr) {
-        let Argument { syntax, value } = factory;
+        let Argument { syntax, value, .. } = factory;
         let app = self.maybe(|evaluator| evaluator.call_value(value, Vec::new(), syntax));
         if app.holds_app() {
             return self.record_apps(&app);
@@ -122,7 +119,8 @@ impl<'a> Evaluator<'a> {
         let span = self.start(expr);
         let path = Resolved::Known(String::new());
         let mut app = Group::new(id, self.function, span.clone(), path, span);
-        app.services.push(number, Service::Unresolved(unresolved));
+        let service = Service::Unresolved(unresolved);
+        app.services.push(number, Presence::Always, service);
         self.record_apps(&Value::App(app));
     }
 
@@ -140,8 +138,8 @@ impl<'a> Evaluator<'a> {
         match argument.map(|argument| argument.value) {
             Some(Value::Text(text)) => Resolved::Known(vec![text.to_string()]),
             Some(Value::List(values)) => {
-                let texts = values.iter().map(|value| match value {
-                    Value::Text(text) => Some(text.to_string()),
+                let texts = values.iter().map(|(presence, value)| match value {
+                    Value::Text(text) if presence == Presence::Always => Some(text.to_string()),
                     _ => None,
                 });
                 let texts: Option<Vec<String>> = texts.collect();
@@ -166,58 +164,27 @@ impl<'a> Evaluator<'a> {
         effect: Effect,
         call: &'a ExprMethodCall,
     ) -> Option<Value<'a>> {
-        match effect {
-            Effect::Keep => return Some(value),
-            Effect::AddData | Effect::AddLayer => {
-                self.add_to_setup(&mut value, effect, call);
-                return Some(value);
-            }
-            _ => {}
-        }
         let span = self.span(call.method.span());
-        let mut arguments = self.arguments(&call.args)?;
+        if matches!(effect, Effect::AddData | Effect::AddLayer) {
+            self.add_to_setup(&mut value, effect, call)?;
+            return Some(value);
+        }
+        let arguments = self.arguments(&call.args)?;
         match effect {
             Effect::Keep | Effect::AddData | Effect::AddLayer => {}
-            Effect::AddRoute => {
-                let mut arguments = arguments.into_iter();
-                let path = arguments.next();
-                let path_span = path.as_ref().map(|path| self.start(path.syntax));
-                let path = self.path_text(path);
-                let is_optional = arguments.len() > 1;
-                for argument in arguments {
-                    let mut entries = self.route_entries(argument.value, argument.syntax);
-                    if is_optional {
-                        entries.iter_mut().for_each(Registered::make_conditional);
-                    }
-                    for entry in entries {
-                        let service = match entry {
-                            RouteEntry::Route(route) => Service::Resource(Resource {
-                                path_span: path_span.clone().unwrap_or_else(|| span.clone()),
-                                ..Resource::from_route(span.clone(), path.clone(), route)
-                            }),
-                            RouteEntry::Unresolved(unresolved) => Service::Unresolved(unresolved),
-                        };
-                        self.add_service(&mut value, service);
-                    }
-                }
-            }
+            Effect::AddRoute => self.add_route(&mut value, arguments, call),
             Effect::AddService => {
-                let is_optional = arguments.len() > 1;
                 for argument in arguments {
-                    let mut services = self.services(argument.value, argument.syntax);
-                    if is_optional {
-                        services.iter_mut().for_each(Registered::make_conditional);
-                    }
-                    for service in services {
-                        self.add_service(&mut value, service);
+                    for service in self.services(argument.value, argument.syntax) {
+                        self.add_service(&mut value, service, argument.presence);
                     }
                 }
             }
             Effect::AddServiceFromClosure => {
-                if let Some(argument) = arguments.pop() {
+                for argument in arguments {
                     let result = self.call_value(argument.value, Vec::new(), argument.syntax)?;
                     for service in self.services(result, argument.syntax) {
-                        self.add_service(&mut value, service);
+                        self.add_service(&mut value, service, argument.presence);
                     }
                 }
             }
@@ -227,86 +194,77 @@ impl<'a> Evaluator<'a> {
                 }
             }
             Effect::SetDefaultService => {
-                if let Some(argument) = arguments.pop() {
-                    let presence = match &argument.value {
-                        Value::OneOf(_) => Presence::Conditional,
-                        _ => Presence::Always,
-                    };
-                    let default = Some(DefaultService {
-                        span,
-                        presence,
-                        handler: self.default_handler(&argument),
-                    });
-                    match &mut value {
-                        Value::Resource(resource) => resource.default_service = default,
-                        value => {
-                            if let Some(group) = self.group(value) {
-                                group.default_service = default;
+                for argument in arguments {
+                    let defaults = self.default_services(&argument, &span);
+                    let number = self.next_number();
+                    let known = match &mut value {
+                        Value::Resource(resource) => &mut resource.default_services,
+                        value => match self.group(value) {
+                            Some(group) => {
+                                group.default_calls.insert(number);
+                                &mut group.default_services
                             }
-                        }
+                            None => continue,
+                        },
+                    };
+                    for default in defaults {
+                        known.set(default);
                     }
                 }
             }
             Effect::AddGuard => {
-                let guards = guards_of(arguments.pop());
+                let guards = guards_of(only(arguments));
                 add_guards(&mut value, &guards);
             }
             Effect::AddMethod => {
-                let guards = arguments
-                    .pop()
-                    .map_or_else(Guards::custom, |argument| method_guard(argument.syntax));
+                let guards = self.method_guard(only(arguments));
                 add_guards(&mut value, &guards);
             }
             Effect::OrGuard => {
                 if let Value::Guard(guards) = &mut value {
-                    *guards = guards.or(&guards_of(arguments.pop()));
+                    *guards = guards.or(&guards_of(only(arguments)));
                 }
             }
             Effect::AndGuard => {
                 if let Value::Guard(guards) = &mut value {
-                    *guards = guards.and(&guards_of(arguments.pop()));
+                    *guards = guards.and(&guards_of(only(arguments)));
                 }
             }
             Effect::AddRouteEntry => {
-                let is_optional = arguments.len() > 1;
                 for argument in arguments {
-                    let mut entries = self.route_entries(argument.value, argument.syntax);
-                    if is_optional {
-                        entries.iter_mut().for_each(Registered::make_conditional);
-                    }
-                    for entry in entries {
-                        self.add_route_entry(&mut value, entry);
+                    for entry in self.route_entries(argument.value, argument.syntax) {
+                        self.add_route_entry(&mut value, entry, argument.presence);
                     }
                 }
             }
             Effect::AddHandler(method) => {
-                let handler = arguments.pop().map(|argument| self.handler(&argument));
+                let handler = only(arguments).map(|argument| self.handler(&argument));
                 let guards = method.map_or_else(Guards::none, Guards::method);
                 let route = Route {
                     handler,
                     ..Route::new(span, guards)
                 };
-                self.add_route_entry(&mut value, RouteEntry::Route(route));
+                self.add_route_entry(&mut value, RouteEntry::Route(route), Presence::Always);
             }
             Effect::SetHandler => {
-                let handler = arguments.pop().map(|argument| self.handler(&argument));
+                let handler = only(arguments).map(|argument| self.handler(&argument));
                 if let Value::Route(route) = &mut value {
                     Rc::make_mut(route).handler = handler;
                 }
             }
             Effect::Map => {
-                let Some(argument) = arguments.pop() else {
+                let Some(argument) = only(arguments) else {
                     return Some(value);
                 };
                 let builder = Argument {
                     syntax: &call.receiver,
                     value,
+                    presence: Presence::Always,
                 };
                 return self.call_value(argument.value, vec![builder], argument.syntax);
             }
             Effect::AddDocument => {
-                let mut arguments = arguments.into_iter();
-                let path = arguments.next();
+                let path = one_for_each_parameter(arguments).into_iter().next();
                 let path_span = match &path {
                     Some(path) => self.start(path.syntax),
                     None => span.clone(),
@@ -318,10 +276,60 @@ impl<'a> Evaluator<'a> {
                 }
             }
             Effect::SplitApp => {
-                return Some(Value::List(vec![value, Value::unknown(Cause::Value)]));
+                let mut pair = Ordered::default();
+                for value in [value, Value::unknown(Cause::Value)] {
+                    pair.push(self.next_number(), Presence::Always, value);
+                }
+                return Some(Value::List(pair));
             }
         }
         Some(value)
+    }
+
+    fn add_route(
+        &mut self,
+        value: &mut Value<'a>,
+        arguments: Vec<Argument<'a>>,
+        call: &'a ExprMethodCall,
+    ) {
+        let span = self.span(call.method.span());
+        let is_path_conditional = arguments
+            .first()
+            .is_some_and(|path| path.presence == Presence::Conditional);
+        let paths = arguments
+            .iter()
+            .take_while(|argument| {
+                is_path_conditional && argument.presence == Presence::Conditional
+            })
+            .count()
+            .max(1);
+        let mut paths_and_routes = arguments.into_iter();
+        let path = only(paths_and_routes.by_ref().take(paths).collect());
+        let path_span = path
+            .as_ref()
+            .map_or_else(|| span.clone(), |path| self.start(path.syntax));
+        let path = self.path_text(path);
+        if paths_and_routes.len() == 0 {
+            let unresolved = self.unresolved(Cause::Value, None, &call.receiver);
+            let unresolved = Unresolved {
+                span,
+                source: unknown_call(call),
+                ..unresolved
+            };
+            return self.add_service(value, Service::Unresolved(unresolved), Presence::Always);
+        }
+        for argument in paths_and_routes {
+            for entry in self.route_entries(argument.value, argument.syntax) {
+                let service = match entry {
+                    RouteEntry::Route(route) => Service::Resource(Resource {
+                        path_span: path_span.clone(),
+                        ..Resource::from_route(span.clone(), path.clone(), route)
+                    }),
+                    RouteEntry::Unresolved(unresolved) => Service::Unresolved(unresolved),
+                };
+                self.add_service(value, service, argument.presence);
+            }
+        }
     }
 
     fn group<'v>(&'v mut self, value: &'v mut Value<'a>) -> Option<&'v mut Group<'a>> {
@@ -332,33 +340,56 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    pub(super) fn add_service(&mut self, value: &mut Value<'a>, service: Service<'a>) {
+    pub(super) fn add_service(
+        &mut self,
+        value: &mut Value<'a>,
+        service: Service<'a>,
+        presence: Presence,
+    ) {
         let number = self.next_number();
         if let Some(group) = self.group(value) {
-            group.services.push(number, service);
+            group.services.push(number, presence, service);
         }
     }
 
-    fn add_route_entry(&mut self, value: &mut Value<'a>, entry: RouteEntry<'a>) {
+    fn add_route_entry(
+        &mut self,
+        value: &mut Value<'a>,
+        entry: RouteEntry<'a>,
+        presence: Presence,
+    ) {
         let number = self.next_number();
         if let Value::Resource(resource) = value {
-            resource.routes.push(number, entry);
+            resource.routes.push(number, presence, entry);
         }
     }
 
-    fn add_to_setup(&mut self, value: &mut Value<'a>, effect: Effect, call: &'a ExprMethodCall) {
-        for syntax in call.args.iter().filter(|syntax| !is_test_only_expr(syntax)) {
-            let expression = self.origin(syntax);
+    fn add_to_setup(
+        &mut self,
+        value: &mut Value<'a>,
+        effect: Effect,
+        call: &'a ExprMethodCall,
+    ) -> Option<()> {
+        let is_production = |syntax: &&Expr| !is_test_only_expr(syntax);
+        let origins: Vec<_> = call
+            .args
+            .iter()
+            .filter(is_production)
+            .map(|syntax| self.origin(syntax))
+            .collect();
+        for (argument, origin) in self.arguments(&call.args)?.into_iter().zip(origins) {
+            let presence = argument.presence;
+            let expression = Expression { presence, ..origin };
             let number = self.next_number();
-            if let Value::Route(route) = value {
-                let setup = &mut Rc::make_mut(route).setup;
-                match effect {
-                    Effect::AddLayer => setup.layers.push(expression),
-                    _ => setup.app_data.push(expression),
-                }
-                continue;
-            }
             let setup = match &mut *value {
+                Value::Route(route) => {
+                    let setup = &mut Rc::make_mut(route).setup;
+                    match effect {
+                        Effect::AddLayer => setup.layers.push(expression),
+                        _ => setup.app_data.push(expression),
+                    }
+                    continue;
+                }
                 Value::Resource(resource) => &mut resource.setup,
                 value => match self.group(value) {
                     Some(group) => &mut group.setup,
@@ -366,13 +397,13 @@ impl<'a> Evaluator<'a> {
                 },
             };
             match effect {
-                Effect::AddLayer => setup.layers.push(number, expression),
-                _ => setup.app_data.push(number, expression),
+                Effect::AddLayer => setup.layers.push(number, presence, expression),
+                _ => setup.app_data.push(number, presence, expression),
             }
         }
+        Some(())
     }
 
-    /// The expression that made the value of a variable, or the argument itself.
     fn origin(&self, syntax: &'a Expr) -> Expression<'a> {
         let variable = match ungrouped_expression(receiver_of_clone(syntax)) {
             Expr::Path(path) => path
@@ -388,7 +419,6 @@ impl<'a> Evaluator<'a> {
         .unwrap_or_else(|| self.expression(syntax))
     }
 
-    /// Adds a method call that Actix does not have to the list of its receiver.
     pub(super) fn with_unknown_call(
         &mut self,
         mut value: Value<'a>,
@@ -401,14 +431,15 @@ impl<'a> Evaluator<'a> {
         };
         match &mut value {
             Value::Resource(_) => {
-                self.add_route_entry(&mut value, RouteEntry::Unresolved(unresolved));
+                let entry = RouteEntry::Unresolved(unresolved);
+                self.add_route_entry(&mut value, entry, Presence::Always);
             }
             Value::Route(route) => {
                 let route = Rc::make_mut(route);
                 route.guards = route.guards.and(&Guards::custom());
             }
             Value::SwaggerUi(services) => services.push(Service::Unresolved(unresolved)),
-            value => self.add_service(value, Service::Unresolved(unresolved)),
+            value => self.add_service(value, Service::Unresolved(unresolved), Presence::Always),
         }
         value
     }
@@ -437,19 +468,25 @@ impl<'a> Evaluator<'a> {
     }
 
     fn run_config(&mut self, config: usize, argument: Argument<'a>) {
-        let Argument { syntax, value } = argument;
+        let Argument {
+            syntax,
+            value,
+            presence,
+        } = argument;
         match value {
             Value::Functions(_) | Value::Closure(_) | Value::OneOf(_) => {
-                let is_optional = matches!(&value, Value::OneOf(values) if values.len() == 1);
-                let config = Argument {
+                let arguments = vec![Argument {
                     syntax,
                     value: Value::Config(config),
-                };
-                let arguments = vec![config];
-                if is_optional {
-                    self.maybe(|evaluator| evaluator.call_value(value, arguments, syntax));
-                } else {
-                    self.call_value(value, arguments, syntax);
+                    presence: Presence::Always,
+                }];
+                match presence {
+                    Presence::Always => {
+                        self.call_value(value, arguments, syntax);
+                    }
+                    Presence::Conditional => {
+                        self.maybe(|evaluator| evaluator.call_value(value, arguments, syntax));
+                    }
                 }
             }
             value => {
@@ -463,7 +500,6 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// The services that passing this value to `service` registers.
     pub(super) fn services(&mut self, value: Value<'a>, syntax: &'a Expr) -> Vec<Service<'a>> {
         match value {
             Value::Scope(scope) => vec![Service::Scope(scope.into_scope())],
@@ -472,8 +508,12 @@ impl<'a> Evaluator<'a> {
             Value::SwaggerUi(services) => services,
             Value::List(values) => {
                 let mut services = Vec::new();
-                for value in values {
-                    services.extend(self.services(value, syntax));
+                for (presence, value) in values.iter() {
+                    let mut members = self.services(value.clone(), syntax);
+                    if presence == Presence::Conditional {
+                        members.iter_mut().for_each(Registered::make_conditional);
+                    }
+                    services.extend(members);
                 }
                 services
             }
@@ -488,9 +528,10 @@ impl<'a> Evaluator<'a> {
             Value::Functions(functions) => {
                 let mut services = self.services_of_macros(&functions, syntax);
                 if services.is_empty() {
+                    let index = self.sources.functions;
                     let is_rewritten = functions
                         .iter()
-                        .any(|function| has_other_macro(self.sources, *function));
+                        .any(|function| can_be_rewritten(index.functions[*function].attributes));
                     let cause = if is_rewritten {
                         Cause::Macro
                     } else {
@@ -588,8 +629,16 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn default_handler(&mut self, argument: &Argument<'a>) -> Handler {
-        match &argument.value {
+    fn default_services(
+        &mut self,
+        argument: &Argument<'a>,
+        span: &SourceSpan,
+    ) -> Vec<DefaultService> {
+        let (values, presence) = match &argument.value {
+            Value::OneOf(values) => (values.as_slice(), Presence::Conditional),
+            value => (std::slice::from_ref(value), argument.presence),
+        };
+        let handler = |value: &Value<'a>| match value {
             Value::Route(route) => route.handler.clone(),
             Value::Resource(resource) => {
                 let resource = resource.clone().into_resource();
@@ -599,11 +648,28 @@ impl<'a> Evaluator<'a> {
                 })
             }
             _ => None,
-        }
-        .unwrap_or_else(|| Handler {
-            name: source_text(argument.syntax),
-            functions: Vec::new(),
-        })
+        };
+        values
+            .iter()
+            .map(|value| DefaultService {
+                span: span.clone(),
+                presence,
+                handler: handler(value).unwrap_or_else(|| Handler {
+                    name: source_text(argument.syntax),
+                    functions: Vec::new(),
+                }),
+            })
+            .collect()
+    }
+
+    fn method_guard(&self, argument: Option<Argument<'a>>) -> Guards {
+        let path = match argument.map(|argument| ungrouped_expression(argument.syntax)) {
+            Some(Expr::Path(path)) if path.qself.is_none() => &path.path,
+            _ => return Guards::custom(),
+        };
+        self.sources
+            .external(self.current(), path, Namespace::Value, method_of_constant)
+            .map_or_else(Guards::custom, Guards::method)
     }
 
     fn handler(&mut self, argument: &Argument<'a>) -> Handler {
@@ -626,14 +692,9 @@ impl<'a> Evaluator<'a> {
             Value::Closure(closure) => {
                 let mut called = CalledPaths::default();
                 called.visit_expr(&closure.syntax.body);
-                let index = self.sources.functions;
-                let caller = &index.functions[closure.function];
                 for path in called.0 {
-                    let functions = match index.nested(caller, path) {
-                        Some(nested) => vec![nested],
-                        None => index.candidates(caller, path),
-                    };
-                    for function in functions {
+                    let functions = self.sources.resolve(closure.function, path);
+                    for function in functions.unwrap_or_default() {
                         if !found.contains(&function) {
                             found.push(function);
                         }
@@ -670,20 +731,15 @@ fn service(resource: Resource<'_>) -> Value<'_> {
 }
 
 fn guards_of(argument: Option<Argument<'_>>) -> Guards {
-    match argument.map(|argument| argument.value) {
+    let certain = argument.filter(|argument| argument.presence == Presence::Always);
+    match certain.map(|argument| argument.value) {
         Some(Value::Guard(guards)) => guards,
         _ => Guards::custom(),
     }
 }
 
-/// The guard of `Method::GET`.
-fn method_guard(syntax: &Expr) -> Guards {
-    match ungrouped_expression(syntax) {
-        Expr::Path(path) if path.path.segments.len() > 1 => {
-            Guards::method(&last_segment(&path.path))
-        }
-        _ => Guards::custom(),
-    }
+fn only(arguments: Vec<Argument<'_>>) -> Option<Argument<'_>> {
+    one_for_each_parameter(arguments).into_iter().next()
 }
 
 fn add_guards(value: &mut Value<'_>, guards: &Guards) {

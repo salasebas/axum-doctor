@@ -6,68 +6,59 @@ use web_doctor_core::SourceSpan;
 
 use super::guards::{Guards, Method, MethodSet};
 
-/// One `App::new()` and everything registered on it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct App<'a> {
-    /// The function that creates it, as a position in `FunctionIndex::functions`.
     pub(crate) function: usize,
     pub(crate) span: SourceSpan,
     pub(crate) setup: Setup<'a>,
     pub(crate) services: Vec<Service<'a>>,
-    pub(crate) default_service: Option<DefaultService>,
+    pub(crate) default_services: DefaultServices,
 }
 
-/// One entry in the ordered list of an `App`, a `Scope` or a `ServiceConfig`.
-///
 /// `configure`, tuples, `services!` and `Vec` add their members to the surrounding list.
 /// `default_service` and `external_resource` add no entry. `#[scope]` adds none either, because it
 /// only puts its prefix before the path of each macro.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Service<'a> {
     Scope(Scope<'a>),
     Files(Files),
     Resource(Resource<'a>),
-    /// Anything may be registered here, or nothing.
     Unresolved(Unresolved),
 }
 
-/// A registration that the analyzer cannot read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Unresolved {
     pub(crate) span: SourceSpan,
     pub(crate) cause: Cause,
-    /// The source text that could not be read, on one line.
     pub(crate) source: String,
 }
 
-/// Why a registration cannot be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Cause {
-    /// A parameter that no caller in the workspace gives a known value.
     Parameter,
-    /// A function or type of a crate that is not part of the scan.
     OutsideWorkspace,
-    /// Several functions have the name.
     SeveralFunctions,
-    /// A method of a value whose type is not known, such as a trait object.
     UnknownMethod,
-    /// A macro call, or a function that another macro rewrites.
     Macro,
-    /// A type of the workspace that registers itself.
     CustomService,
-    /// Any other value that is not known before the program runs.
     Value,
-    /// A function that calls itself.
     Recursion,
-    /// The calls are nested too deeply, or there are too many of them.
     TooLarge,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Presence {
     Always,
-    /// Registered under `cfg`, a branch or a loop.
     Conditional,
+}
+
+impl Presence {
+    pub(crate) fn and(self, other: Self) -> Self {
+        match self {
+            Self::Always => other,
+            Self::Conditional => self,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,33 +76,32 @@ impl Resolved<String> {
     }
 }
 
-/// The syntax of an argument, and the function whose names it uses.
 #[derive(Clone, Copy)]
 pub(crate) struct Expression<'a> {
     pub(crate) syntax: &'a Expr,
-    /// Position in `FunctionIndex::functions`.
     pub(crate) function: usize,
     pub(crate) presence: Presence,
 }
 
-/// What a node adds to the requests it takes. Both lists keep the order of the calls.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Setup<'a> {
-    /// The argument of each `app_data`. The last value of a type wins.
+    /// The last value of a type wins.
     pub(crate) app_data: Vec<Expression<'a>>,
-    /// The argument of each `wrap` and `wrap_fn`. The last one runs first.
+    /// The last one runs first.
     pub(crate) layers: Vec<Expression<'a>>,
 }
 
-/// What answers a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Handler {
     pub(crate) name: String,
-    /// Positions in `FunctionIndex::functions`. A closure lists the functions it calls.
     pub(crate) functions: Vec<usize>,
 }
 
-/// The service that answers what no other one of the node takes.
+/// Actix keeps the last default service of a node, so several stand for branches or `cfg`. Without
+/// a certain one, Actix can answer by itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DefaultServices(Vec<DefaultService>);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DefaultService {
     pub(crate) span: SourceSpan,
@@ -119,8 +109,102 @@ pub(crate) struct DefaultService {
     pub(crate) handler: Handler,
 }
 
-/// `web::scope(prefix)`.
-#[derive(Debug, Clone)]
+impl App<'_> {
+    pub(crate) fn visit_functions(&mut self, visit: &mut dyn FnMut(&mut usize)) {
+        visit(&mut self.function);
+        self.setup.visit_functions(visit);
+        self.default_services.visit_functions(visit);
+        visit_services(&mut self.services, visit);
+    }
+}
+
+fn visit_services(services: &mut [Service<'_>], visit: &mut dyn FnMut(&mut usize)) {
+    for service in services {
+        match service {
+            Service::Scope(scope) => {
+                scope.setup.visit_functions(visit);
+                scope.default_services.visit_functions(visit);
+                visit_services(&mut scope.services, visit);
+            }
+            Service::Resource(resource) => {
+                resource.setup.visit_functions(visit);
+                if let Answer::Routes {
+                    routes,
+                    default_services,
+                } = &mut resource.answer
+                {
+                    default_services.visit_functions(visit);
+                    for entry in routes {
+                        if let RouteEntry::Route(route) = entry {
+                            route.setup.visit_functions(visit);
+                            let handler = route.handler.iter_mut();
+                            handler
+                                .flat_map(|handler| &mut handler.functions)
+                                .for_each(&mut *visit);
+                        }
+                    }
+                }
+            }
+            Service::Files(_) | Service::Unresolved(_) => {}
+        }
+    }
+}
+
+impl Setup<'_> {
+    fn visit_functions(&mut self, visit: &mut dyn FnMut(&mut usize)) {
+        let expressions = self.app_data.iter_mut().chain(&mut self.layers);
+        expressions
+            .map(|expression| &mut expression.function)
+            .for_each(visit);
+    }
+}
+
+impl DefaultServices {
+    fn visit_functions(&mut self, visit: &mut dyn FnMut(&mut usize)) {
+        let handlers = self.0.iter_mut().map(|default| &mut default.handler);
+        handlers
+            .flat_map(|handler| &mut handler.functions)
+            .for_each(visit);
+    }
+
+    pub(crate) fn set(&mut self, default: DefaultService) {
+        match default.presence {
+            Presence::Always => self.0 = vec![default],
+            Presence::Conditional => self.join(Self(vec![default])),
+        }
+    }
+
+    pub(crate) fn join(&mut self, other: Self) {
+        if *self == other {
+            return;
+        }
+        for default in other.0 {
+            let is_same = |known: &DefaultService| {
+                known.span == default.span && known.handler == default.handler
+            };
+            if !self.0.iter().any(is_same) {
+                self.0.push(default);
+            }
+        }
+        self.make_conditional();
+    }
+
+    pub(crate) fn make_conditional(&mut self) {
+        for default in &mut self.0 {
+            default.presence = Presence::Conditional;
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &DefaultService> {
+        self.0.iter()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Scope<'a> {
     pub(crate) span: SourceSpan,
     pub(crate) presence: Presence,
@@ -129,11 +213,11 @@ pub(crate) struct Scope<'a> {
     pub(crate) guards: Guards,
     pub(crate) setup: Setup<'a>,
     pub(crate) services: Vec<Service<'a>>,
-    pub(crate) default_service: Option<DefaultService>,
+    pub(crate) default_services: DefaultServices,
 }
 
 /// `actix_files::Files::new(mount, directory)`, which answers 404 for a missing file.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Files {
     pub(crate) span: SourceSpan,
     pub(crate) presence: Presence,
@@ -142,14 +226,11 @@ pub(crate) struct Files {
     pub(crate) guards: Guards,
 }
 
-/// A node that matches whole paths, and what answers there.
-///
 /// Only these guards let a request fall through to a later service. Once they pass, the resource
 /// answers.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Resource<'a> {
     pub(crate) span: SourceSpan,
-    /// Where `service` names the handler, when a method attribute makes the resource.
     pub(crate) attribute_registered_at: Option<SourceSpan>,
     pub(crate) presence: Presence,
     pub(crate) paths: Resolved<Vec<String>>,
@@ -159,35 +240,23 @@ pub(crate) struct Resource<'a> {
     pub(crate) answer: Answer<'a>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Answer<'a> {
-    /// The first route whose guards pass, or the fallback.
     Routes {
         routes: Vec<RouteEntry<'a>>,
-        fallback: Fallback,
+        default_services: DefaultServices,
     },
-    /// `web::redirect(from, to)`, for every request.
     Redirect,
-    /// One service for every request, as in `web::service(paths).finish(service)`.
     Service,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Fallback {
-    MethodNotAllowed,
-    /// The service passed to `Resource::default_service`.
-    Custom(DefaultService),
-}
-
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum RouteEntry<'a> {
     Route(Route<'a>),
-    /// Any route may be registered here, or none.
     Unresolved(Unresolved),
 }
 
-/// `web::get().to(handler)` and its variants.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Route<'a> {
     pub(crate) span: SourceSpan,
     pub(crate) presence: Presence,
@@ -195,6 +264,14 @@ pub(crate) struct Route<'a> {
     pub(crate) setup: Setup<'a>,
     /// `None` without a call to `to`, when Actix answers 404.
     pub(crate) handler: Option<Handler>,
+}
+
+impl PartialEq for Expression<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.syntax, other.syntax)
+            && self.function == other.function
+            && self.presence == other.presence
+    }
 }
 
 impl fmt::Debug for Expression<'_> {
@@ -234,7 +311,7 @@ impl<'a> Scope<'a> {
             guards: Guards::none(),
             setup: Setup::default(),
             services: Vec::new(),
-            default_service: None,
+            default_services: DefaultServices::default(),
         }
     }
 }
@@ -252,7 +329,6 @@ impl Files {
 }
 
 impl<'a> Resource<'a> {
-    /// `web::resource(paths)`. The guards of its routes stay on the routes.
     pub(crate) fn new(span: SourceSpan, paths: Resolved<Vec<String>>) -> Self {
         Self {
             path_span: span.clone(),
@@ -264,7 +340,7 @@ impl<'a> Resource<'a> {
             setup: Setup::default(),
             answer: Answer::Routes {
                 routes: Vec::new(),
-                fallback: Fallback::MethodNotAllowed,
+                default_services: DefaultServices::default(),
             },
         }
     }
@@ -286,13 +362,12 @@ impl<'a> Resource<'a> {
             guards,
             answer: Answer::Routes {
                 routes: vec![RouteEntry::Route(route)],
-                fallback: Fallback::MethodNotAllowed,
+                default_services: DefaultServices::default(),
             },
             ..Self::new(span, path.into_list())
         }
     }
 
-    /// `web::service(paths).finish(service)`.
     pub(crate) fn from_service(span: SourceSpan, paths: Resolved<Vec<String>>) -> Self {
         Self {
             answer: Answer::Service,
@@ -300,7 +375,6 @@ impl<'a> Resource<'a> {
         }
     }
 
-    /// `web::redirect(from, to)`.
     pub(crate) fn redirect(span: SourceSpan, from: Resolved<String>) -> Self {
         Self {
             answer: Answer::Redirect,
@@ -323,24 +397,22 @@ impl<'a> Resource<'a> {
         }
     }
 
-    /// The methods that lead to a handler and not to the built-in 405 answer.
     pub(crate) fn methods_with_a_handler(&self) -> MethodSet {
         match &self.answer {
             Answer::Routes {
                 routes,
-                fallback: Fallback::MethodNotAllowed,
-            } => routes
-                .iter()
-                .fold(MethodSet::none(), |methods, entry| match entry {
-                    RouteEntry::Route(route) => methods.union(route.guards.methods_that_may_pass()),
-                    RouteEntry::Unresolved(_) => MethodSet::Every,
-                }),
-            Answer::Routes {
-                fallback: Fallback::Custom(_),
-                ..
+                default_services,
+            } if default_services.is_empty() => {
+                routes
+                    .iter()
+                    .fold(MethodSet::none(), |methods, entry| match entry {
+                        RouteEntry::Route(route) => {
+                            methods.union(route.guards.methods_that_may_pass())
+                        }
+                        RouteEntry::Unresolved(_) => MethodSet::Every,
+                    })
             }
-            | Answer::Redirect
-            | Answer::Service => MethodSet::Every,
+            Answer::Routes { .. } | Answer::Redirect | Answer::Service => MethodSet::Every,
         }
     }
 

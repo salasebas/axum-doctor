@@ -3,10 +3,12 @@ GET     /users                           list                     presence=alway
 POST    /users                           create                   presence=always custom_guard=none source=src/main.rs:36
 GET     /users/{id}                      show                     presence=always custom_guard=none source=src/main.rs:40
 DELETE  /users/{id}                      show                     presence=always custom_guard=none source=src/main.rs:41
+FALLBACK /users/{id}                      not_found                presence=always custom_guard=none source=src/main.rs:42
 ANY     /a                               list                     presence=always custom_guard=none source=src/main.rs:44
 ANY     /b                               list                     presence=always custom_guard=none source=src/main.rs:44
 GET     /admin/v1                        list                     presence=always custom_guard=custom source=src/main.rs:48
 GET     /admin/jobs                      list                     presence=always custom_guard=custom source=src/main.rs:49
+FALLBACK /admin                           not_found                presence=always custom_guard=custom source=src/main.rs:50
 ANY     /old                             redirect                 presence=always custom_guard=none source=src/main.rs:52
 GET     /raw                             service                  presence=always custom_guard=none source=src/main.rs:53
 FILES   /static                          -                        presence=always custom_guard=none source=src/main.rs:54
@@ -25,8 +27,6 @@ GET     /paths/v2/search                 list                     presence=alway
 GET     /paths/v2/local                  list                     presence=always custom_guard=none source=src/paths.rs:21
 GET     /paths/v2/v2/{name}              list                     presence=always custom_guard=none source=src/paths.rs:22
 GET     /paths/v2<unknown>               list                     presence=always custom_guard=none source=src/paths.rs:23
-FALLBACK /users/{id}                      not_found                presence=always custom_guard=none source=src/main.rs:42
-FALLBACK /admin                           not_found                presence=always custom_guard=custom source=src/main.rs:50
 FALLBACK -                                not_found                presence=always custom_guard=none source=src/main.rs:70
 App created at src/main.rs:78
 GET     /metrics                         list                     presence=always custom_guard=none source=src/main.rs:78

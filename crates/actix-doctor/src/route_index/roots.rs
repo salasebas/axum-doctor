@@ -1,23 +1,19 @@
-//! Finds the functions to run so that every app and every registration is seen once.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::LineColumn;
 use syn::visit::{self, Visit};
-use syn::{Expr, ExprCall, ExprMethodCall, FnArg, Path, Stmt};
+use syn::{Expr, ExprCall, ExprMethodCall, FnArg, Macro, Path, Stmt};
 use web_doctor_engine::functions::Function;
 use web_doctor_engine::resolution::last_segment;
 use web_doctor_engine::source_index::ungrouped_expression;
 
-use crate::routing::services::App;
+use crate::routing::services::{App, Presence};
 
 use super::calls::Constructor;
-use super::describe;
-use super::evaluate::{Argument, Evaluator, Outcome};
+use super::evaluate::{creates_app, Argument, Evaluator, Outcome};
 use super::sources::Sources;
 use super::values::{Group, Value};
 
-/// A function in its file, whatever target includes it.
 type Site<'a> = (&'a camino::Utf8Path, LineColumn);
 
 pub(super) struct Found<'a> {
@@ -55,13 +51,11 @@ struct Roots<'a, 's> {
 
 impl<'a> Roots<'a, '_> {
     fn apps(&mut self) -> Vec<App<'a>> {
-        let mut apps = Vec::new();
-        let mut known = BTreeSet::new();
+        let mut apps: Vec<App<'a>> = Vec::new();
         for &creator in &self.sites.creators {
             for app in self.apps_from(creator, &mut BTreeSet::from([creator])) {
                 let app = app.into_app();
-                let key = describe::registrations(&app);
-                if known.insert((app.span.file.clone(), app.span.line, key)) {
+                if !apps.iter().any(|known| self.is_same(known, &app)) {
                     apps.push(app);
                 }
             }
@@ -69,7 +63,23 @@ impl<'a> Roots<'a, '_> {
         apps
     }
 
-    /// The apps of a function. Its callers run instead when they know more about them.
+    fn is_same(&self, left: &App<'a>, right: &App<'a>) -> bool {
+        if left.span != right.span {
+            return false;
+        }
+        let functions = &self.sources.functions.functions;
+        let mut left = left.clone();
+        let mut right = right.clone();
+        let mut ids = Vec::new();
+        left.visit_functions(&mut |id| ids.push(std::mem::take(id)));
+        let mut others = Vec::new();
+        right.visit_functions(&mut |id| others.push(std::mem::take(id)));
+        let is_same_site = |(left, right): (&usize, &usize)| {
+            left == right || functions[*left].site() == functions[*right].site()
+        };
+        ids.len() == others.len() && ids.iter().zip(&others).all(is_same_site) && left == right
+    }
+
     fn apps_from(&mut self, creator: usize, seen: &mut BTreeSet<usize>) -> Vec<Group<'a>> {
         let (outcome, value, _) = self.run(creator);
         let mut apps: Vec<Group<'a>> = outcome.apps.into_values().collect();
@@ -98,7 +108,6 @@ impl<'a> Roots<'a, '_> {
         (outcome, value, configs)
     }
 
-    /// Registrations in functions that no app reaches, such as the ones of a library.
     fn detached(&mut self) -> Vec<App<'a>> {
         let mut found: Vec<(Site<'a>, App<'a>)> = Vec::new();
         for (id, function) in self.sources.functions.functions.iter().enumerate() {
@@ -118,7 +127,7 @@ impl<'a> Roots<'a, '_> {
     }
 
     fn registers(&mut self, id: usize, function: &Function<'_>) -> bool {
-        let paths = &self.sources.paths;
+        let paths = self.sources;
         paths.is_supported(&function.file.package)
             && !is_test(function)
             && (function.signature.inputs.iter().any(|input| match input {
@@ -132,17 +141,22 @@ impl<'a> Roots<'a, '_> {
         let name = function.signature.ident.span();
         self.evaluator.function = id;
         let config = self.evaluator.add_config(name);
+        let value = value.into_success();
         if let (true, Some(syntax)) = (registers_itself(&value), last_expression(function)) {
             if let Value::Closure(_) = value {
                 let argument = Argument {
                     syntax,
                     value: Value::Config(config),
+                    presence: Presence::Always,
                 };
                 self.evaluator.call_value(value, vec![argument], syntax);
             } else {
                 for service in self.evaluator.services(value, syntax) {
-                    self.evaluator
-                        .add_service(&mut Value::Config(config), service);
+                    self.evaluator.add_service(
+                        &mut Value::Config(config),
+                        service,
+                        Presence::Always,
+                    );
                 }
             }
         }
@@ -165,7 +179,8 @@ impl<'a> Roots<'a, '_> {
 fn registers_itself(value: &Value<'_>) -> bool {
     match value {
         Value::Closure(_) | Value::Scope(_) | Value::Resource(_) | Value::Service(_) => true,
-        Value::List(values) | Value::OneOf(values) => values.iter().any(registers_itself),
+        Value::List(values) => values.iter().any(|(_, value)| registers_itself(value)),
+        Value::OneOf(values) => values.iter().any(registers_itself),
         _ => false,
     }
 }
@@ -190,7 +205,6 @@ fn is_test(function: &Function<'_>) -> bool {
         .any(|attribute| last_segment(attribute.path()) == "test")
 }
 
-/// The functions that create an app, and who calls each function.
 struct CallSites<'a> {
     creators: BTreeSet<usize>,
     callers: BTreeMap<String, Vec<(usize, Called<'a>)>>,
@@ -209,7 +223,7 @@ impl<'a> CallSites<'a> {
             callers: BTreeMap::new(),
         };
         for (id, function) in sources.functions.functions.iter().enumerate() {
-            if !sources.paths.is_supported(&function.file.package) || is_test(function) {
+            if !sources.is_supported(&function.file.package) || is_test(function) {
                 continue;
             }
             let mut visitor = CallVisitor {
@@ -233,9 +247,9 @@ impl<'a> CallSites<'a> {
             .into_iter()
             .flatten()
             .filter(|(caller, called)| match called {
-                Called::Path(path) => index
-                    .candidates(&index.functions[*caller], path)
-                    .contains(&callee),
+                Called::Path(path) => sources
+                    .resolve(*caller, path)
+                    .is_ok_and(|functions| functions.contains(&callee)),
                 Called::Method => has_receiver,
             })
             .map(|(caller, _)| *caller)
@@ -259,10 +273,16 @@ impl CallVisitor<'_, '_> {
 impl<'a> Visit<'a> for CallVisitor<'a, '_> {
     fn visit_item(&mut self, _: &'a syn::Item) {}
 
+    fn visit_macro(&mut self, call: &'a Macro) {
+        if self.is_production(&call.path) && creates_app(self.sources, self.function, call) {
+            self.sites.creators.insert(self.id);
+        }
+    }
+
     fn visit_expr_call(&mut self, call: &'a ExprCall) {
         if let Expr::Path(function) = ungrouped_expression(&call.func) {
             let path = &function.path;
-            let constructor = self.sources.paths.constructor(self.function, path);
+            let constructor = self.sources.constructor(self.function, path);
             let is_app = matches!(constructor, Some(Constructor::App | Constructor::Server));
             if is_app && self.is_production(path) {
                 self.sites.creators.insert(self.id);

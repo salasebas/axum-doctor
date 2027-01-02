@@ -1,5 +1,3 @@
-//! Reads the method attributes of Actix, and the prefix that `#[scope]` puts before them.
-
 use proc_macro2::Span;
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
@@ -12,14 +10,12 @@ use web_doctor_engine::resolution::last_segment;
 use crate::routing::guards::Guards;
 
 use super::calls::method_named;
-use super::names::Place;
-use super::sources::{ActixPaths, Sources};
+use super::names::{FunctionIds, Namespace};
+use super::sources::Sources;
 
-/// `#[get("/path")]` or `#[route("/path", method = "GET")]` on a function.
 pub(super) struct MethodAttribute {
     pub(super) span: Span,
     pub(super) path: LitStr,
-    /// The text that `#[scope]` puts before the path.
     pub(super) prefix: String,
     pub(super) guards: Guards,
     pub(super) is_conditional: bool,
@@ -46,16 +42,17 @@ impl Parse for Arguments {
     }
 }
 
-/// The resources that naming this function in `service` registers, in order.
 pub(super) fn method_attributes(
-    paths: &ActixPaths<'_>,
+    sources: &Sources<'_>,
     function: &Function<'_>,
-    prefix: Option<&str>,
+    prefix: &str,
 ) -> Vec<MethodAttribute> {
     let mut found = Vec::new();
     let is_actix = |attribute: &Attribute, expected: &str| {
         let accept = |path: &[&str]| (*path == ["actix_web", expected]).then_some(());
-        paths.external(function, attribute.path(), accept).is_some()
+        sources
+            .external(function, attribute.path(), Namespace::Macro, accept)
+            .is_some()
     };
     let has_routes = function.attributes.iter().any(|attribute| {
         last_segment(attribute.path()) == "routes" && is_actix(attribute, "routes")
@@ -67,7 +64,7 @@ pub(super) fn method_attributes(
             .map(ToString::to_string)
             .filter(|name| has_routes && is_method(name));
         let name = in_routes.or_else(|| {
-            paths.external(function, attribute.path(), |path| {
+            sources.external(function, attribute.path(), Namespace::Macro, |path| {
                 let ["actix_web", name] = path else {
                     return None;
                 };
@@ -80,14 +77,15 @@ pub(super) fn method_attributes(
         let Ok(arguments) = attribute.parse_args::<Arguments>() else {
             continue;
         };
-        let is_prefixed = attribute.path().get_ident().is_some();
+        // Actix adds the prefix only to attributes with these names, whatever they import.
+        let is_prefixed = attribute
+            .path()
+            .get_ident()
+            .is_some_and(|name| name == "ROUTE" || is_method(&name.to_string()));
         let mut route = MethodAttribute {
             span: attribute.span(),
             path: arguments.path,
-            prefix: prefix
-                .filter(|_| is_prefixed)
-                .unwrap_or_default()
-                .to_owned(),
+            prefix: if is_prefixed { prefix } else { "" }.to_owned(),
             guards: Guards::none(),
             is_conditional: is_conditional(function.attributes),
             app_data: Vec::new(),
@@ -134,64 +132,82 @@ fn string(value: &Expr) -> Option<&LitStr> {
     }
 }
 
-/// The inline modules with `#[scope("/prefix")]`, by their path.
-pub(super) fn scope_modules(
-    paths: &ActixPaths<'_>,
+pub(super) fn is_actix_macro(path: &[String]) -> bool {
+    match path {
+        [root, name] => {
+            root == "actix_web"
+                && (is_method(name)
+                    || matches!(name.as_str(), "main" | "routes" | "scope" | "test"))
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn scope_prefixes(
+    sources: &Sources<'_>,
     file: &SourceFile,
-) -> Vec<(Vec<String>, String)> {
+    ids: &FunctionIds,
+) -> Vec<(usize, String)> {
     let mut found = Vec::new();
     if let Some(syntax) = file.parsed() {
         let mut module = file.module_path.clone();
-        add_scope_modules(paths, file, &syntax.items, &mut module, &mut found);
+        let mut prefixes = ScopePrefixes {
+            sources,
+            file,
+            ids,
+            found: &mut found,
+        };
+        prefixes.add(&syntax.items, &mut module);
     }
     found
 }
 
-fn add_scope_modules(
-    paths: &ActixPaths<'_>,
-    file: &SourceFile,
-    items: &[Item],
-    module: &mut Vec<String>,
-    found: &mut Vec<(Vec<String>, String)>,
-) {
-    for item in items {
-        let Item::Mod(item) = item else {
-            continue;
-        };
-        let Some((_, items)) = &item.content else {
-            continue;
-        };
-        if is_test_only(&item.attrs) {
-            continue;
+struct ScopePrefixes<'s, 'a> {
+    sources: &'s Sources<'a>,
+    file: &'s SourceFile,
+    ids: &'s FunctionIds,
+    found: &'s mut Vec<(usize, String)>,
+}
+
+impl ScopePrefixes<'_, '_> {
+    fn add(&mut self, items: &[Item], module: &mut Vec<String>) {
+        for item in items {
+            let Item::Mod(item) = item else {
+                continue;
+            };
+            let Some((_, items)) = &item.content else {
+                continue;
+            };
+            if is_test_only(&item.attrs) {
+                continue;
+            }
+            let mut attributes = item.attrs.iter();
+            let prefix = attributes
+                .find(|attribute| self.is_scope(module, attribute))
+                .and_then(|attribute| attribute.parse_args::<LitStr>().ok());
+            if let Some(prefix) = prefix {
+                let functions = items.iter().filter_map(|item| match item {
+                    Item::Fn(function) => self.ids.get(self.file, &function.block),
+                    _ => None,
+                });
+                self.found
+                    .extend(functions.map(|function| (function, prefix.value())));
+            }
+            module.push(item.ident.to_string());
+            self.add(items, module);
+            module.pop();
         }
-        let place = Place {
-            target: &file.target,
-            module,
-        };
-        let prefix = item
-            .attrs
-            .iter()
-            .filter(|attribute| is_scope(paths, place, attribute))
-            .find_map(|attribute| attribute.parse_args::<LitStr>().ok());
-        module.push(item.ident.to_string());
-        if let Some(prefix) = prefix {
-            found.push((module.clone(), prefix.value()));
-        }
-        add_scope_modules(paths, file, items, module, found);
-        module.pop();
+    }
+
+    fn is_scope(&self, module: &[String], attribute: &Attribute) -> bool {
+        let accept = |path: &[&str]| (*path == ["actix_web", "scope"]).then_some(());
+        self.sources
+            .external_in_module(self.file, module, attribute.path(), accept)
+            .is_some()
     }
 }
 
-fn is_scope(paths: &ActixPaths<'_>, place: Place<'_>, attribute: &Attribute) -> bool {
-    paths
-        .external_at(place, attribute.path(), |path| {
-            (*path == ["actix_web", "scope"]).then_some(())
-        })
-        .is_some()
-}
-
-/// Whether another macro can rewrite what this function is.
-pub(super) fn has_other_macro(sources: &Sources<'_>, function: usize) -> bool {
+pub(super) fn can_be_rewritten(attributes: &[Attribute]) -> bool {
     const BUILT_IN: [&str; 10] = [
         "allow",
         "cfg",
@@ -204,8 +220,7 @@ pub(super) fn has_other_macro(sources: &Sources<'_>, function: usize) -> bool {
         "warn",
         "deny",
     ];
-    sources.functions.functions[function]
-        .attributes
+    attributes
         .iter()
         .any(|attribute| !BUILT_IN.iter().any(|name| attribute.path().is_ident(name)))
 }

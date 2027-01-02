@@ -1,68 +1,47 @@
-//! Reads the text of a path argument from literals, constants, `concat!` and `format!`.
-
 use proc_macro2::TokenStream;
 use syn::parse::{Parse, ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::{Expr, ExprLit, Ident, Lit, LitStr, Macro, Path, Token};
-use web_doctor_engine::functions::Function;
 use web_doctor_engine::resolution::{last_segment, rooted_segments};
 use web_doctor_engine::source_index::ungrouped_expression;
 
-use super::names::Place;
-use super::sources::{place_of, Sources};
+use super::names::ScopeId;
+use super::sources::Sources;
+use super::types::Constant;
 
 const MAX_DEPTH: usize = 16;
 
-/// Gives the text of a path expression, or `None` when it is not known.
 pub(super) trait Variables {
     fn text(&self, path: &Path) -> Option<String>;
 }
 
-/// The names that a constant can use.
 struct Constants<'s, 'a> {
     sources: &'s Sources<'a>,
-    place: Place<'s>,
+    scope: ScopeId,
     depth: usize,
 }
 
 impl Variables for Constants<'_, '_> {
     fn text(&self, path: &Path) -> Option<String> {
-        constant(self.sources, self.place, &rooted_segments(path), self.depth)
+        let values = self.sources.constants(self.scope, &rooted_segments(path));
+        only_text(self.sources, &values, self.depth)
     }
 }
 
-/// The text of the constant that `path` names in `function`.
-pub(super) fn constant_text(
-    sources: &Sources<'_>,
-    function: &Function<'_>,
-    path: &Path,
-) -> Option<String> {
-    let mut names = sources.functions.canonical_path(function, path);
-    if let ([first, _], Some(owner)) = (names.as_mut_slice(), &function.owner) {
-        if first == "Self" {
-            first.clone_from(owner);
-        }
-    }
-    constant(sources, place_of(function), &names, MAX_DEPTH)
+pub(super) fn constant_text(sources: &Sources<'_>, function: usize, path: &Path) -> Option<String> {
+    only_text(sources, &sources.constants_in(function, path), MAX_DEPTH)
 }
 
-fn constant(
-    sources: &Sources<'_>,
-    place: Place<'_>,
-    path: &[String],
-    depth: usize,
-) -> Option<String> {
+fn only_text(sources: &Sources<'_>, values: &[Constant<'_>], depth: usize) -> Option<String> {
     let depth = depth.checked_sub(1)?;
-    let (target, module, values) = sources.paths.names().constant(place, path)?;
-    let scope = Constants {
-        sources,
-        place: Place {
-            target: &target,
-            module: &module,
-        },
-        depth,
-    };
-    let mut texts = values.iter().map(|value| text(value, &scope));
+    let mut texts = values.iter().map(|(scope, value)| {
+        let scope = Constants {
+            sources,
+            scope: *scope,
+            depth,
+        };
+        text(value, &scope)
+    });
     let first = texts.next()??;
     texts
         .all(|other| other.as_ref() == Some(&first))

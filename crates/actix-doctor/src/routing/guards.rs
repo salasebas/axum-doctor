@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 
-/// The method of a request, as far as guards can tell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Method<'name> {
     Named(&'name str),
@@ -41,7 +40,6 @@ impl MethodSet {
         }
     }
 
-    /// The methods to check one by one. A set that contains all of them contains this set.
     pub(crate) fn listed(&self) -> Vec<Method<'_>> {
         match self {
             Self::Every => vec![Method::AnyOther],
@@ -58,7 +56,6 @@ pub(crate) struct Guards {
 }
 
 impl Guards {
-    /// No guard, as in `web::route()`, `web::to(handler)` and `web::scope(path)`.
     pub(crate) fn none() -> Self {
         Self {
             methods: MethodSet::Every,
@@ -70,7 +67,6 @@ impl Guards {
         Self::any_method([method])
     }
 
-    /// `guard::Any(guard::Get()).or(guard::Post())`, which `#[route]` uses for its methods.
     pub(crate) fn any_method<'method>(methods: impl IntoIterator<Item = &'method str>) -> Self {
         Self {
             methods: MethodSet::Only(methods.into_iter().map(str::to_owned).collect()),
@@ -78,7 +74,6 @@ impl Guards {
         }
     }
 
-    /// A guard whose result is not known, such as `fn_guard` or `guard::Header`.
     pub(crate) fn custom() -> Self {
         Self {
             methods: MethodSet::Every,
@@ -93,7 +88,6 @@ impl Guards {
         }
     }
 
-    /// `guard::Any(self).or(other)`.
     pub(crate) fn or(&self, other: &Self) -> Self {
         if self.has_custom || other.has_custom {
             return Self::custom();
@@ -104,7 +98,6 @@ impl Guards {
         }
     }
 
-    /// One name for each method, `ANY` for every method, or `NONE` when no method passes.
     pub(crate) fn method_names(&self) -> Vec<&str> {
         match &self.methods {
             MethodSet::Every => vec!["ANY"],

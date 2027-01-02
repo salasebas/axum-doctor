@@ -1,3 +1,8 @@
+mod changes;
+mod names;
+mod presence;
+mod unread;
+
 use std::error::Error;
 use std::fs;
 use std::panic::RefUnwindSafe;
@@ -30,7 +35,6 @@ impl Tool for TestDoctor {
     const PRUNE_COMMAND: &'static str = "test-doctor baseline --prune";
 }
 
-/// Passes the route index of the scanned project to a closure.
 struct Probe<F> {
     check: F,
     has_run: AtomicBool,
@@ -89,7 +93,6 @@ where
     Ok(())
 }
 
-/// The kind, the path and the handler of each line, or the cause and the source text.
 fn summary(app: &App<'_>) -> Vec<String> {
     describe::registrations(app)
         .lines()
@@ -113,6 +116,41 @@ fn causes(services: &[Service<'_>]) -> Vec<Cause> {
         }
     }
     found
+}
+
+fn certainty(app: &App<'_>) -> Vec<String> {
+    let lines = describe::registrations(app);
+    summary(app)
+        .into_iter()
+        .zip(lines.lines())
+        .map(|(summary, line)| {
+            if line.contains(" presence=conditional ") {
+                format!("? {summary}")
+            } else {
+                summary
+            }
+        })
+        .collect()
+}
+
+fn assert_routes<const LINES: usize>(source: &str, expected: [&'static str; LINES]) -> TestResult {
+    with_routes(source, move |index, _| {
+        let found: Vec<_> = index
+            .apps
+            .iter()
+            .chain(&index.detached)
+            .flat_map(certainty)
+            .collect();
+        assert_eq!(found, expected);
+    })
+}
+
+fn registering(body: &str) -> String {
+    format!(
+        "struct Settings {{ admin: bool, read_only: bool, names: Vec<String> }}
+        fn register(cfg: &mut web::ServiceConfig, s: &Settings) {{ {body} }}
+        fn serve(s: &'static Settings) {{ HttpServer::new(move || App::new().configure(|cfg| register(cfg, s))); }}"
+    )
 }
 
 fn texts(expressions: &[Expression<'_>]) -> Vec<(String, Presence)> {
@@ -200,7 +238,8 @@ fn a_path_that_changes_in_place_is_unknown() -> TestResult {
                     "GET <unknown> ok",
                     "GET <unknown> ok",
                     "GET <unknown> ok",
-                    "ANY <unknown> ok",
+                    "ANY /e ok",
+                    "ANY /f ok",
                 ]]
             );
         },

@@ -8,14 +8,14 @@ GET     /returned                        users::list              presence=alway
 GET     /inline                          users::list              presence=always custom_guard=none source=app/src/main.rs:10
 GET     /deep/users                      users::list              presence=always custom_guard=none source=app/src/users.rs:8
 POST    /deep/users                      server::Api::create      presence=always custom_guard=none source=app/src/users.rs:8
+FALLBACK /deep                            users::list              presence=always custom_guard=none source=app/src/users.rs:9
 GET     /shared/x                        handlers::shared         presence=always custom_guard=none source=shared/src/api.rs:6
 GET     /one/users                       users::list              presence=always custom_guard=none source=app/src/users.rs:8
 POST    /one/users                       server::Api::create      presence=always custom_guard=none source=app/src/users.rs:8
+FALLBACK /one                             users::list              presence=always custom_guard=none source=app/src/users.rs:9
 POST    /two/inner                       server::Api::create      presence=always custom_guard=none source=app/src/server.rs:16
 PUT     /item                            server::Api::create      presence=always custom_guard=none source=app/src/server.rs:21
 GET     /anything                        handlers::shared         presence=always custom_guard=none source=app/src/server.rs:25
-FALLBACK /deep                            users::list              presence=always custom_guard=none source=app/src/users.rs:9
-FALLBACK /one                             users::list              presence=always custom_guard=none source=app/src/users.rs:9
 FALLBACK -                                users::list              presence=always custom_guard=none source=app/src/users.rs:9
 Registered by `server::not_mounted` at app/src/server.rs:28, which no app in the scan reaches
 GET     /spare/x                         server::Api::create      presence=always custom_guard=none source=app/src/server.rs:33
