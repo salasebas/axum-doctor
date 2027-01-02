@@ -154,7 +154,7 @@ impl SourceIndex {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum SourceTarget {
     Test,
     Binary(Utf8PathBuf),

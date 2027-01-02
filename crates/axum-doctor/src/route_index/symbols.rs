@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use camino::Utf8PathBuf;
 
@@ -52,9 +52,9 @@ pub(super) struct ModuleScope {
 #[derive(Debug, Default)]
 pub(crate) struct FunctionSymbolIndex {
     modules: Vec<ModuleNode>,
-    target_roots: BTreeMap<SourceTarget, Module>,
-    crate_roots: BTreeMap<SourceTarget, BTreeMap<String, Option<Module>>>,
-    functions: BTreeMap<SourceTarget, BTreeMap<String, Vec<FunctionSymbol>>>,
+    target_roots: HashMap<SourceTarget, Module>,
+    crate_roots: HashMap<SourceTarget, BTreeMap<String, Option<Module>>>,
+    functions: HashMap<SourceTarget, BTreeMap<String, Vec<FunctionSymbol>>>,
 }
 
 impl FunctionSymbolIndex {

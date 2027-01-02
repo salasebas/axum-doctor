@@ -159,8 +159,11 @@ fn visit_handlers(
     for item in items {
         match item {
             Item::Fn(function) => {
-                let span = function.span();
-                if handlers.contains(&(span.start()..span.end())) {
+                let end = function.block.brace_token.span.close().end();
+                if handlers
+                    .iter()
+                    .any(|handler| handler.end == end && handler.start == function.span().start())
+                {
                     check(function, &mut names);
                 }
             }

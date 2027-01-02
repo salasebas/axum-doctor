@@ -63,7 +63,7 @@ impl<'ast> Visit<'ast> for CorsPolicies<'_> {
     }
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
-        if self.tests.contains(local.span()) {
+        if self.tests.contains_node(local) {
             return;
         }
         let policy = local
@@ -96,7 +96,7 @@ impl<'ast> Visit<'ast> for CorsPolicies<'_> {
 
 impl CorsPolicies<'_> {
     fn inspect(&mut self, expr: &Expr) -> Option<(usize, Option<Span>)> {
-        if self.tests.contains(expr.span()) || is_test_only_expr(expr) {
+        if self.tests.contains_node(expr) || is_test_only_expr(expr) {
             return None;
         }
         match ungrouped_expression(expr) {

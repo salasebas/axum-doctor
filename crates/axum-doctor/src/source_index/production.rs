@@ -20,7 +20,7 @@ pub(crate) fn production_args<'a>(
     args: &'a Punctuated<Expr, Token![,]>,
     tests: &'a TestCode,
 ) -> impl Iterator<Item = &'a Expr> {
-    args.iter().filter(|arg| !tests.contains(arg.span()))
+    args.iter().filter(|arg| !tests.contains_node(arg))
 }
 
 pub(crate) fn ungrouped_expression(expression: &Expr) -> &Expr {

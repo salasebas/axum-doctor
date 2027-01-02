@@ -8,7 +8,7 @@ use syn::{Block, Expr, ExprCall, ExprMethodCall, Ident, ItemFn, ItemMod, Stmt};
 use web_doctor_core::rust_rules::TestCode;
 
 use super::production_args;
-use super::serve_calls::{is_serve_call, is_serve_import};
+use super::serve_calls::{is_serve_call, is_serve_import, names_serve};
 use crate::model::UseImport;
 
 pub(super) fn server_ranges(
@@ -18,7 +18,7 @@ pub(super) fn server_ranges(
     uses: &[UseImport],
     test_code: &TestCode,
 ) -> Vec<Range<LineColumn>> {
-    if !text.contains("serve") && !text.contains("with_graceful_shutdown") {
+    if !names_serve(text) && !text.contains("with_graceful_shutdown") {
         return Vec::new();
     }
     let mut collector = ServerCode {
@@ -92,7 +92,7 @@ impl<'ast> Visit<'ast> for ServerCode<'ast> {
         let outer = self.local_aliases.len();
         for statement in &block.stmts {
             let item = match statement {
-                Stmt::Item(syn::Item::Use(item)) if !self.test_code.contains(item.span()) => item,
+                Stmt::Item(syn::Item::Use(item)) if !self.test_code.contains_node(item) => item,
                 _ => continue,
             };
             let imports =
@@ -124,7 +124,7 @@ impl<'ast> Visit<'ast> for ServerCode<'ast> {
             let ranges = block
                 .stmts
                 .iter()
-                .filter(|statement| !self.test_code.contains(statement.span()))
+                .filter(|statement| !self.test_code.contains_node(statement))
                 .filter(|statement| is_macro(statement) || serves(statement))
                 .map(source_range);
             self.ranges.extend(ranges);

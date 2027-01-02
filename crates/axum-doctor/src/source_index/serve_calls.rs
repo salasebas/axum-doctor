@@ -21,7 +21,7 @@ pub(super) fn serve_calls(
     imports: &[UseImport],
     tests: &TestCode,
 ) -> Vec<ServeCall> {
-    if !text.contains("serve") {
+    if !names_serve(text) {
         return Vec::new();
     }
     let mut visitor = ServeCalls {
@@ -34,6 +34,15 @@ pub(super) fn serve_calls(
     };
     visitor.visit_file(syntax);
     visitor.calls
+}
+
+/// Returns whether `text` has the whole word `serve`, which every serve call or import needs.
+pub(super) fn names_serve(text: &str) -> bool {
+    let continues_word = |ch: char| ch == '_' || ch.is_alphanumeric();
+    text.match_indices("serve").any(|(start, word)| {
+        !text[..start].ends_with(continues_word)
+            && !text[start + word.len()..].starts_with(continues_word)
+    })
 }
 
 struct ServeCalls<'a> {
@@ -64,7 +73,7 @@ impl ServeCalls<'_> {
     }
 
     fn inspect(&mut self, expr: &Expr) -> Option<usize> {
-        if self.tests.contains(expr.span()) || is_test_only_expr(expr) {
+        if self.tests.contains_node(expr) || is_test_only_expr(expr) {
             return None;
         }
         match ungrouped_expression(expr) {
@@ -114,7 +123,7 @@ impl<'ast> Visit<'ast> for ServeCalls<'_> {
     }
 
     fn visit_item(&mut self, item: &'ast Item) {
-        if !self.tests.contains(item.span()) {
+        if !self.tests.contains_node(item) {
             let enclosing_imports = std::mem::take(&mut self.local_imports);
             let enclosing_bindings = std::mem::take(&mut self.bindings);
             visit::visit_item(self, item);
@@ -135,7 +144,7 @@ impl<'ast> Visit<'ast> for ServeCalls<'_> {
             .stmts
             .iter()
             .filter_map(|stmt| match stmt {
-                Stmt::Item(Item::Use(item)) if !self.tests.contains(item.span()) => Some(item),
+                Stmt::Item(Item::Use(item)) if !self.tests.contains_node(item) => Some(item),
                 _ => None,
             })
             .flat_map(|item| imports_of(item, &[], false, SourceSpan::new("", 1, 1)))
@@ -147,7 +156,7 @@ impl<'ast> Visit<'ast> for ServeCalls<'_> {
     }
 
     fn visit_local(&mut self, local: &'ast Local) {
-        if self.tests.contains(local.span()) {
+        if self.tests.contains_node(local) {
             return;
         }
         let value = local
@@ -199,5 +208,33 @@ pub(super) fn is_serve_call(call: &ExprCall, imported: impl FnOnce(&str) -> bool
             root == "axum" && module == "serve" && function.is_none_or(|name| name == "serve")
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::names_serve;
+
+    #[test]
+    fn only_the_whole_word_names_serve() {
+        for text in [
+            "serve",
+            "axum::serve(l, app)",
+            "{serve}",
+            "é serve;",
+            "use a::serve as s;",
+        ] {
+            assert!(names_serve(text), "{text}");
+        }
+        for text in [
+            "server",
+            "observe",
+            "serve_dir",
+            "reserve serves",
+            "éserve",
+            "",
+        ] {
+            assert!(!names_serve(text), "{text}");
+        }
     }
 }
