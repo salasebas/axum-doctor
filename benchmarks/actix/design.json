@@ -1,0 +1,667 @@
+[
+  {
+    "name": "Nosdesk",
+    "url": "https://github.com/Nosdesk/Nosdesk.git",
+    "sha": "90a0c3090630e83f99bed7e8fcd237162d0c45c1",
+    "manifest": "backend/Cargo.toml",
+    "license": "AGPL-3.0"
+  },
+  {
+    "name": "icn",
+    "url": "https://github.com/InterCooperative-Network/icn.git",
+    "sha": "e488bb731390d4fda7def95216b0082a85621e52",
+    "manifest": "icn/crates/icn-gateway/Cargo.toml",
+    "license": "AGPL-3.0"
+  },
+  {
+    "name": "lemmy",
+    "url": "https://github.com/LemmyNet/lemmy.git",
+    "sha": "367901fb922ecde0a38dfafa8b8e3655feed2506",
+    "manifest": "crates/server/Cargo.toml",
+    "license": "AGPL-3.0"
+  },
+  {
+    "name": "VisionClaw",
+    "url": "https://github.com/DreamLab-AI/VisionClaw.git",
+    "sha": "3aa75bedd1fc8ae73c3830a81382edb8b940bfb7",
+    "manifest": "Cargo.toml",
+    "license": "AGPL-3.0"
+  },
+  {
+    "name": "parseable",
+    "url": "https://github.com/parseablehq/parseable.git",
+    "sha": "9155decfbcfa55d3b5b3ee3199230659c8ec4612",
+    "manifest": "Cargo.toml",
+    "license": "AGPL-3.0"
+  },
+  {
+    "name": "superposition",
+    "url": "https://github.com/juspay/superposition.git",
+    "sha": "6566495555c665aeb9a60e53850235d7af143d87",
+    "manifest": "crates/superposition/Cargo.toml",
+    "license": "Apache-2.0"
+  },
+  {
+    "name": "Bamboo-agent",
+    "url": "https://github.com/bigduu/Bamboo-agent.git",
+    "sha": "a3b00d8ef38c213a8fbfdb3b992cec18bd843009",
+    "manifest": "crates/app/bamboo-server/Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "trieve",
+    "url": "https://github.com/devflowinc/trieve.git",
+    "sha": "a99b21e23f21025757b44efb594676c4a7b7495f",
+    "manifest": "server/Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "batata",
+    "url": "https://github.com/easynet-cn/batata.git",
+    "sha": "6ff717618b094df22cb667d90ff6f161a43208df",
+    "manifest": "crates/batata-server/Cargo.toml",
+    "license": "Apache-2.0"
+  },
+  {
+    "name": "hyperswitch",
+    "url": "https://github.com/juspay/hyperswitch.git",
+    "sha": "add179f31702734bb5a9538090250c85c326dd77",
+    "manifest": "crates/router/Cargo.toml",
+    "license": "Apache-2.0"
+  },
+  {
+    "name": "bunyip",
+    "url": "https://github.com/psa-systems/bunyip.git",
+    "sha": "8bd413a7da4c01fdc1f3806509628684348c24c2",
+    "manifest": "bunyip-api/Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "martin",
+    "url": "https://github.com/maplibre/martin.git",
+    "sha": "472dcff7ca4d3c9aa085108714e636c9b4b03ee4",
+    "manifest": "crates/martin/Cargo.toml",
+    "license": "Apache-2.0"
+  },
+  {
+    "name": "axiam",
+    "url": "https://github.com/ilpanich/axiam.git",
+    "sha": "f7aa44c4f4f0cb0d049fad97da3eb2a31c9f7b59",
+    "manifest": "crates/axiam-server/Cargo.toml",
+    "license": "Apache-2.0"
+  },
+  {
+    "name": "quartermaster",
+    "url": "https://github.com/cebarks/quartermaster.git",
+    "sha": "2d1fcda2ebe0a725cd42c0dd55a3c2b5c94f44d4",
+    "manifest": "Cargo.toml",
+    "license": "AGPL-3.0"
+  },
+  {
+    "name": "mediaflow-proxy-light",
+    "url": "https://github.com/mhdzumair/mediaflow-proxy-light.git",
+    "sha": "a50f1a254bbc7d8610781d1c070a4d142781aa3f",
+    "manifest": "Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "rust-api",
+    "url": "https://github.com/azamaulanaaa/rust-api.git",
+    "sha": "7e42ff8ccd70a491b3531589fe496b76a7669110",
+    "manifest": "crates/server/Cargo.toml",
+    "license": "Apache-2.0"
+  },
+  {
+    "name": "xet-server",
+    "url": "https://github.com/kebyn/xet-server.git",
+    "sha": "d741162ae9f09f119a9e5e42cc452d3575fa7421",
+    "manifest": "hub/Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "meilisearch",
+    "url": "https://github.com/meilisearch/meilisearch.git",
+    "sha": "e324d79e79413bb557f30c66eecb127ae028a6a0",
+    "manifest": "crates/meilisearch/Cargo.toml",
+    "license": "MIT AND BUSL-1.1"
+  },
+  {
+    "name": "rust-oauth2-server",
+    "url": "https://github.com/ianlintner/rust-oauth2-server.git",
+    "sha": "164aa5d865ca1ee548d162a26c704ed96454410e",
+    "manifest": "crates/oauth2-server/Cargo.toml",
+    "license": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "lldap",
+    "url": "https://github.com/lldap/lldap.git",
+    "sha": "92e8ae2c949ba68b8008c4783128557f6e5d0a59",
+    "manifest": "server/Cargo.toml",
+    "license": "GPL-3.0"
+  },
+  {
+    "name": "big-code-analysis",
+    "url": "https://github.com/dekobon/big-code-analysis.git",
+    "sha": "54844bd8e31c67940a6eb608e6af68659366294a",
+    "manifest": "big-code-analysis-web/Cargo.toml",
+    "license": "MPL-2.0"
+  },
+  {
+    "name": "testudo-exchange",
+    "url": "https://github.com/dmatrader/testudo-exchange.git",
+    "sha": "8a6ba1e44d64bb9ddc533c1f781b604017ff7c25",
+    "manifest": "crates/router/Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "harmonia",
+    "url": "https://github.com/nix-community/harmonia.git",
+    "sha": "e39f0d0fb469abbf3f45ff867e62dd283d1ba8aa",
+    "manifest": "harmonia-cache/Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "httpcan",
+    "url": "https://github.com/seedvector/httpcan.git",
+    "sha": "9026bcbd7feb3563b73a3e840eb68568e2ffd93b",
+    "manifest": "Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "Koentji",
+    "url": "https://github.com/rizquuula/Koentji.git",
+    "sha": "43067ffe08ae72a622a4f762f58720295a772c03",
+    "manifest": "Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "ai-convobot",
+    "url": "https://github.com/ericfisherdev/ai-convobot.git",
+    "sha": "e953a5ee959f90a9ffe8a3769c60f89549ecfbb8",
+    "manifest": "backend/Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "mCaptcha",
+    "url": "https://github.com/mCaptcha/mCaptcha.git",
+    "sha": "b215a411ed3e53e3c5d77465f73b40d35986ec93",
+    "manifest": "Cargo.toml",
+    "license": "AGPL-3.0"
+  },
+  {
+    "name": "rustus",
+    "url": "https://github.com/s3rius/rustus.git",
+    "sha": "bec1b287621309616c314720061662de20062e08",
+    "manifest": "Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "moonlight-web-stream",
+    "url": "https://github.com/MrCreativ3001/moonlight-web-stream.git",
+    "sha": "ba592cac02df8e5bb0ba18f63f50599c88087570",
+    "manifest": "Cargo.toml",
+    "license": "GPL-3.0"
+  },
+  {
+    "name": "dc_heroes_gen",
+    "url": "https://github.com/ToferC/dc_heroes_gen.git",
+    "sha": "3e4174429f6af0d35bb8c4b0773a35274352e559",
+    "manifest": "Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "extraction-worker",
+    "url": "https://github.com/Alejo-Basile/extraction-worker.git",
+    "sha": "073d98cac8f42c5e456ee7f5dcf8964b45d6ed90",
+    "manifest": "crates/worker/Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "anki-sync-server-rs",
+    "url": "https://github.com/ankicommunity/anki-sync-server-rs.git",
+    "sha": "5280f9f2034b29d77388df497ebcdb7d13cb5c94",
+    "manifest": "Cargo.toml",
+    "license": "AGPL-3.0"
+  },
+  {
+    "name": "AppFlowy-Cloud",
+    "url": "https://github.com/AppFlowy-IO/AppFlowy-Cloud.git",
+    "sha": "c5bcfd33edd46ced4a9b4fdb7ddb3bbf8c0326da",
+    "manifest": "Cargo.toml",
+    "license": "AGPL-3.0"
+  },
+  {
+    "name": "fingest-rs-v2",
+    "url": "https://github.com/Borelli-7/fingest-rs-v2.git",
+    "sha": "285084d07feebfa778f64dabec857bdd1d4516cb",
+    "manifest": "crates/fingest-http/Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "machine-guest-tools",
+    "url": "https://github.com/cartesi/machine-guest-tools.git",
+    "sha": "ba02df1548b9e4d8affcb3c12c707ec5e8a1d83c",
+    "manifest": "rollup-http/rollup-http-server/Cargo.toml",
+    "license": "Apache-2.0"
+  },
+  {
+    "name": "tempo-x402",
+    "url": "https://github.com/compusophy/tempo-x402.git",
+    "sha": "a9129e47cdd3619db110252c019c31c3bd32f988",
+    "manifest": "crates/tempo-x402-node/Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "pbe",
+    "url": "https://github.com/gered/pbe.git",
+    "sha": "e9df91ff16a2362fd0bb1cb097cf908706c9a282",
+    "manifest": "Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "HttpArena",
+    "url": "https://github.com/http-arena/HttpArena.git",
+    "sha": "04cf9b090f6e607ea2223d8c4aa1720701488d67",
+    "manifest": "frameworks/actix/Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "NoBuf",
+    "url": "https://github.com/Istiaq-Edu/NoBuf.git",
+    "sha": "8a5a51bb5cc2a76e1300e742842b273ce5477ddc",
+    "manifest": "app/src-tauri/Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "reminisce",
+    "url": "https://github.com/lubod/reminisce.git",
+    "sha": "3a94ba172daf917e1642b4636df98447d64bbf34",
+    "manifest": "Cargo.toml",
+    "license": "AGPL-3.0"
+  },
+  {
+    "name": "code",
+    "url": "https://github.com/modrinth/code.git",
+    "sha": "8df3eba3b84d6072c3cd79d2acf29b7204d113e8",
+    "manifest": "apps/labrinth/Cargo.toml",
+    "license": "AGPL-3.0"
+  },
+  {
+    "name": "autopush-rs",
+    "url": "https://github.com/mozilla-services/autopush-rs.git",
+    "sha": "c04252087ecaf22684b558cf9a8f5e8fcb3df0f1",
+    "manifest": "autoendpoint/Cargo.toml",
+    "license": "MPL-2.0"
+  },
+  {
+    "name": "syncstorage-rs",
+    "url": "https://github.com/mozilla-services/syncstorage-rs.git",
+    "sha": "dd89c80286547696f62959178dc0fd27c6a7f793",
+    "manifest": "syncserver/Cargo.toml",
+    "license": "MPL-2.0"
+  },
+  {
+    "name": "poc-rust-vue",
+    "url": "https://github.com/ninjapiraatti/poc-rust-vue.git",
+    "sha": "a9d72306b79029a55250f90688af3a4fc0b78cdf",
+    "manifest": "Cargo.toml",
+    "license": "LGPL-3.0"
+  },
+  {
+    "name": "omnect-ui",
+    "url": "https://github.com/omnect/omnect-ui.git",
+    "sha": "ba724bc4e58a1d06d254224e0fe6161e297744c8",
+    "manifest": "src/backend/Cargo.toml",
+    "license": "Apache-2.0"
+  },
+  {
+    "name": "Oxen",
+    "url": "https://github.com/Oxen-AI/Oxen.git",
+    "sha": "19f3f4b9f5f6b574f586923da61893bcf8ec8f72",
+    "manifest": "crates/oxen-server/Cargo.toml",
+    "license": "Apache-2.0"
+  },
+  {
+    "name": "agrocore-rs",
+    "url": "https://github.com/peopleandpixel/agrocore-rs.git",
+    "sha": "1635dd6eedb8750892b6e113fad7aca1848c729c",
+    "manifest": "crates/api/Cargo.toml",
+    "license": "GPL-3.0"
+  },
+  {
+    "name": "torrust-actix",
+    "url": "https://github.com/Power2All/torrust-actix.git",
+    "sha": "c03402fb2129b17040535032d05843aeb585d507",
+    "manifest": "Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "radixip",
+    "url": "https://github.com/resplix/radixip.git",
+    "sha": "2644e37b0866700ae927431ba7355bb539faff24",
+    "manifest": "cmd/kitchen-sink-rust/Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "this-week-in-past",
+    "url": "https://github.com/RouHim/this-week-in-past.git",
+    "sha": "fafdb7d81a392947e54c74e58977e76ded93a890",
+    "manifest": "Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "rustrak",
+    "url": "https://github.com/rustrak/rustrak.git",
+    "sha": "48b9375dae72d081deffbbf166a7ed75c839e034",
+    "manifest": "apps/server/Cargo.toml",
+    "license": "AGPL-3.0"
+  },
+  {
+    "name": "rauthy",
+    "url": "https://github.com/sebadob/rauthy.git",
+    "sha": "891bd1ed60d17e5c618d691529c47c22f8784192",
+    "manifest": "src/api/Cargo.toml",
+    "license": "Apache-2.0"
+  },
+  {
+    "name": "chhoto-url",
+    "url": "https://github.com/SinTan1729/chhoto-url.git",
+    "sha": "d9f38272c6747ae9eab2e9d7aabca67954f3b276",
+    "manifest": "backend/Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "Bridge_ScaleCmd_Rust",
+    "url": "https://github.com/tkogut/Bridge_ScaleCmd_Rust.git",
+    "sha": "16a61a5a63fde4edd2fe03a7ad01c6bb67088c27",
+    "manifest": "src-rust/Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "universal-inbox",
+    "url": "https://github.com/universal-inbox/universal-inbox.git",
+    "sha": "f7d9ffc94c28484e48fa1f104672cec850d471b3",
+    "manifest": "api/Cargo.toml",
+    "license": "Apache-2.0"
+  },
+  {
+    "name": "neutrino",
+    "url": "https://github.com/wcherry/neutrino.git",
+    "sha": "ab50e761801dddc320cbb6af6aff01baf9ac5ce8",
+    "manifest": "Cargo.toml",
+    "license": "MIT"
+  },
+  {
+    "name": "insignia",
+    "url": "https://github.com/xshadowlegendx/insignia.git",
+    "sha": "caf9ecd167b8b08595e2bb9e2c99003f245ddabe",
+    "manifest": "insignia_backend/Cargo.toml",
+    "license": "Apache-2.0"
+  },
+  {
+    "name": "my-fam-tree",
+    "url": "https://github.com/BentBr/my-fam-tree.git",
+    "sha": "642b61888af5d6e7bbfb2198b602a87aef42ee40",
+    "manifest": "crates/api/Cargo.toml",
+    "license": "BUSL-1.1"
+  },
+  {
+    "name": "kms",
+    "url": "https://github.com/Cosmian/kms.git",
+    "sha": "22d2c670e47bcaeda9e74cd1e1db438b9dd2574d",
+    "manifest": "crate/server/Cargo.toml",
+    "license": "BUSL-1.1"
+  },
+  {
+    "name": "hook0",
+    "url": "https://github.com/hook0/hook0.git",
+    "sha": "dd98f9cde7cbecf43f65508c29299657abc66109",
+    "manifest": "api/Cargo.toml",
+    "license": "SSPL-1.0"
+  },
+  {
+    "name": "pharos",
+    "url": "https://github.com/alisonjenkins/pharos.git",
+    "sha": "793408870441bf99d9b8748d4a50b208706ac771",
+    "manifest": "crates/pharos-server/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "ArenaX",
+    "url": "https://github.com/Arenax-gaming/ArenaX.git",
+    "sha": "9dfb8a4b580bc321e7116b4bbb236264a6224d52",
+    "manifest": "backend/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "reconcilation",
+    "url": "https://github.com/avinashchowdarym/reconcilation.git",
+    "sha": "47d02b86d1bf2de97dfa7efaa78ea88062f1ef3f",
+    "manifest": "backend/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "groups",
+    "url": "https://github.com/azarenkov/groups.git",
+    "sha": "26b8753336ac8ab6a7a1c8d776304d56757ef9c9",
+    "manifest": "backend/services/messaging/api/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "blockscout-rs",
+    "url": "https://github.com/blockscout/blockscout-rs.git",
+    "sha": "ea34ee705e0f35fe7d91504cb3c7d7b13e82a0b5",
+    "manifest": "libs/blockscout-service-launcher/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "GitWorkflowDashboard",
+    "url": "https://github.com/buildtolast/GitWorkflowDashboard.git",
+    "sha": "22f5e725cbc8503f4dfc1d815ad17804039abcb0",
+    "manifest": "Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "ReSourcer",
+    "url": "https://github.com/bwan3150/ReSourcer.git",
+    "sha": "0b064118ad2d3c19aaaade55d5320ac3ad45fa5f",
+    "manifest": "server/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "cookest-backend",
+    "url": "https://github.com/Cookest/cookest-backend.git",
+    "sha": "cda0951c03b50805c3448a3cdc726e250828e872",
+    "manifest": "crates/food-api/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "PetChain-Contracts",
+    "url": "https://github.com/DogStark/PetChain-Contracts.git",
+    "sha": "0d4c7c3bb5ebb6abe44c397da2be13a8e79a98bd",
+    "manifest": "backend-2fa/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "chat",
+    "url": "https://github.com/eetu/chat.git",
+    "sha": "fa2a039159cddd5b1f481e8f7f318277ec89f1ab",
+    "manifest": "backend/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "glimpser-rs",
+    "url": "https://github.com/harperreed/glimpser-rs.git",
+    "sha": "e9f4dbd750835b7f9bf54f63bed123522691370f",
+    "manifest": "gl_web/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "codex-router",
+    "url": "https://github.com/iamngoni/codex-router.git",
+    "sha": "aae5df5720aed8774a8ef5471282a381e348072a",
+    "manifest": "Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "WolfStack",
+    "url": "https://github.com/intelligentwolf/WolfStack.git",
+    "sha": "05747dda3f26cd597d6150974454be6deb0ff13b",
+    "manifest": "Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "petmon",
+    "url": "https://github.com/j0rsa/petmon.git",
+    "sha": "d184dada188c5d1adc51b7224ba5c56d2f995769",
+    "manifest": "Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "uira",
+    "url": "https://github.com/junhoyeo/uira.git",
+    "sha": "fb18c590bb48c6bd55bda5ec5d6e7410ba3bd44b",
+    "manifest": "crates/uira-providers/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "medichain",
+    "url": "https://github.com/Lukau-Tech-Invasion/medichain.git",
+    "sha": "0985fcdef512a985a444232db3b06c7d1fae1023",
+    "manifest": "api/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "wayve",
+    "url": "https://github.com/maheshiv1990/wayve.git",
+    "sha": "738e0c4a4fd384f285558fe8f2e35936797479ba",
+    "manifest": "backend/crates/wayve-server/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "kant-zk-pastebin",
+    "url": "https://github.com/meta-introspector/kant-zk-pastebin.git",
+    "sha": "13d92d97b9b89f9af94a35cb70436035bd2fd05a",
+    "manifest": "Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "More-In-Philippines",
+    "url": "https://github.com/moreinph/More-In-Philippines.git",
+    "sha": "497b4e3f7c334213611be72da481741963dbb723",
+    "manifest": "webrtc/src-rust/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "goya-ledger",
+    "url": "https://github.com/mysaturnus/goya-ledger.git",
+    "sha": "6bb56d7d09ffb272243f8aaeb1f0171983986bae",
+    "manifest": "Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "puterra",
+    "url": "https://github.com/niyoseris/puterra.git",
+    "sha": "99e3ee7e842dfff8b6698ac49b25e6863c0c74da",
+    "manifest": "Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "job_spot_backend",
+    "url": "https://github.com/olamilekan-adeleke/job_spot_backend.git",
+    "sha": "0e69f37c1a4209d961c555045143ddcf95a592f2",
+    "manifest": "Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "postgate",
+    "url": "https://github.com/openworkers/postgate.git",
+    "sha": "4c3ab14d40eb8bdd3012c16d95efe7c43c8d2530",
+    "manifest": "Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "tycho",
+    "url": "https://github.com/propeller-heads/tycho.git",
+    "sha": "caa7ae7a22cc4f539ff9cd90c9be73ec48646e83",
+    "manifest": "crates/tycho-indexer/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "tento-server",
+    "url": "https://github.com/r-mercer/tento-server.git",
+    "sha": "f03bf1f45ddec62b8638dc1e753327bdde4d3a6c",
+    "manifest": "Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "foodic",
+    "url": "https://github.com/sarmadkung/foodic.git",
+    "sha": "9b0ad949566d71e3ecfe4d8417635563e3c9f56f",
+    "manifest": "apps/foodic-api/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "crucible",
+    "url": "https://github.com/shuvozula/crucible.git",
+    "sha": "03677308e8995deb8b596e4be8c6d967a6cf67d0",
+    "manifest": "backend/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "symbols",
+    "url": "https://github.com/SierraSoftworks/symbols.git",
+    "sha": "5241fc505538290dacd020b12448c5142372b3a8",
+    "manifest": "server/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "pmpsti-rag",
+    "url": "https://github.com/solaemanachmad/pmpsti-rag.git",
+    "sha": "560b4dd46b162f156301e68f11cdf9ac4159527d",
+    "manifest": "Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "oxidizedRAG",
+    "url": "https://github.com/stevedores-org/oxidizedRAG.git",
+    "sha": "b5eb55714a6d84085d6d3721e90f28978eae3b9f",
+    "manifest": "graphrag-server/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "testtrim",
+    "url": "https://github.com/testtrim/testtrim.git",
+    "sha": "95190fb6977c2a51fef0fe3aa8e08fcd0a88fe36",
+    "manifest": "testtrim-cli/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "tf4-phase3-repo",
+    "url": "https://github.com/TF4-Phase3-TechX/tf4-phase3-repo.git",
+    "sha": "cc80625bef09ced5c33ed80ee48fee3fceaae0d3",
+    "manifest": "techx-corp-platform/src/shipping/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "VFaka",
+    "url": "https://github.com/Viloze/VFaka.git",
+    "sha": "14a7d5157f4123111e57691ec40190e99cd6112f",
+    "manifest": "crates/aff-server/Cargo.toml",
+    "license": null
+  },
+  {
+    "name": "PastePoint",
+    "url": "https://github.com/SloMR/PastePoint.git",
+    "sha": "5ced69780afba41baf530b58f4c45c01638c3b6b",
+    "manifest": "server/Cargo.toml",
+    "license": "GPL-3.0"
+  },
+  {
+    "name": "RustGameServer",
+    "url": "https://github.com/UlyssesLeoLee/RustGameServer.git",
+    "sha": "b006b8a922681bdf6c92d02b08f88b43f8434bba",
+    "manifest": "crates/gm-backend/Cargo.toml",
+    "license": "Apache-2.0"
+  }
+]
