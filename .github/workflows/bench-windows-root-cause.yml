@@ -1,0 +1,47 @@
+name: Windows root cause benchmark
+
+on:
+  pull_request:
+
+concurrency:
+  group: bench-windows-root-cause-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  bench:
+    name: ${{ matrix.part }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        part: [causes, suite]
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - if: matrix.os == 'ubuntu-latest'
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      # Reads the caches that CI saves on main.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ${{ matrix.os == 'windows-latest' && 'test-windows' || 'test' }}
+          save-if: false
+      - if: matrix.part == 'suite'
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: nextest
+      - shell: bash
+        env:
+          PART: ${{ matrix.part }}
+        run: benchmarks/windows-root-cause/run.sh "$PART"
