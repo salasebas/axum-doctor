@@ -30,6 +30,8 @@ pub(crate) use project::UNPARSED_SOURCE;
 pub(crate) use registry::build_registry;
 pub use registry::built_in_rules;
 
+pub(crate) const AXUM: &str = "axum";
+
 pub(crate) struct RuleProject<'p> {
     snapshot: &'p ProjectSnapshot,
     internal_listeners: &'p [String],

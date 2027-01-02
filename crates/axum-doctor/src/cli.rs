@@ -15,7 +15,7 @@ use crate::output::{
     render_github_annotations, render_report_with_runtime_options, render_rule_catalog_sarif,
     RenderOptions, VerboseMetrics,
 };
-use crate::rules::built_in_rules;
+use crate::rules::{built_in_rules, AXUM};
 use crate::runner::{
     resolve_dependencies, run_against_baseline, run_for_baseline, run_with_config,
     snapshot_for_scan, unparsed_files, CheckOptions,
@@ -411,7 +411,7 @@ fn exceeds_max_warnings(warnings: usize, max_warnings: Option<usize>) -> bool {
 }
 
 fn run_init(args: InitArgs, subcommand: &str) -> DoctorResult<ExitCode> {
-    let discovery = crate::workspace::Discovery::new(DiscoverOptions::default())?;
+    let discovery = crate::workspace::Discovery::new(DiscoverOptions::default(), vec![AXUM])?;
     let root = discovery.root();
     let path = match args.config {
         Some(path) => path,
@@ -597,9 +597,11 @@ fn run_inspect(args: InspectArgs) -> DoctorResult<ExitCode> {
 fn inspect_config(args: ScanArgs) -> DoctorResult<ExitCode> {
     let options = discover_options_from_scan_args(&args);
     let root = if options.locked || options.package.is_some() {
-        discover_workspace(options)?.root
+        discover_workspace(options, vec![AXUM])?.root
     } else {
-        crate::workspace::Discovery::new(options)?.root().to_owned()
+        crate::workspace::Discovery::new(options, vec![AXUM])?
+            .root()
+            .to_owned()
     };
     let (config, include_base) = DoctorConfig::load_with_include_base(
         &root,

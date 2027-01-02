@@ -17,7 +17,7 @@ use crate::path_filter::PathFilter;
 use crate::report_schema::JsonReport;
 use crate::route_index::build_route_index;
 use crate::rule::RuleContext;
-use crate::rules::{build_registry, RuleProject, UNPARSED_SOURCE};
+use crate::rules::{build_registry, RuleProject, AXUM, UNPARSED_SOURCE};
 use crate::source_index::build_source_index_with_overlays;
 use crate::workspace::{DiscoverOptions, Discovery};
 use crate::{DoctorError, DoctorResult};
@@ -83,7 +83,7 @@ pub(crate) struct LoadedWorkspace {
 
 impl LoadedWorkspace {
     pub fn load(options: CheckOptions) -> DoctorResult<Self> {
-        let discovery = Discovery::new(discover_options(&options))?;
+        let discovery = Discovery::new(discover_options(&options), vec![AXUM])?;
         let (config, include_base) = load_config(&options, &discovery)?;
         let workspace = discovery.workspace()?;
         validate_path_globs(&workspace, &config, include_base)?;
@@ -139,7 +139,7 @@ pub(crate) fn run_against_baseline(
         .is_absolute()
         .then(|| read_baseline(path))
         .transpose()?;
-    let discovery = Discovery::new(discover_options(options))?;
+    let discovery = Discovery::new(discover_options(options), vec![AXUM])?;
     let path = discovery.root().join(path);
     let baseline = match absolute_baseline {
         Some(baseline) => baseline,
@@ -168,7 +168,7 @@ fn analyze_for_baseline(
 }
 
 pub(crate) fn run_with_config(options: &CheckOptions) -> DoctorResult<(CheckRun, Duration)> {
-    let discovery = Discovery::new(discover_options(options))?;
+    let discovery = Discovery::new(discover_options(options), vec![AXUM])?;
     with_snapshot(options, &discovery, GraphUse::Skip, |snapshot, config| {
         let baseline = configured_baseline(options, &config)?;
         analyze(options, snapshot, config, baseline.as_ref())
@@ -323,12 +323,12 @@ fn read_base_json_report(path: &Utf8Path) -> DoctorResult<JsonReport> {
 pub fn build_project_snapshot(
     options: &CheckOptions,
 ) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
-    let discovery = Discovery::new(discover_options(options))?;
+    let discovery = Discovery::new(discover_options(options), vec![AXUM])?;
     build_snapshot(options, &discovery, GraphUse::Always)
 }
 
 pub(crate) fn resolve_dependencies(options: &CheckOptions) -> DoctorResult<DependencyIndex> {
-    let discovery = Discovery::new(discover_options(options))?;
+    let discovery = Discovery::new(discover_options(options), vec![AXUM])?;
     let (config, include_base) = load_config(options, &discovery)?;
     let (workspace, dependencies) = discovery.resolved()?;
     validate_path_globs(&workspace, &config, include_base)?;
@@ -350,7 +350,7 @@ fn validate_path_globs(
 pub(crate) fn snapshot_for_scan(
     options: &CheckOptions,
 ) -> DoctorResult<(ProjectSnapshot, DoctorConfig)> {
-    let discovery = Discovery::new(discover_options(options))?;
+    let discovery = Discovery::new(discover_options(options), vec![AXUM])?;
     build_snapshot(options, &discovery, GraphUse::Skip)
 }
 

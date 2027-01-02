@@ -11,7 +11,7 @@ use crate::model::{Category, Confidence, Diagnostic, Severity, SourceFile, Sourc
 use crate::rule::{RuleContext, RuleMetadata};
 use crate::source_index::ungrouped_expression;
 
-use super::super::helpers::{base, package, RuleSpec};
+use super::super::helpers::{base, RuleSpec};
 use super::body_reads::{reads_body, BodyReads, PayloadTypes};
 use super::requests::{bound_name, Bindings};
 
@@ -33,12 +33,16 @@ pub(super) fn check(context: &RuleContext<'_, '_>, metadata: &RuleMetadata) -> V
         .source_index
         .production_files()
         .filter(|file| {
-            package(context.project, &file.package).is_some_and(|package| {
-                package
-                    .direct_dependencies
-                    .iter()
-                    .any(|name| name.starts_with("reqwest"))
-            })
+            context
+                .project
+                .workspace
+                .package(&file.package)
+                .is_some_and(|package| {
+                    package
+                        .direct_dependencies
+                        .iter()
+                        .any(|name| name.starts_with("reqwest"))
+                })
         })
         .flat_map(|file| {
             let types = payloads

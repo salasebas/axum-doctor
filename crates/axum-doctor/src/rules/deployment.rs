@@ -10,7 +10,7 @@ use crate::model::{
 use crate::route_index::serve_calls;
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 
-use super::helpers::{base, package, workspace_rule, RuleSpec};
+use super::helpers::{base, workspace_rule, RuleSpec};
 
 pub(super) fn rules<'p>() -> Vec<RuleDefinition<'p>> {
     vec![
@@ -70,12 +70,17 @@ fn ships_axum_server(project: &ProjectSnapshot) -> bool {
         .production_files()
         .filter(|file| !serve_calls(file).is_empty())
         .any(|file| match &file.target {
-            SourceTarget::Binary(root) => package(project, &file.package).is_some_and(|package| {
-                package
-                    .targets
-                    .iter()
-                    .any(|target| target.is_binary() && target.src_path == *root)
-            }),
+            SourceTarget::Binary(root) => {
+                project
+                    .workspace
+                    .package(&file.package)
+                    .is_some_and(|package| {
+                        package
+                            .targets
+                            .iter()
+                            .any(|target| target.is_binary() && target.src_path == *root)
+                    })
+            }
             SourceTarget::Library { package, .. } => linked_by_binary(&project.workspace, package),
             SourceTarget::Detached(_) | SourceTarget::Test => false,
         })

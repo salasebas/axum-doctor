@@ -11,6 +11,9 @@ use semver::{Version, VersionReq};
 use crate::model::{DependencyIndex, PackageInfo, TargetInfo, WorkspaceInfo};
 use crate::{DoctorError, DoctorResult};
 
+/// The version of each framework that each member uses, by package and crate name.
+type FrameworkVersions = BTreeMap<String, BTreeMap<String, Version>>;
+
 /// Options that affect Cargo workspace discovery.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct DiscoverOptions {
@@ -26,16 +29,21 @@ pub struct DiscoverOptions {
 /// A workspace whose members are known and whose dependencies may not be resolved yet.
 pub(crate) struct Discovery {
     options: DiscoverOptions,
+    frameworks: Vec<&'static str>,
     members: Metadata,
     cargo_lock_exists: bool,
 }
 
 impl Discovery {
-    pub(crate) fn new(options: DiscoverOptions) -> DoctorResult<Self> {
+    pub(crate) fn new(
+        options: DiscoverOptions,
+        frameworks: Vec<&'static str>,
+    ) -> DoctorResult<Self> {
         let members = cargo_metadata_without_deps(&options)?;
         let cargo_lock_exists = members.workspace_root.join("Cargo.lock").exists();
         Ok(Self {
             options,
+            frameworks,
             members,
             cargo_lock_exists,
         })
@@ -47,14 +55,18 @@ impl Discovery {
 
     /// Reads the workspace from `Cargo.lock` when it answers for Cargo's resolver.
     pub(crate) fn workspace(&self) -> DoctorResult<WorkspaceInfo> {
-        self.verify_workspace(lockfile::axum_versions(&self.members).as_ref())
+        self.verify_workspace(self.locked_versions().as_ref())
+    }
+
+    fn locked_versions(&self) -> Option<FrameworkVersions> {
+        lockfile::framework_versions(&self.members, &self.frameworks)
     }
 
     pub(crate) fn analyze_workspace<T>(
         &self,
         analyze: impl Fn(WorkspaceInfo) -> DoctorResult<T>,
     ) -> DoctorResult<T> {
-        let versions = lockfile::axum_versions(&self.members);
+        let versions = self.locked_versions();
         let verify = || self.verify_workspace(versions.as_ref());
         let Some(versions) = versions.as_ref().filter(|_| self.options.locked) else {
             return analyze(verify()?);
@@ -80,9 +92,9 @@ impl Discovery {
 
     fn verify_workspace(
         &self,
-        versions: Option<&BTreeMap<String, Version>>,
+        versions: Option<&FrameworkVersions>,
     ) -> DoctorResult<WorkspaceInfo> {
-        let Some(axum_versions) = versions else {
+        let Some(locked) = versions else {
             return Ok(self.resolved()?.0);
         };
         if self.options.locked {
@@ -97,7 +109,7 @@ impl Discovery {
                 Err(_) => return Ok(self.resolved()?.0),
             }
         }
-        self.workspace_info(axum_versions)
+        self.workspace_info(locked)
     }
 
     /// Resolves the dependency graph with Cargo, which can access the network.
@@ -117,19 +129,16 @@ impl Discovery {
                 )),
             });
         }
-        let workspace = self.workspace_info(&resolved_axum_versions(metadata))?;
+        let workspace = self.workspace_info(&resolved_versions(metadata, &self.frameworks))?;
         Ok((workspace, dependency_index(metadata)))
     }
 
-    fn workspace_info(
-        &self,
-        resolved_axum: &BTreeMap<String, Version>,
-    ) -> DoctorResult<WorkspaceInfo> {
+    fn workspace_info(&self, versions: &FrameworkVersions) -> DoctorResult<WorkspaceInfo> {
         let metadata = &self.members;
         let mut packages = metadata
             .packages
             .iter()
-            .map(|package| package_info(package, resolved_axum))
+            .map(|package| package_info(package, &self.frameworks, versions))
             .collect::<DoctorResult<Vec<_>>>()?;
         packages.sort_by(|left, right| left.name.cmp(&right.name));
         let selected_packages = select_packages(&packages, &self.options)?;
@@ -144,8 +153,11 @@ impl Discovery {
 }
 
 /// Discover the workspace without its dependency graph.
-pub(crate) fn discover_workspace(options: DiscoverOptions) -> DoctorResult<WorkspaceInfo> {
-    Discovery::new(options)?.workspace()
+pub(crate) fn discover_workspace(
+    options: DiscoverOptions,
+    frameworks: Vec<&'static str>,
+) -> DoctorResult<WorkspaceInfo> {
+    Discovery::new(options, frameworks)?.workspace()
 }
 
 /// Lets Cargo verify `Cargo.lock` without downloading crates or changing the lock.
@@ -214,7 +226,8 @@ fn cargo_metadata_without_deps(options: &DiscoverOptions) -> DoctorResult<Metada
 
 fn package_info(
     package: &Package,
-    resolved_axum: &BTreeMap<String, Version>,
+    frameworks: &[&str],
+    versions: &FrameworkVersions,
 ) -> DoctorResult<PackageInfo> {
     let manifest_path = package.manifest_path.clone();
     let package_root = manifest_path
@@ -241,16 +254,23 @@ fn package_info(
             src_path: target.src_path.clone(),
         })
         .collect();
-    let axum_version = resolved_axum
-        .get(package.name.as_str())
-        .cloned()
-        .or_else(|| declared_axum_version(package));
-    let depends_on_axum = axum_version.is_some()
-        || package
-            .dependencies
-            .iter()
-            .any(|dependency| dependency.name == "axum");
-    let axum_version = axum_version.filter(|version| is_only_axum_version(package, version));
+    let resolved = versions.get(package.name.as_str());
+    let frameworks = frameworks
+        .iter()
+        .filter_map(|framework| {
+            let version = resolved
+                .and_then(|versions| versions.get(*framework))
+                .cloned()
+                .or_else(|| declared_version(package, framework));
+            let is_used = version.is_some()
+                || package
+                    .dependencies
+                    .iter()
+                    .any(|dependency| dependency.name == *framework);
+            let version = version.filter(|version| is_only_version(package, framework, version));
+            is_used.then(|| ((*framework).to_owned(), version))
+        })
+        .collect();
 
     Ok(PackageInfo {
         name: package.name.to_string(),
@@ -259,8 +279,7 @@ fn package_info(
         package_root,
         targets,
         direct_dependencies,
-        depends_on_axum,
-        axum_version,
+        frameworks,
     })
 }
 
@@ -282,7 +301,7 @@ fn select_packages(
     let candidates = packages
         .iter()
         .filter(|package| !excluded.contains(&package.name))
-        .filter(|package| options.all || options.workspace || package.depends_on_axum)
+        .filter(|package| options.all || options.workspace || !package.frameworks.is_empty())
         .map(|package| package.name.clone())
         .collect::<Vec<_>>();
 
@@ -297,7 +316,7 @@ fn select_packages(
     Ok(candidates)
 }
 
-fn resolved_axum_versions(metadata: &Metadata) -> BTreeMap<String, Version> {
+fn resolved_versions(metadata: &Metadata, frameworks: &[&str]) -> FrameworkVersions {
     let Some(resolve) = &metadata.resolve else {
         return BTreeMap::new();
     };
@@ -319,47 +338,47 @@ fn resolved_axum_versions(metadata: &Metadata) -> BTreeMap<String, Version> {
         .filter_map(|package_id| {
             let package = packages_by_id.get(package_id)?;
             let node = nodes_by_id.get(package_id)?;
-            resolved_axum_version(node, &packages_by_id)
-                .map(|version| (package.name.to_string(), version))
+            let versions = frameworks
+                .iter()
+                .filter_map(|framework| {
+                    let version = resolved_version(node, framework, &packages_by_id)?;
+                    Some(((*framework).to_owned(), version))
+                })
+                .collect::<BTreeMap<_, _>>();
+            (!versions.is_empty()).then(|| (package.name.to_string(), versions))
         })
         .collect()
 }
 
-fn resolved_axum_version(
+fn resolved_version(
     node: &Node,
+    framework: &str,
     packages_by_id: &BTreeMap<PackageId, &Package>,
 ) -> Option<Version> {
+    let version = |id: &PackageId| {
+        let package = packages_by_id.get(id)?;
+        (package.name == framework).then(|| package.version.clone())
+    };
     node.deps
         .iter()
-        .filter_map(|dependency| {
-            let package = packages_by_id.get(&dependency.pkg)?;
-            (package.name == "axum").then(|| package.version.clone())
-        })
+        .filter_map(|dependency| version(&dependency.pkg))
         .max()
-        .or_else(|| {
-            node.dependencies
-                .iter()
-                .filter_map(|package_id| {
-                    let package = packages_by_id.get(package_id)?;
-                    (package.name == "axum").then(|| package.version.clone())
-                })
-                .max()
-        })
+        .or_else(|| node.dependencies.iter().filter_map(version).max())
 }
 
-fn declared_axum_version(package: &Package) -> Option<Version> {
+fn declared_version(package: &Package, framework: &str) -> Option<Version> {
     package
         .dependencies
         .iter()
-        .find(|dependency| dependency.name == "axum")
+        .find(|dependency| dependency.name == framework)
         .and_then(|dependency| parse_dependency_requirement(&dependency.req.to_string()))
 }
 
-fn is_only_axum_version(package: &Package, version: &Version) -> bool {
+fn is_only_version(package: &Package, framework: &str, version: &Version) -> bool {
     package
         .dependencies
         .iter()
-        .filter(|dependency| dependency.name == "axum")
+        .filter(|dependency| dependency.name == framework)
         .filter(|dependency| dependency.kind == DependencyKind::Normal)
         .all(|dependency| dependency.req == VersionReq::STAR || dependency.req.matches(version))
 }

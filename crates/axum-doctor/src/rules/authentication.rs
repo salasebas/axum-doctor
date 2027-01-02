@@ -19,6 +19,7 @@ use crate::source_index::{function_start, ungrouped_expression};
 
 use super::helpers::{base, location, path_matches_public};
 use super::inbound::Application;
+use super::AXUM;
 
 const AUTH_CRATES: [&str; 10] = [
     "axum_jwt_auth",
@@ -156,7 +157,7 @@ fn may_authenticate(
     let selected = &project.workspace.selected_packages;
     let is_scanned = packages
         .iter()
-        .all(|name| selected.iter().any(|other| other == name) || !members[name].depends_on_axum);
+        .all(|name| selected.iter().any(|other| other == name) || !members[name].depends_on(AXUM));
     !is_scanned
         || served.iter().any(|route| !route.auth_markers.is_empty())
         || project

@@ -1,4 +1,4 @@
-//! Reads each member's axum version from `Cargo.lock` without resolving the dependency graph.
+//! Reads the framework versions of each member from `Cargo.lock` without resolving the dependency graph.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -8,6 +8,8 @@ use camino::Utf8Path;
 use cargo_metadata::{Dependency, Edition, Metadata, Package, Source};
 use semver::{Version, VersionReq};
 use serde::Deserialize;
+
+use super::FrameworkVersions;
 
 #[derive(Deserialize)]
 struct Lockfile {
@@ -50,23 +52,30 @@ impl LockedPackage {
     }
 }
 
-/// Returns the axum version of each member that depends on it, or `None` when only
+/// Returns the version of each framework that a member depends on, or `None` when only
 /// Cargo's resolver can tell.
-pub(super) fn axum_versions(members: &Metadata) -> Option<BTreeMap<String, Version>> {
+pub(super) fn framework_versions(
+    members: &Metadata,
+    frameworks: &[&str],
+) -> Option<FrameworkVersions> {
     let root = members.workspace_root.as_std_path();
     if env::var_os("CARGO_RESOLVER_LOCKFILE_PATH").is_some()
         || !cargo_configs().is_some_and(|configs| configs.iter().all(config_keeps_sources))
     {
         return None;
     }
-    locked_axum_versions(members, &read_toml(&root.join("Cargo.lock"))?)
+    locked_versions(members, &read_toml(&root.join("Cargo.lock"))?, frameworks)
 }
 
 /// Reads the versions from `lock`, or returns `None` unless it proves every member's.
 ///
 /// A changed feature list on an external dependency is invisible here. It can leave the lock
 /// outdated, but it does not move the versions that members are pinned to.
-fn locked_axum_versions(members: &Metadata, lock: &Lockfile) -> Option<BTreeMap<String, Version>> {
+fn locked_versions(
+    members: &Metadata,
+    lock: &Lockfile,
+    frameworks: &[&str],
+) -> Option<FrameworkVersions> {
     if !matches!(lock.version, 3 | 4) {
         return None;
     }
@@ -78,7 +87,7 @@ fn locked_axum_versions(members: &Metadata, lock: &Lockfile) -> Option<BTreeMap<
         .package
         .iter()
         .filter(|package| package.source.is_none());
-    let patch_count = locked_patch_count(members, &packages)?;
+    let patch_count = locked_patch_count(members, &packages, frameworks)?;
     if local.count() != members.packages.len() + patch_count
         || (patch_count > 0 && lock.patch.is_some())
     {
@@ -97,12 +106,21 @@ fn locked_axum_versions(members: &Metadata, lock: &Lockfile) -> Option<BTreeMap<
             .iter()
             .find(|package| package.source.is_none() && package.version == member.version)?;
         let locked = locked_dependencies(entry, &packages)?;
-        if !proves_versions(member, members, &locked, &member_roots) {
+        if !proves_versions(member, members, &locked, &member_roots, frameworks) {
             return None;
         }
-        let axum = locked.iter().filter(|locked| locked.name == "axum");
-        if let Some(version) = axum.map(|axum| &axum.version).max() {
-            versions.insert(member.name.to_string(), version.clone());
+        let mut used = BTreeMap::<String, Version>::new();
+        for locked in &locked {
+            if frameworks.contains(&locked.name.as_str())
+                && used
+                    .get(&locked.name)
+                    .is_none_or(|known| *known < locked.version)
+            {
+                used.insert(locked.name.clone(), locked.version.clone());
+            }
+        }
+        if !used.is_empty() {
+            versions.insert(member.name.to_string(), used);
         }
     }
     Some(versions)
@@ -112,13 +130,14 @@ fn locked_axum_versions(members: &Metadata, lock: &Lockfile) -> Option<BTreeMap<
 ///
 /// Cargo pins a dependency to the only locked package that satisfies the manifest, so there
 /// must be exactly one for each. It rejects one package under two names. It ignores a
-/// dependency on a package without a library, and only the axum from crates.io is known to
+/// dependency on a package without a library, and only frameworks from crates.io are known to
 /// have one.
 fn proves_versions(
     member: &Package,
     members: &Metadata,
     locked: &[&LockedPackage],
     member_roots: &HashMap<&str, &Utf8Path>,
+    frameworks: &[&str],
 ) -> bool {
     let is_pinned = |declared: &Dependency| {
         let mut candidates = locked
@@ -135,14 +154,17 @@ fn proves_versions(
         let first = names.next();
         first.is_some() && names.all(|name| Some(name) == first)
     };
-    let is_resolved = |axum: &Dependency| {
-        axum.source.as_ref().is_some_and(Source::is_crates_io)
-            && (!axum.optional || is_enabled(axum, member, members))
+    let is_resolved = |framework: &Dependency| {
+        framework.source.as_ref().is_some_and(Source::is_crates_io)
+            && (!framework.optional || is_enabled(framework, member, members))
     };
-    let mut axum = member.dependencies.iter().filter(|d| d.name == "axum");
+    let mut used = member
+        .dependencies
+        .iter()
+        .filter(|dependency| frameworks.contains(&dependency.name.as_str()));
     member.dependencies.iter().all(is_pinned)
         && locked.iter().all(is_declared_under_one_name)
-        && axum.all(is_resolved)
+        && used.all(is_resolved)
 }
 
 /// Finds a required dependency on `member` that asks for a feature listing `optional`.
@@ -218,6 +240,7 @@ struct PathPatch {
 fn locked_patch_count(
     members: &Metadata,
     packages: &HashMap<&str, Vec<&LockedPackage>>,
+    frameworks: &[&str],
 ) -> Option<usize> {
     let root = members.workspace_root.as_std_path();
     let mut manifest: WorkspaceManifest = read_toml(&root.join("Cargo.toml"))?;
@@ -226,7 +249,7 @@ fn locked_patch_count(
         return None;
     }
     for (name, patch) in &patches {
-        if name == "axum"
+        if frameworks.contains(&name.as_str())
             || members.packages.iter().any(|member| {
                 member.name.as_str() == name
                     || member.dependencies.iter().any(|dep| dep.name == *name)
@@ -253,7 +276,7 @@ fn locked_patch_count(
         {
             return None;
         }
-        patch_dependencies_match(fork, &locked_dependencies(locked, packages)?)?;
+        patch_dependencies_match(fork, &locked_dependencies(locked, packages)?, frameworks)?;
     }
     Some(patches.len())
 }
@@ -306,11 +329,15 @@ impl RegistryDependency {
     }
 }
 
-fn patch_dependencies_match(manifest: PatchManifest, locked: &[&LockedPackage]) -> Option<()> {
+fn patch_dependencies_match(
+    manifest: PatchManifest,
+    locked: &[&LockedPackage],
+    frameworks: &[&str],
+) -> Option<()> {
     let required = patch_feature_dependencies(&manifest)?;
     let mut matched = 0;
     for (name, spec) in &manifest.dependencies {
-        if name == "axum" {
+        if frameworks.contains(&name.as_str()) {
             return None;
         }
         let req = match spec {
@@ -425,9 +452,10 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::workspace::resolved_axum_versions;
+    use crate::workspace::resolved_versions;
 
-    type Versions = BTreeMap<String, Version>;
+    const FRAMEWORKS: [&str; 2] = ["axum", "actix-web"];
+
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
     /// Vendored crates and a target directory that every workspace in a test shares.
@@ -438,7 +466,7 @@ mod tests {
     }
 
     impl Registry {
-        /// Provides axum 0.7.9, 0.8.1 and 0.8.9, and a `helper` that depends on axum 0.8.
+        /// Provides axum 0.7.9, 0.8.1 and 0.8.9, actix-web 4.11.0, and a `helper` that depends on axum 0.8.
         fn new() -> TestResult<Self> {
             let dir = tempfile::tempdir()?;
             let root = dir.path();
@@ -446,6 +474,7 @@ mod tests {
                 ("axum", "0.7.9", ""),
                 ("axum", "0.8.1", ""),
                 ("axum", "0.8.9", ""),
+                ("actix-web", "4.11.0", ""),
                 ("helper", "1.0.0", "[dependencies]\naxum = '0.8'\n"),
             ] {
                 let package = root.join(format!("vendor/{name}-{version}"));
@@ -500,11 +529,11 @@ mod tests {
             &self,
             workspace: &TempDir,
             flags: &[&str],
-        ) -> TestResult<(Option<Versions>, Versions)> {
+        ) -> TestResult<(Option<FrameworkVersions>, FrameworkVersions)> {
             let lock = read_toml(&workspace.path().join("Cargo.lock")).ok_or("unreadable lock")?;
             let members = self.metadata(workspace, &["--no-deps"])?;
-            let locked = locked_axum_versions(&members, &lock);
-            let resolved = resolved_axum_versions(&self.metadata(workspace, flags)?);
+            let locked = locked_versions(&members, &lock, &FRAMEWORKS);
+            let resolved = resolved_versions(&self.metadata(workspace, flags)?, &FRAMEWORKS);
             Ok((locked, resolved))
         }
     }
@@ -525,59 +554,72 @@ mod tests {
     fn locked_versions_equal_the_resolved_graph() -> TestResult {
         let registry = Registry::new()?;
         for (app, web, expected) in [
-            (AXUM_08, "", &[("app", "0.8.1")][..]),
+            (AXUM_08, "", &[("app", "axum", "0.8.1")][..]),
             (
                 "[dependencies]\nhttp = { package = 'axum', version = '0.8' }\n",
                 "[dependencies]\naxum = '0.7'\n",
-                &[("app", "0.8.1"), ("web", "0.7.9")],
+                &[("app", "axum", "0.8.1"), ("web", "axum", "0.7.9")],
             ),
             (
                 "[build-dependencies]\naxum = '0.8'\n",
                 "[dev-dependencies]\naxum = '0.7'\n",
-                &[("app", "0.8.1"), ("web", "0.7.9")],
+                &[("app", "axum", "0.8.1"), ("web", "axum", "0.7.9")],
             ),
             (
                 "[target.'cfg(windows)'.dependencies]\naxum = '0.8'\n",
                 "[target.'cfg(unix)'.dependencies]\naxum = '0.7'\n",
-                &[("app", "0.8.1"), ("web", "0.7.9")],
+                &[("app", "axum", "0.8.1"), ("web", "axum", "0.7.9")],
             ),
             (
                 "[dependencies]\naxum = '0.7'\nnext = { package = 'axum', version = '0.8' }\n",
                 "[dependencies]\naxum = '0.8'\n\
                  [dev-dependencies]\nold = { package = 'axum', version = '0.7' }\n",
-                &[("app", "0.8.1"), ("web", "0.8.1")],
+                &[("app", "axum", "0.8.1"), ("web", "axum", "0.8.1")],
             ),
             (
                 "[target.'cfg(windows)'.build-dependencies]\n\
                  next = { package = 'axum', version = '0.8' }\n\
                  [dependencies]\naxum = '0.7'\n",
                 "",
-                &[("app", "0.8.1")],
+                &[("app", "axum", "0.8.1")],
+            ),
+            (
+                "[dependencies]\naxum = '0.8'\nactix-web = '4'\n",
+                "[dependencies]\nactix-web = '4'\n",
+                &[
+                    ("app", "axum", "0.8.1"),
+                    ("app", "actix-web", "4.11.0"),
+                    ("web", "actix-web", "4.11.0"),
+                ],
             ),
             (
                 "[dependencies]\nhelper = '1'\n",
                 "[dependencies]\naxum = '0.7'\n",
-                &[("web", "0.7.9")],
+                &[("web", "axum", "0.7.9")],
             ),
             (
                 "[dependencies]\nweb = { path = '../web', features = ['server'] }\n",
                 OPTIONAL_AXUM,
-                &[("web", "0.8.1")],
+                &[("web", "axum", "0.8.1")],
             ),
             (
                 "[target.'cfg(windows)'.dev-dependencies]\n\
                  web = { path = '../web', default-features = false, features = ['next'] }\n",
                 "[dependencies]\n\
                  next = { package = 'axum', version = '0.8', optional = true }\n",
-                &[("web", "0.8.1")],
+                &[("web", "axum", "0.8.1")],
             ),
         ] {
             let workspace = registry.workspace(app, web)?;
             let (locked, resolved) = registry.versions(&workspace, &["--offline", "--locked"])?;
-            let expected = expected
-                .iter()
-                .map(|(name, version)| Ok((name.to_string(), version.parse()?)))
-                .collect::<TestResult<BTreeMap<_, _>>>()?;
+            let mut versions = FrameworkVersions::new();
+            for (package, framework, version) in expected {
+                versions
+                    .entry((*package).to_owned())
+                    .or_default()
+                    .insert((*framework).to_owned(), version.parse()?);
+            }
+            let expected = versions;
             assert_eq!(resolved, expected, "{app}\n{web}");
             assert_eq!(locked, Some(resolved), "{app}\n{web}");
         }
@@ -602,7 +644,7 @@ mod tests {
             let workspace = registry.workspace(app, OPTIONAL_AXUM)?;
             let (locked, resolved) = registry.versions(&workspace, &["--offline", "--locked"])?;
             assert_eq!(locked, None, "{app}");
-            let resolved = resolved.get("web").map(ToString::to_string);
+            let resolved = resolved.get("web").map(|web| web["axum"].to_string());
             assert_eq!(resolved.as_deref(), resolved_axum, "{app}");
         }
         Ok(())
@@ -618,8 +660,12 @@ mod tests {
         for member in &mut members.packages {
             member.manifest_path = format!(r"\\?\{}", member.manifest_path).into();
         }
-        let expected = Versions::from([("web".to_owned(), Version::new(0, 8, 1))]);
-        assert_eq!(locked_axum_versions(&members, &lock), Some(expected));
+        let axum = BTreeMap::from([("axum".to_owned(), Version::new(0, 8, 1))]);
+        let expected = FrameworkVersions::from([("web".to_owned(), axum)]);
+        assert_eq!(
+            locked_versions(&members, &lock, &FRAMEWORKS),
+            Some(expected)
+        );
         Ok(())
     }
 
@@ -634,7 +680,7 @@ mod tests {
         let changed = fs::read_to_string(&path)?.replace(&manifest("0.8"), &manifest(">=0.7"));
         fs::write(path, changed)?;
         let (locked, resolved) = registry.versions(&workspace, &["--offline"])?;
-        assert_eq!(resolved.get("app"), Some(&Version::new(0, 7, 9)));
+        assert_eq!(resolved["app"]["axum"], Version::new(0, 7, 9));
         assert_eq!(locked, None);
         Ok(())
     }

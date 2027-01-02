@@ -48,16 +48,22 @@ impl WorkspaceInfo {
             .filter(|package| self.selected_packages.contains(&package.name))
     }
 
+    /// The selected packages that depend on `framework`.
+    pub fn selected_with<'a>(
+        &'a self,
+        framework: &'a str,
+    ) -> impl Iterator<Item = &'a PackageInfo> {
+        self.selected()
+            .filter(move |package| package.depends_on(framework))
+    }
+
     #[must_use]
-    pub fn axum_packages(&self) -> Vec<&PackageInfo> {
-        self.packages
-            .iter()
-            .filter(|package| package.depends_on_axum)
-            .collect()
+    pub fn package(&self, name: &str) -> Option<&PackageInfo> {
+        self.packages.iter().find(|package| package.name == name)
     }
 }
 
-/// Package information relevant to Axum analysis.
+/// Package information relevant to the analysis.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageInfo {
     pub name: String,
@@ -66,12 +72,23 @@ pub struct PackageInfo {
     pub package_root: Utf8PathBuf,
     pub targets: Vec<TargetInfo>,
     pub direct_dependencies: Vec<String>,
-    pub depends_on_axum: bool,
-    /// The Axum version that the package's code uses, or `None` when its dependencies disagree.
-    pub axum_version: Option<Version>,
+    /// The supported web frameworks that the package depends on, by crate name.
+    ///
+    /// The version is the one its code uses, or `None` when its dependencies disagree.
+    pub frameworks: BTreeMap<String, Option<Version>>,
 }
 
 impl PackageInfo {
+    #[must_use]
+    pub fn depends_on(&self, framework: &str) -> bool {
+        self.frameworks.contains_key(framework)
+    }
+
+    #[must_use]
+    pub fn framework_version(&self, framework: &str) -> Option<&Version> {
+        self.frameworks.get(framework)?.as_ref()
+    }
+
     #[must_use]
     pub fn has_binary_target(&self) -> bool {
         self.targets.iter().any(|target| target.is_binary())

@@ -18,9 +18,10 @@ use self::path_patterns::{converts_braces, has_brace_capture, route_pattern, Cap
 use super::authentication::check_application_without_auth;
 use super::health::check_missing_health;
 use super::helpers::{
-    base, handler_body_rule, package, route_index_rule, route_tree_rule, selected_axum_packages,
-    source_contains, RuleSpec,
+    axum_version, base, handler_body_rule, route_index_rule, route_tree_rule, source_contains,
+    RuleSpec,
 };
+use super::AXUM;
 
 pub(super) fn rules<'p>() -> Vec<RuleDefinition<'p>> {
     vec![
@@ -175,9 +176,7 @@ pub(super) fn check_capture_syntax(
         .routes
         .iter()
         .filter_map(|route| {
-            let version = package(context.project, &route.package)?
-                .axum_version
-                .as_ref()?;
+            let version = axum_version(context.project, &route.package)?;
             let (message, help) = if *version >= Version::new(0, 8, 0) {
                 let is_legacy = route.path.contains("/:") || route.path.contains("/*");
                 if !is_legacy || source_contains(context, &route.package, ".without_v07_checks()") {
@@ -227,7 +226,7 @@ pub(super) fn check_route_layer_empty(
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     let mut seen = BTreeSet::new();
-    for package in selected_axum_packages(context.project) {
+    for package in context.project.workspace.selected_with(AXUM) {
         for layer in context
             .project
             .route_index

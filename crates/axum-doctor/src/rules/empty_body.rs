@@ -16,14 +16,15 @@ use crate::rule::{RuleContext, RuleMetadata};
 use crate::source_index::ungrouped_expression;
 
 use super::exits::may_leave;
-use super::helpers::{base, selected_axum_packages};
+use super::helpers::base;
+use super::AXUM;
 
 pub(super) fn check_body_in_empty_response(
     context: &RuleContext<'_, '_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
-    for package in selected_axum_packages(context.project) {
+    for package in context.project.workspace.selected_with(AXUM) {
         let files = context.project.source_index.production_files();
         for file in files.filter(|file| file.package == package.name) {
             let Some(syntax) = file.parsed() else {

@@ -1,14 +1,16 @@
 use camino::Utf8Path;
 use proc_macro2::Span;
+use semver::Version;
 
 use crate::model::{
-    Diagnostic, DiagnosticBuilder, PackageInfo, ProjectSnapshot, SourceFile, SourceRange,
-    SourceSpan,
+    Diagnostic, DiagnosticBuilder, ProjectSnapshot, SourceFile, SourceRange, SourceSpan,
 };
 use crate::rule::{
     built_in_metadata, RuleCheck, RuleContext, RuleDefinition, RuleExecutionMode, RuleMetadata,
     RuleMetadataSpec,
 };
+
+use super::AXUM;
 
 pub(super) type RuleSpec = RuleMetadataSpec;
 pub(super) type Location<'a> = (&'a Utf8Path, usize, usize);
@@ -49,21 +51,8 @@ pub(super) fn base(metadata: &RuleMetadata) -> DiagnosticBuilder {
     metadata.diagnostic_builder()
 }
 
-pub(super) fn selected_axum_packages(
-    project: &ProjectSnapshot,
-) -> impl Iterator<Item = &PackageInfo> {
-    project
-        .workspace
-        .selected()
-        .filter(|package| package.depends_on_axum)
-}
-
-pub(super) fn package<'a>(project: &'a ProjectSnapshot, name: &str) -> Option<&'a PackageInfo> {
-    project
-        .workspace
-        .packages
-        .iter()
-        .find(|package| package.name == name)
+pub(super) fn axum_version<'a>(project: &'a ProjectSnapshot, package: &str) -> Option<&'a Version> {
+    project.workspace.package(package)?.framework_version(AXUM)
 }
 
 pub(super) fn source_contains(context: &RuleContext<'_, '_>, package: &str, needle: &str) -> bool {

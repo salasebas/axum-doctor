@@ -2,9 +2,7 @@ use crate::model::{Category, Confidence, Diagnostic, Severity};
 use crate::rule::{RuleContext, RuleDefinition, RuleMetadata};
 use web_doctor_core::rust_rules::{missing_lockfile, suppression_missing_reason, unparsed_source};
 
-use super::helpers::{
-    base, selected_axum_packages, source_file_scan_rule, workspace_rule, RuleSpec,
-};
+use super::helpers::{base, source_file_scan_rule, workspace_rule, RuleSpec};
 
 pub(crate) const UNPARSED_SOURCE: &str = "AXD0008";
 
@@ -40,7 +38,13 @@ pub(super) fn check_no_axum(
     context: &RuleContext<'_, '_>,
     metadata: &RuleMetadata,
 ) -> Vec<Diagnostic> {
-    if context.project.workspace.axum_packages().is_empty() {
+    if context
+        .project
+        .workspace
+        .packages
+        .iter()
+        .all(|package| package.frameworks.is_empty())
+    {
         vec![base(metadata)
             .message("No workspace member depends directly on `axum`.")
             .evidence(
@@ -64,7 +68,11 @@ pub(super) fn check_missing_lockfile(
     } else {
         missing_lockfile::Lockfile::Missing
     };
-    let binaries = selected_axum_packages(context.project)
+    let binaries = context
+        .project
+        .workspace
+        .selected()
+        .filter(|pkg| !pkg.frameworks.is_empty())
         .filter(|pkg| pkg.has_binary_target())
         .map(|pkg| pkg.name.as_str());
     missing_lockfile::check(metadata, lockfile, binaries)

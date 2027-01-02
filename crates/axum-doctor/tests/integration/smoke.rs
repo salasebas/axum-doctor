@@ -1917,7 +1917,7 @@ fn package_axum_version(
         .iter()
         .find(|package| package.name == package_name)
         .ok_or_else(|| std::io::Error::other(format!("package `{package_name}` is missing")))?;
-    Ok(package.axum_version.as_ref().map(ToString::to_string))
+    Ok(package.framework_version("axum").map(ToString::to_string))
 }
 
 #[cfg(feature = "unstable-api")]
