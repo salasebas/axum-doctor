@@ -2,7 +2,6 @@ use camino::Utf8PathBuf;
 use proc_macro2::LineColumn;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
-use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{Block, Expr, ExprPath, Item, ItemFn, Stmt, Type};
 
@@ -103,7 +102,7 @@ impl Scope {
         };
         for input in &function.sig.inputs {
             if let syn::FnArg::Typed(arg) = input {
-                if !file.test_code.contains(arg.span()) {
+                if !file.test_code.contains_node(arg) {
                     params.visit_pat(&arg.pat);
                 }
             }
@@ -126,7 +125,7 @@ impl Scope {
             let Stmt::Item(item) = statement else {
                 continue;
             };
-            if file.test_code.contains(item.span()) {
+            if file.test_code.contains_node(item) {
                 continue;
             }
             let (ident, binding) = match item {

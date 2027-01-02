@@ -41,7 +41,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
         block: &Block,
         role: BlockRole,
     ) -> Option<RouterSummary> {
-        let end = block.span().end();
+        let end = block.brace_token.span.close().end();
         let outer_end = std::mem::replace(&mut self.scope_end, end);
         self.blocks.push(RouterBlock {
             role,
@@ -51,7 +51,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
             end,
         });
         for statement in &block.stmts {
-            if !self.file.test_code.contains(statement.span()) && !is_test_statement(statement) {
+            if !self.file.test_code.contains_node(statement) && !is_test_statement(statement) {
                 self.analyze_statement(statement);
             }
         }
@@ -73,9 +73,8 @@ impl FunctionRouteAnalyzer<'_, '_> {
         block: &Block,
         role: BlockRole,
     ) -> Option<RouterSummary> {
-        if self.file.test_code.contains(block.span())
-            || !self.analyzed_blocks.insert(block.span().start())
-        {
+        let start = block.brace_token.span.open();
+        if self.file.test_code.contains(start) || !self.analyzed_blocks.insert(start.start()) {
             return None;
         }
         self.scope.add_bindings(self.file, block);
@@ -252,10 +251,13 @@ impl<'ast> Visit<'ast> for FunctionRouteAnalyzer<'_, '_> {
     }
 
     fn visit_expr_if(&mut self, branch: &'ast syn::ExprIf) {
-        self.in_scope(branch.then_branch.span().end(), |analyzer| {
-            analyzer.visit_expr(&branch.cond);
-            analyzer.visit_block(&branch.then_branch);
-        });
+        self.in_scope(
+            branch.then_branch.brace_token.span.close().end(),
+            |analyzer| {
+                analyzer.visit_expr(&branch.cond);
+                analyzer.visit_block(&branch.then_branch);
+            },
+        );
         if let Some((_, otherwise)) = &branch.else_branch {
             self.visit_expr(otherwise);
         }

@@ -73,7 +73,7 @@ impl ServeCalls<'_> {
     }
 
     fn inspect(&mut self, expr: &Expr) -> Option<usize> {
-        if self.tests.contains(expr.span()) || is_test_only_expr(expr) {
+        if self.tests.contains_node(expr) || is_test_only_expr(expr) {
             return None;
         }
         match ungrouped_expression(expr) {
@@ -123,7 +123,7 @@ impl<'ast> Visit<'ast> for ServeCalls<'_> {
     }
 
     fn visit_item(&mut self, item: &'ast Item) {
-        if !self.tests.contains(item.span()) {
+        if !self.tests.contains_node(item) {
             let enclosing_imports = std::mem::take(&mut self.local_imports);
             let enclosing_bindings = std::mem::take(&mut self.bindings);
             visit::visit_item(self, item);
@@ -144,7 +144,7 @@ impl<'ast> Visit<'ast> for ServeCalls<'_> {
             .stmts
             .iter()
             .filter_map(|stmt| match stmt {
-                Stmt::Item(Item::Use(item)) if !self.tests.contains(item.span()) => Some(item),
+                Stmt::Item(Item::Use(item)) if !self.tests.contains_node(item) => Some(item),
                 _ => None,
             })
             .flat_map(|item| imports_of(item, &[], false, SourceSpan::new("", 1, 1)))
@@ -156,7 +156,7 @@ impl<'ast> Visit<'ast> for ServeCalls<'_> {
     }
 
     fn visit_local(&mut self, local: &'ast Local) {
-        if self.tests.contains(local.span()) {
+        if self.tests.contains_node(local) {
             return;
         }
         let value = local

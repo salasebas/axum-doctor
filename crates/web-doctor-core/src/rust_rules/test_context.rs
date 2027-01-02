@@ -35,6 +35,15 @@ impl TestCode {
             .is_some_and(|range| range.contains(&start))
     }
 
+    /// Returns whether the node starts inside test-only syntax.
+    ///
+    /// Finding where a node starts tokenizes all of it, so this skips that when the file has no
+    /// test-only syntax.
+    #[must_use]
+    pub fn contains_node(&self, node: &impl Spanned) -> bool {
+        !self.0.is_empty() && self.contains(node.span())
+    }
+
     /// Blanks test-only syntax in the original source, preserving lines and character columns.
     #[must_use]
     pub fn mask<'s>(&self, text: &'s str) -> Cow<'s, str> {

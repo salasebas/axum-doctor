@@ -150,7 +150,7 @@ impl<'a> RouteCollector<'a> {
             config: self.config,
             scope: Scope::new(file, module_path, function),
             collector: self,
-            scope_end: function.block.span().end(),
+            scope_end: function.block.brace_token.span.close().end(),
             blocks: Vec::new(),
             uses: binding_uses(&function.block, &file.test_code),
             analyzed_blocks: BTreeSet::new(),
@@ -346,7 +346,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
             if self.blocks[depth].routers[&name]
                 .flow
                 .is_hidden_at(position)
-                || self.file.test_code.contains(call.span())
+                || self.file.test_code.contains_node(call)
             {
                 continue;
             }
@@ -359,7 +359,7 @@ impl FunctionRouteAnalyzer<'_, '_> {
             return;
         }
         for returned in code.returns {
-            if !self.file.test_code.contains(returned.span()) && !is_err(returned) {
+            if !self.file.test_code.contains_node(returned) && !is_err(returned) {
                 let start = span_start(returned.span());
                 let unresolved = self.unfollowed_call(
                     UnresolvedRouteReferenceKind::Router,

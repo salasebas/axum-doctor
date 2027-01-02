@@ -92,7 +92,7 @@ impl<'ast> Visit<'ast> for ServerCode<'ast> {
         let outer = self.local_aliases.len();
         for statement in &block.stmts {
             let item = match statement {
-                Stmt::Item(syn::Item::Use(item)) if !self.test_code.contains(item.span()) => item,
+                Stmt::Item(syn::Item::Use(item)) if !self.test_code.contains_node(item) => item,
                 _ => continue,
             };
             let imports =
@@ -124,7 +124,7 @@ impl<'ast> Visit<'ast> for ServerCode<'ast> {
             let ranges = block
                 .stmts
                 .iter()
-                .filter(|statement| !self.test_code.contains(statement.span()))
+                .filter(|statement| !self.test_code.contains_node(statement))
                 .filter(|statement| is_macro(statement) || serves(statement))
                 .map(source_range);
             self.ranges.extend(ranges);
