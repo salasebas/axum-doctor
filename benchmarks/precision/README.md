@@ -2,7 +2,8 @@
 
 These labels decide which Axum rules run by default, as proposed in
 [#62](https://github.com/salasebas/web-doctor/issues/62). **No rule reached the
-70% bar.** Nine rules that had been on by default are now opt-in.
+70% bar.** Nine rules that had been on by default became opt-in. AXD1003, AXD3003,
+AXD4003, AXD6002, AXD7002, AXD7003 and AXD11003 have since been removed.
 
 ## Method
 
@@ -66,7 +67,8 @@ With the new defaults, the 15 applications report no findings at all.
 The results come from 15 applications and cannot show what the rules miss. They do
 show that the previous default rules found little to fix in them, and that the
 remaining ones found nothing. A later study measured those on
-[unfinished code](../unfinished/README.md). Whether the results justify the
+[unfinished code](../unfinished/README.md), and another tested
+[new and changed rules](../rules/README.md) on 24 more projects. Whether the results justify the
 project is still open in [#2](https://github.com/salasebas/web-doctor/issues/2).
 
 ## Check the numbers

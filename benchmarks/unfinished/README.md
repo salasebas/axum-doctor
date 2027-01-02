@@ -117,6 +117,8 @@ dbg_macro = "warn"
 If the work continues anyway, keep AXD2009 too, though its evidence is one defect in
 one project. #2 also asks for a comparison against agents, which this study did not run.
 
+The work did continue. A later study tested [rules based on real fixes](../rules/README.md).
+
 ## Limits
 
 - No person has checked the labels.

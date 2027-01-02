@@ -1,5 +1,9 @@
 # Benchmark Web Doctor
 
+This page covers speed. Three studies cover what the rules find:
+[precision](precision/README.md), [unfinished code](unfinished/README.md) and
+[rules from real fixes](rules/README.md).
+
 Run the benchmark from a clean repository root with Git, stable Rust, uv,
 and network access. The first run needs several GB for the Cargo cache in
 `.tmp/cargo-home`.
